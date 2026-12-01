@@ -41,7 +41,9 @@ export async function runRetention(
 
   const auditCutoff = cutoff("AUDIT_RETENTION_DAYS", now);
   if (auditCutoff) {
-    const where = { createdAt: { lt: auditCutoff } };
+    // Text consent records are the proof carriers and the TCPA ask for, so
+    // they're never purged with the rest of the audit log.
+    const where = { createdAt: { lt: auditCutoff }, action: { not: { startsWith: "sms_consent." } } };
     s.auditLogsPurged = dryRun
       ? await prisma.auditLog.count({ where })
       : (await prisma.auditLog.deleteMany({ where })).count;

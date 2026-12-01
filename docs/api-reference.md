@@ -7,6 +7,7 @@ Guard legend:
 - **Super admin** = inline `getSession()` + `originalRole === "SUPER_ADMIN"` check.
 - **`requireSuperAdminApi`** / **`requireSuperAdminClinicApi`** / **`requireClinicApi`** = the `api-guard.ts` helpers.
 - **Token (public)** = no session; access is gated by an unguessable `[token]` in the URL.
+- **Open** = no session and no token; input is validated and rate-limited per IP.
 - **Secret** = shared-secret / signature check (cron / webhooks).
 
 ---
@@ -55,6 +56,13 @@ Guard legend:
 | `/pay/save-card/[token]` | Customer-facing add-a-card page (Fortis Elements). |
 | `/pay/success` | Return after successful hosted checkout. |
 | `/pay/cancel` | Return after cancelled hosted checkout. |
+
+### Public — open, Premier Wellness pages (see [`text-reminders.md`](./text-reminders.md))
+| Path | Purpose |
+| --- | --- |
+| `/text-reminders` | Opt-in page for appointment texts and offers (the A2P 10DLC campaign's call to action). |
+| `/privacy` | Privacy Policy, including the text messaging clause carriers require. |
+| `/terms` | Terms, including the appointment text program terms. |
 
 ---
 
@@ -129,6 +137,8 @@ Guard legend:
 | POST | `/api/public/payment-link/[token]/intention` | Token | Mint a Fortis tokenization intention for the link. |
 | POST | `/api/public/save-card/[token]` | Token | Save a card via a save-card link. |
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
+| POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row. |
+| POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
 
 ### `webhooks/*` — external senders (`Secret`)
 | Method | Path | Guard | Purpose |
