@@ -891,7 +891,7 @@ export function chunk<T>(items: T[], size = CHUNK_SIZE): T[][] {
 
 // ── What gets saved about an import (no row data) ──────────────────────────
 
-export const IMPORT_SOURCES = ["csv", "xlsx", "zenoti", "mindbody", "aesthetic_record"] as const;
+export const IMPORT_SOURCES = ["csv", "xlsx", "zenoti", "mindbody", "aesthetic_record", "sheet"] as const;
 export type ImportSource = (typeof IMPORT_SOURCES)[number];
 
 /** The mapping summary stored on LeadImport.mapping: column titles and status labels only. */

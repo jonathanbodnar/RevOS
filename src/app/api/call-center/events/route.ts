@@ -6,7 +6,7 @@ import { bad, readJson } from "@/lib/call-center/route-helpers";
 
 export const dynamic = "force-dynamic";
 
-/** Taps and errors that never reach a server route otherwise. */
+/** Taps and errors that never reach a server route otherwise (desk, copy buttons, the sheet sync card). */
 const ACTIONS = [
   "ui.call_center_report.copy_flash",
   "ui.call_center_team.copy_report",
@@ -15,13 +15,17 @@ const ACTIONS = [
   "ui.call_desk.open_from_search",
   "ui.call_desk.cancel_prompt",
   "ui.call_center.error",
+  "ui.sheet_sync.copy_script",
+  "ui.sheet_sync.copy_key",
+  "ui.sheet_sync.style_change",
+  "ui.sheet_sync.error",
 ] as const;
 
 const Body = z.object({
   action: z.enum(ACTIONS),
   clinicId: z.string().min(1).max(40).optional(),
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  /** Short context: the error message shown, or which prompt was cancelled. Never patient data. */
+  /** Short context: a code ("simple", "create_500") or the error message shown. Never patient data. */
   detail: z.string().max(120).optional(),
 });
 

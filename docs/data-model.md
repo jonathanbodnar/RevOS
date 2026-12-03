@@ -104,7 +104,8 @@ Details in [`inbody.md`](./inbody.md).
 | `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). `User.isCallDirector` marks an agent who also sees the Team report and sets goals. |
 | `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, and each caller's daily goals (`repDailyDials`, `repDailyBooked`). |
 | `CallGoal` | A clinic's goals for one month (`@@id([clinicId, month])`, `month` = `YYYY-MM`): consults `booked`, `showed`. |
-| `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). |
+| `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). `LeadImport.source`/`via` are `sheet` for leads the Google Sheet sync started. |
+| `ClinicSheetSync` | A clinic's Google Sheet sync, one per clinic (`clinicId` unique): the sync key's sha256 (`tokenHash`, unique) and last 4 characters (`tokenHint`), `style` (`detailed`\|`simple` status words), the sheet's `sheetName`/`sheetUrl`, `revokedAt`, `lastPushAt`/`lastPullAt`, `lastError`, `rowsLinked`. `Lead.sheetStatus` is the status text the sheet shows now and `Lead.sheetSyncedAt` when it last synced that lead (null = never linked). Sheet changes are `LeadActivity` rows with kind `sheet` (outcomes `status`, `note`, `appt`, `callback`). See [`sheet-sync.md`](./sheet-sync.md). |
 
 `User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's
 browser phone).

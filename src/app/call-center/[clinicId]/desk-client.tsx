@@ -61,6 +61,14 @@ type Summary = {
   lastCalledAt: string | null;
   lastAttemptDay: string | null;
 };
+/** History lines the clinic's Google Sheet added (LeadActivity kind "sheet"). */
+const SHEET_LABEL: Record<string, string> = {
+  status: "Changed in the sheet",
+  note: "Note in the sheet",
+  appt: "Appointment set in the sheet",
+  callback: "Call back set in the sheet",
+};
+
 type History = { at: string; kind: string; outcome: string; touch: string | null; scheduledAt: string | null; note: string | null };
 type Detail = {
   id: string;
@@ -1103,7 +1111,7 @@ function Card(props: {
             <li key={i} className="grid grid-cols-[150px_1fr] gap-3 text-sm">
               <span className="text-ink-subtle tabular-nums">{formatDateTime(h.at, tz)}</span>
               <span className="text-ink">
-                {OUTCOME_LABEL[h.outcome] ?? h.outcome}
+                {h.kind === "sheet" ? (SHEET_LABEL[h.outcome] ?? "Google Sheet") : (OUTCOME_LABEL[h.outcome] ?? h.outcome)}
                 {h.touch && h.touch in TOUCH_LABEL ? ` (${TOUCH_LABEL[h.touch as Touch]})` : ""}
                 {h.scheduledAt ? ` · ${formatDateTime(h.scheduledAt, tz)}` : ""}
                 {h.note ? ` · ${h.note}` : ""}

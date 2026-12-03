@@ -46,6 +46,7 @@ RevOS/
 │   ├── call-center.md       Call desk, call rules, Telnyx dialer (RevOS 2.0)
 │   ├── call-center-import.md  Lead import, clinic connect link, CRM connectors
 │   ├── flash-report.md      Implementors' daily flash report (/flash), admin view
+│   ├── sheet-sync.md        Two-way sync with each clinic's Google Sheet (Apps Script)
 │   ├── operations.md        Env vars, commands, cron, deploy, security caveats
 │   └── glossary.md          Domain vocabulary (down payment, care credit, master link, …)
 ├── prisma/
@@ -114,6 +115,7 @@ RevOS/
 | `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
 | `flash/report.ts` / `lead-sync.ts` | Flash report rules: totals, close ratio, RMR, Slack text, CSV (pure) / what a result does to the call-center lead (pure). |
 | `flash/server.ts` / `admin.ts` / `access.ts` | Load a day (pre-filled), autosave, submit (leads + Slack) / the admin view and CSV / guards (`IMPLEMENTOR`, super admin, billing). |
+| `call-center/sheet-sync*.ts` | Google Sheet sync: shapes (pure), keys + push/pull (server), the Apps Script text. |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)

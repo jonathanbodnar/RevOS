@@ -85,7 +85,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY[
     'Lead','LeadActivity','LeadCall','DialerSession','CallRules','CallDay',
     'ClinicPhoneNumber','CallCenterAccess','LeadImport','ClinicIntegration',
-    'ClinicConnectLink','CallGoal'
+    'ClinicConnectLink','CallGoal','ClinicSheetSync'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', t);

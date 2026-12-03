@@ -21,6 +21,7 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`call-center-import.md`](./call-center-import.md) — lead import, clinic connect link, CRM connectors.
    - [`flash-report.md`](./flash-report.md) — the implementors' daily flash
      report (`/flash`), what it updates in the call center, Slack, and the admin view.
+   - [`sheet-sync.md`](./sheet-sync.md) — two-way sync with each clinic's Google Sheet (Apps Script + sync key).
    - [`text-reminders.md`](./text-reminders.md) — the public text opt-in page,
      privacy and terms pages, and how consent is recorded.
 6. [`operations.md`](./operations.md) — env, commands, cron, deploy, security.
@@ -46,6 +47,7 @@ graph TD
     CC --> CCI[call-center-import.md]
     CC --> FR[flash-report.md]
     REP --> FR
+    CCI --> SS[sheet-sync.md]
     DM --> CC
     AUTH --> API
     DM --> PAY

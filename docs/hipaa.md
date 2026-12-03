@@ -133,6 +133,7 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | Slack (call center morning report) | Nothing: counts, clinic names and caller (staff) names only | Keep lead and patient names, phones and notes out of `morningReportText` (`team.test.ts` checks). |
 | Slack (daily flash report, `FLASH_REPORT_SLACK_WEBHOOK_URL`) | Nothing: clinic, implementor (staff) name, day, counts, close ratio, down-payment totals, a link | No patient names or initials and never the notes in `flashSlackText` (`src/lib/flash/*.test.ts` check). The paper form's photo in #daily-flash-consults carried names; stop posting those photos. |
 | Telnyx (call center) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details. |
+| Google (Workspace: the clinics' Google Sheets) | The Google Sheet sync ([`sheet-sync.md`](./sheet-sync.md)) copies lead and patient names, phone numbers, emails, appointment times, statuses and call notes into each clinic's Google Sheet, and reads them back. | **Open question:** needs a signed Google Workspace BAA, with the sheets owned in that Workspace (not personal Gmail accounts). Confirm who owns each clinic's sheet before turning the sync on for it. The sync key also sits in the sheet's script settings, visible to the sheet's editors. |
 
 ## Daily flash reports: what's stored
 

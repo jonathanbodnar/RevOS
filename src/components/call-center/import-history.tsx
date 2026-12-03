@@ -8,6 +8,7 @@ const SOURCE_LABEL: Record<string, string> = {
   zenoti: "Zenoti",
   mindbody: "Mindbody",
   aesthetic_record: "Aesthetic Record",
+  sheet: "Google Sheet",
 };
 
 const n = (v: number) => v.toLocaleString("en-US");
@@ -53,7 +54,7 @@ export function ImportHistory({ items, tz, now = Date.now() }: { items: ImportHi
                 <span className="font-medium">{SOURCE_LABEL[i.source] ?? i.source}</span>
                 {i.fileName && <span className="block text-xs text-ink-subtle truncate">{i.fileName}</span>}
               </td>
-              <td className="text-xs text-ink-muted whitespace-nowrap">{i.via === "clinic_link" ? "Clinic link" : "RevOS"}</td>
+              <td className="text-xs text-ink-muted whitespace-nowrap">{i.via === "clinic_link" ? "Clinic link" : i.via === "sheet" ? "Sheet sync" : "RevOS"}</td>
               <td>{statusBadge(i, now)}</td>
               <td className="text-right tabular-nums">{n(i.rowsTotal)}</td>
               <td className="text-right tabular-nums">{n(i.created)}</td>
