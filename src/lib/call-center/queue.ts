@@ -13,7 +13,7 @@
  * Pure and isomorphic so it is unit-tested without a database.
  */
 import type { CallRulesConfig } from "./rules";
-import { QUEUE_KINDS, TALK, type QueueKind, type Touch } from "./stages";
+import { QUEUE_KINDS, SHOW_OUTCOMES, TALK, type QueueKind, type Touch } from "./stages";
 import { dayInTz, diffDays, isWorkDay, dow, type Day } from "./time";
 
 export type QueueLead = {
@@ -250,7 +250,7 @@ export function dayStats(activities: DayActivity[]): DayStats {
   const talked = new Set<string>();
   const confirmed = new Set<string>();
   for (const e of activities) {
-    if (e.kind === "mark" || e.kind === "import" || e.outcome === "note") continue;
+    if (e.kind === "mark" || e.kind === "import" || e.kind === "flash" || e.outcome === "note") continue;
     if (e.kind === "confirm") {
       dials++;
       confirmed.add(e.leadId);
@@ -274,7 +274,7 @@ export function weekMarks(activities: { outcome: string }[]): WeekMarks {
   for (const e of activities) {
     if (e.outcome === "book") w.booked++;
     else if (e.outcome === "conf") w.confirmed++;
-    else if (e.outcome === "showed") w.showed++;
+    else if (SHOW_OUTCOMES.has(e.outcome)) w.showed++;
     else if (e.outcome === "cancelled") w.cancelled++;
     else if (e.outcome === "noshow") w.noshow++;
   }

@@ -51,7 +51,9 @@ erDiagram
 | `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (unique, cached), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
 
 `Role` is a Prisma enum: `SUPER_ADMIN`, `CLINIC_ADMIN`, `PROVIDER`,
-`BILLING_DEPT`, `CALL_AGENT` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
+`BILLING_DEPT`, `CALL_AGENT`, `IMPLEMENTOR` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
+`User.implementorId` links an `IMPLEMENTOR` login to its `Implementor`
+(commission) record.
 
 ### Payments (mirrors of LunarPay state)
 
@@ -106,6 +108,19 @@ Details in [`inbody.md`](./inbody.md).
 
 `User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's
 browser phone).
+
+`LeadActivity.kind` is also `flash` when an implementor's flash report updated
+the lead (outcomes `flash_sold`, `flash_not_sold`, `flash_nq`, `flash_push`).
+
+### Daily flash reports
+
+| Model | Purpose |
+| --- | --- |
+| `FlashAccess` | Which clinics an `IMPLEMENTOR` files reports for (`@@id([userId, clinicId])`). |
+| `FlashReport` | One person's report for one clinic and clinic-local `day` (`@@unique([clinicId, day, userId])`): `implementorId?` (their Implementor record when last saved), `notes` (encrypted), `submittedAt?` (null = draft). `userId` is `onDelete: Restrict`: deactivate users, don't delete them. |
+| `FlashConsult` | One consult row: `firstName` + `lastInitial` only, `time` (`HH:mm`), `status` (`sold`\|`not_sold`\|`nq`\|`push`\|null), and for Sold rows `downPaymentCents`, `downPaymentDay`, `method` (`revos`\|`care_credit`\|`cherry`\|`cash`\|`patientnow`\|`other` + `methodOther`), `rpaFiled`; `position`; `leadId?` (the call-center lead it came from; a plain column, no foreign key), `customerId?` (SetNull), `leadSyncedStatus` (last result sent to the call center). Cascades with its report. |
+
+See [`flash-report.md`](./flash-report.md).
 
 ## Delete semantics
 

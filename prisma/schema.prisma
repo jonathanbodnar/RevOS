@@ -22,6 +22,9 @@ enum Role {
   // Call center agent: works leads in /call-center for the clinics listed in
   // CallCenterAccess. No patients, billing or clinic settings.
   CALL_AGENT
+  // Implementor (sales staff who run consults at clinics): fills in the Daily
+  // Flash Report at /flash for the clinics listed in FlashAccess. Nothing else.
+  IMPLEMENTOR
 }
 
 model User {
@@ -56,6 +59,13 @@ model User {
   // CALL_AGENT who also runs the team: sees the Team report for their
   // clinics and sets the monthly goals (super admins always can).
   isCallDirector     Boolean  @default(false)
+
+  // IMPLEMENTOR: the clinics they file daily flash reports for, and the
+  // Implementor (commission) record this login belongs to.
+  flashAccess   FlashAccess[]
+  flashReports  FlashReport[]
+  implementorId String?
+  implementor   Implementor?  @relation(fields: [implementorId], references: [id], onDelete: SetNull)
 
   @@index([clinicId])
 }
@@ -116,6 +126,10 @@ model Clinic {
   kpis             KPI[]
   kpiFlags         KPIFlag[]
 
+  // Daily flash reports (implementors)
+  flashAccess      FlashAccess[]
+  flashReports     FlashReport[]
+
   // Call center
   leads            Lead[]
   callRules        CallRules?
@@ -139,6 +153,9 @@ model Implementor {
   updatedAt       DateTime @updatedAt
 
   customers Customer[]
+  // Logins (IMPLEMENTOR users) and the daily flash reports filed as this implementor.
+  users        User[]
+  flashReports FlashReport[]
 }
 
 // A customer belongs to a single clinic.
@@ -188,6 +205,7 @@ model Customer {
   providerAssignments CustomerProviderAssignment[]
   kpiFlags            KPIFlag[]
   leads               Lead[]
+  flashConsults       FlashConsult[]
 
   @@index([clinicId])
   @@index([email])
@@ -828,10 +846,12 @@ model LeadActivity {
   at          DateTime  @default(now())
   /// Clinic-local day of `at` (YYYY-MM-DD): keys the day's list and the report.
   day         String
-  /// callback | confirm | resched | cycle | fresh | manual | inbound | mark | import
+  /// callback | confirm | resched | cycle | fresh | manual | inbound | mark | import |
+  /// flash (an implementor's daily flash report)
   kind        String
   /// na | vm | book | cb | ni | dnq | dnc | conf | cna | resch | cancel | note |
-  /// showed | cancelled | noshow | recycle | stage | missed | imported
+  /// showed | cancelled | noshow | recycle | stage | missed | imported |
+  /// flash_sold | flash_not_sold | flash_nq | flash_push
   outcome     String
   /// d2 | d1 | d0 on confirmation calls (48-hour, 24-hour, morning-of).
   touch       String?
@@ -1009,6 +1029,88 @@ model CallGoal {
   updatedAt   DateTime @updatedAt
 
   @@id([clinicId, month])
+}
+
+// ============================================================================
+// Daily Flash Report (implementors). Replaces the paper "RevOS Implementor
+// Daily Flash Report", its photo in Slack and the two Google Forms. Filled in
+// at /flash; read at /admin/flash-reports. See docs/flash-report.md.
+// ============================================================================
+
+/// Which clinics an IMPLEMENTOR files flash reports for. Super admins can open every clinic.
+model FlashAccess {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId  String
+  clinic    Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, clinicId])
+  @@index([clinicId])
+}
+
+/// One person's flash report for one clinic and day.
+model FlashReport {
+  id            String       @id @default(cuid())
+  clinicId      String
+  clinic        Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Clinic-local calendar day (YYYY-MM-DD).
+  day           String
+  /// Who filled it in. Deactivate users rather than delete them; the report stays.
+  userId        String
+  user          User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// The filler's Implementor record (User.implementorId when last saved), for commission and reporting.
+  implementorId String?
+  implementor   Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// Takeaways, action items, flags for managers, clinics and accounting. Encrypted.
+  notes         String?
+  /// Last time "Submit report" was pressed (null = draft). Corrections the same day re-stamp it.
+  submittedAt   DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  consults FlashConsult[]
+
+  @@unique([clinicId, day, userId])
+  @@index([day])
+  @@index([implementorId, day])
+}
+
+/// One consult row on a flash report. Names are first name + last initial only, as on paper.
+model FlashConsult {
+  id               String      @id @default(cuid())
+  reportId         String
+  report           FlashReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  /// The call-center lead the row was pre-filled from. A plain column (no
+  /// foreign key) so the Lead model stays untouched; leads are only deleted
+  /// with their clinic, which deletes the report too.
+  leadId           String?
+  /// The RevOS patient the consult matched (lead.customerId, or same phone in the clinic).
+  customerId       String?
+  customer         Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  firstName        String
+  lastInitial      String
+  /// "HH:mm" clinic time, or null.
+  time             String?
+  /// sold | not_sold | nq | push (null while the consult is still open)
+  status           String?
+  /// Sold rows only.
+  downPaymentCents Int?
+  /// Clinic-local day (YYYY-MM-DD) of the down payment. RMR starts 30 days later.
+  downPaymentDay   String?
+  /// How the down payment was paid: revos | care_credit | cherry | cash | patientnow | other.
+  /// (The $250 monthly membership is always a card in RevOS.)
+  method           String?
+  methodOther      String?
+  /// Signed RPA filed.
+  rpaFiled         Boolean     @default(false)
+  position         Int
+  /// The status last sent to the call center, so submitting again doesn't log it twice.
+  leadSyncedStatus String?
+
+  @@index([reportId, position])
+  @@index([leadId])
+  @@index([customerId])
 }
 
 /// One import of leads into a clinic (a file upload or a CRM pull).

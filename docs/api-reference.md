@@ -33,6 +33,8 @@ Guard legend:
 | `/admin/inbody` | InBody test inbox: webhook URL, connection test, sync, map/refetch. |
 | `/admin/payment-links` | Global (super-admin-owned) reusable payment/master links. |
 | `/admin/audit` | Audit log viewer. |
+| `/admin/flash-reports` | Implementors' daily flash reports: list, monthly summaries, outside payments, CSV (super admin and billing; guard `requireFlashReportsPage`). |
+| `/admin/flash-reports/[id]` | One flash report, read-only. |
 
 ### Clinic workspace — layout guard `requireClinicContext` (`/clinic/*`)
 | Path | Purpose |
@@ -158,6 +160,20 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | POST | `/api/call-center/events` | Call-center users: record a copy tap (`ui.call_center_report.copy_flash`, `ui.call_center_team.copy_report`). |
 
 Import, integration and connect-link routes: [`call-center-import.md`](./call-center-import.md).
+
+### `flash/*` — daily flash report (`SUPER_ADMIN` or `IMPLEMENTOR` with that clinic)
+Guard: `flashRoute()` (`src/lib/flash/route-helpers.ts`) → 400 bad path param,
+401 signed out, 403 other roles or a deactivated user, 404 for a clinic the
+implementor isn't on. Page: `/flash?clinic=<id>&day=YYYY-MM-DD` (guard
+`requireFlashPage`). See [`flash-report.md`](./flash-report.md).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| PUT | `/api/flash/[clinicId]/report` | Autosave the whole report (`day`, `rows`, `notes`). 409 once a report submitted on an earlier day is locked. Logged at most every 10 minutes per report (`flash_report.save`). |
+| POST | `/api/flash/[clinicId]/report/submit` | Save, stamp `submittedAt`, update the call center's leads, post to Slack (`flash_report.submit`, `flash_report.slack`). 400 with `problems` when a Sold row lacks its down payment or method. |
+| POST | `/api/flash/events` | Flash users: record a tap or error (`ui.flash.*`, whitelisted). |
+| GET | `/api/admin/flash-reports/export` | Super admin and billing: CSV of consult rows on submitted reports (`from`, `to`, `clinicId`, `implementorId`); logged as `flash_report.export`. |
+| PUT | `/api/admin/users/[id]/flash` | Super admin: set an implementor's clinics and Implementor record (`user.flash_access`). |
 
 ### `public/*` — token-gated (no session)
 | Method | Path | Guard | Purpose |
