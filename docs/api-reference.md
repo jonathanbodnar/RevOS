@@ -140,6 +140,7 @@ Guard legend:
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
 | POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
+| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows, `src/components/track.ts`). |
 
 ### `webhooks/*` — external senders (`Secret`)
 | Method | Path | Guard | Purpose |

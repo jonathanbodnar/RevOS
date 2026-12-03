@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/session";
+import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { formatMoneyCents, formatDate, formatCardLabel } from "@/lib/format";
 import { toCsv, csvMoney } from "@/lib/csv";
@@ -25,7 +26,7 @@ export default async function AdminTransactionsPage({
 }: {
   searchParams: Promise<{ status?: string; days?: string; followUp?: string }>;
 }) {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
   const { status, days, followUp } = await searchParams;
   const statusFilter = STATUS_FILTERS.includes(status as StatusFilter)
     ? (status as StatusFilter)
@@ -111,6 +112,12 @@ export default async function AdminTransactionsPage({
     const q = p.toString();
     return q ? `/admin/transactions?${q}` : "/admin/transactions";
   };
+
+  await logPageView(session, "ui.admin_transactions.view", null, {
+    status: statusFilter ?? "all",
+    rows: charges.length,
+    unassigned: charges.filter((c) => !c.clinic).length,
+  });
 
   return (
     <div className="space-y-4">

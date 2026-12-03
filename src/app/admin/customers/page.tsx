@@ -1,11 +1,13 @@
 import { requireSuperAdmin } from "@/lib/session";
+import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { GlobalCustomerSearch } from "./customers-search";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminCustomersPage() {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
+  await logPageView(session, "ui.admin_customers.view");
   const clinics = await prisma.clinic.findMany({
     where: { isActive: true },
     orderBy: { name: "asc" },

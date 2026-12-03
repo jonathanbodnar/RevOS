@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { trackEvent } from "@/components/track";
 
 export type ClinicOption = { id: string; name: string };
 
@@ -37,6 +38,7 @@ export function AssignClinic({
     });
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
+      trackEvent("ui.assign_clinic.error", { target: customerId, detail: d.error || String(res.status) });
       setError(d.error || "Failed to assign clinic.");
       setBusy(false);
       return;
@@ -51,7 +53,10 @@ export function AssignClinic({
         <select
           className="input text-xs py-1 min-w-[9rem]"
           value={target}
-          onChange={(e) => setTarget(e.target.value)}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            if (e.target.value) trackEvent("ui.assign_clinic.select", { target: customerId });
+          }}
           disabled={busy}
           aria-label="Assign clinic"
         >

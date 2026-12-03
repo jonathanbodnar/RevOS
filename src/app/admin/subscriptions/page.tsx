@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/session";
+import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { formatMoneyCents, formatDate, formatCardLabel } from "@/lib/format";
 import { toCsv, csvMoney } from "@/lib/csv";
@@ -45,7 +46,7 @@ export default async function AdminSubscriptionsPage({
 }: {
   searchParams: Promise<{ tab?: string }>;
 }) {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
   const { tab: rawTab } = await searchParams;
   const tab: TabId = rawTab && rawTab in TABS ? (rawTab as TabId) : "active";
 
@@ -140,6 +141,12 @@ export default async function AdminSubscriptionsPage({
       s.nextPaymentOn ? s.nextPaymentOn.toISOString() : "",
     ]),
   );
+
+  await logPageView(session, "ui.admin_subscriptions.view", null, {
+    tab,
+    rows: subs.length,
+    unassigned: subs.filter((s) => !s.clinic).length,
+  });
 
   return (
     <div className="space-y-4">
