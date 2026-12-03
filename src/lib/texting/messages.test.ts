@@ -125,6 +125,7 @@ test("clinic names and addresses are made plain before they go in a text", () =>
   assert.equal(plainText("St. Mary’s “Wellness” – Café Spa"), `St. Mary's "Wellness" - Cafe Spa`);
   assert.equal(addressLine({ address: "100 Main St.", city: "Dallas", state: "TX", zip: "75201" }), "100 Main St, Dallas, TX 75201");
   assert.equal(addressLine({ address: "  ", city: "Dallas" }), null);
+  assert.equal(addressLine({ address: "100 Main St, Dallas, TX", city: "Dallas", state: "TX" }), "100 Main St, Dallas, TX");
   const t = appointmentText("appt_booked", { ...SHORT, name: "St. Mary’s Clinic" }, APPT);
   assert.ok(t.includes("St. Mary's Clinic") && plainText(t) === t);
 });

@@ -114,7 +114,10 @@ export type ClinicTextInfo = {
 export function addressLine(c: { address?: string | null; city?: string | null; state?: string | null; zip?: string | null }): string | null {
   const street = (c.address ?? "").trim().replace(/[.,]+$/, "");
   if (!street) return null;
-  const cityState = [c.city?.trim(), [c.state?.trim(), c.zip?.trim()].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  // Some clinics keep the whole address in one field: don't repeat the city.
+  const city = c.city?.trim();
+  if (city && street.toLowerCase().includes(city.toLowerCase())) return street;
+  const cityState = [city, [c.state?.trim(), c.zip?.trim()].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   return [street, cityState].filter(Boolean).join(", ");
 }
 
