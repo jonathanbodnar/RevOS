@@ -41,6 +41,8 @@ const PostBody = z.object({
   clinicId: z.string().optional().nullable(),
   // CALL_AGENT only: the clinics they work in the call center.
   clinicIds: z.array(z.string().min(1).max(40)).max(200).optional(),
+  // CALL_AGENT only: also sees the Team report and sets the goals.
+  isCallDirector: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
@@ -98,11 +100,12 @@ export async function POST(req: Request) {
       passwordHash: await hashPassword(password),
       role,
       clinicId: needsClinic ? clinicId! : null,
+      isCallDirector: role === "CALL_AGENT" && parsed.data.isCallDirector === true,
       ...(agentClinicIds.length
         ? { callCenterAccess: { create: agentClinicIds.map((id) => ({ clinicId: id })) } }
         : {}),
     },
-    select: { id: true, email: true, role: true },
+    select: { id: true, email: true, role: true, isCallDirector: true },
   });
 
   await logAudit({
@@ -112,7 +115,11 @@ export async function POST(req: Request) {
     action: "user.create",
     targetType: "User",
     targetId: user.id,
-    metadata: { role, email: user.email, ...(agentClinicIds.length ? { clinicIds: agentClinicIds } : {}) },
+    metadata: {
+      role,
+      email: user.email,
+      ...(agentClinicIds.length ? { clinicIds: agentClinicIds, isCallDirector: user.isCallDirector } : {}),
+    },
   });
 
   return NextResponse.json({ data: user }, { status: 201 });

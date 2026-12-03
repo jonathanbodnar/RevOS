@@ -26,6 +26,7 @@ export default async function AdminUsersPage() {
         clinic: { select: { name: true } },
         _count: { select: { providerAssignments: true } },
         callCenterAccess: { select: { clinicId: true } },
+        isCallDirector: true,
       },
     }),
     prisma.clinic.findMany({
@@ -58,6 +59,7 @@ export default async function AdminUsersPage() {
           clinicName: u.clinic?.name ?? null,
           assignmentCount: u._count.providerAssignments,
           callCenterClinicIds: u.callCenterAccess.map((a) => a.clinicId),
+          isCallDirector: u.isCallDirector,
         }))}
       />
     </div>

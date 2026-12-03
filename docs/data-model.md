@@ -99,8 +99,9 @@ Details in [`inbody.md`](./inbody.md).
 | `CallRules` | Per-clinic calling rules (hours, days, tries, spacing, 24-hour cap, double-dial, confirmations, auto-dial settings). |
 | `CallDay` | Extra new leads added to one clinic's list for one day. |
 | `ClinicPhoneNumber` | Telnyx numbers per clinic (`e164` unique, `isDefault` = calls go out from it). |
-| `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). |
-| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created. |
+| `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). `User.isCallDirector` marks an agent who also sees the Team report and sets goals. |
+| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, and each caller's daily goals (`repDailyDials`, `repDailyBooked`). |
+| `CallGoal` | A clinic's goals for one month (`@@id([clinicId, month])`, `month` = `YYYY-MM`): consults `booked`, `showed`. |
 | `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). |
 
 `User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's

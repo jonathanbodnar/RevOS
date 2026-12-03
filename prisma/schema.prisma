@@ -53,6 +53,9 @@ model User {
   callCenterAccess   CallCenterAccess[]
   telnyxCredentialId String?
   telnyxSipUsername  String?
+  // CALL_AGENT who also runs the team: sees the Team report for their
+  // clinics and sets the monthly goals (super admins always can).
+  isCallDirector     Boolean  @default(false)
 
   @@index([clinicId])
 }
@@ -121,6 +124,7 @@ model Clinic {
   leadImports      LeadImport[]
   integrations     ClinicIntegration[]
   connectLinks     ClinicConnectLink[]
+  callGoals        CallGoal[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -978,7 +982,27 @@ model CallCenterSettings {
   telnyxCallControlAppId       String?
   telnyxCredentialConnectionId String?
   webhookUrl                   String?
+  /// Each caller's daily goals across all their clinics (Team report).
+  repDailyDials                Int?
+  repDailyBooked               Int?
   updatedAt                    DateTime @updatedAt
+}
+
+/// A clinic's call-center goals for one month, set by a director. The Team
+/// report paces the month against them (src/lib/call-center/team.ts).
+model CallGoal {
+  clinicId    String
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// YYYY-MM, clinic calendar.
+  month       String
+  /// Consults booked.
+  booked      Int?
+  /// Booked consults the clinic marked as showed.
+  showed      Int?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@id([clinicId, month])
 }
 
 /// One import of leads into a clinic (a file upload or a CRM pull).

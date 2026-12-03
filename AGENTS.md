@@ -102,7 +102,9 @@ RevOS/
 | `call-center/queue.ts` / `outcomes.ts` | The day's call list and what each call result does (pure; Dial Desk port). |
 | `call-center/desk-server.ts` | Loads a clinic's day, writes results (encrypted notes), leads list, report. |
 | `call-center/dialer.ts` / `telnyx.ts` | Telnyx dialer state machine + webhook handling; REST client + Ed25519 webhook check. |
-| `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards, per-clinic rules, clinic-local time helpers. |
+| `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
+| `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
+| `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)

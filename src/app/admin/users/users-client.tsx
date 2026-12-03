@@ -13,6 +13,7 @@ type UserRow = {
   clinicName: string | null;
   assignmentCount: number;
   callCenterClinicIds: string[];
+  isCallDirector: boolean;
 };
 
 const ROLES = [
@@ -38,9 +39,10 @@ export function UsersClient({
     role: "CLINIC_ADMIN",
     clinicId: "",
     clinicIds: [] as string[],
+    isCallDirector: false,
   });
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; clinicIds: string[] } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; clinicIds: string[]; isCallDirector: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const needsClinic = form.role === "CLINIC_ADMIN" || form.role === "PROVIDER";
   const isAgent = form.role === "CALL_AGENT";
@@ -56,6 +58,7 @@ export function UsersClient({
         ...form,
         clinicId: needsClinic ? form.clinicId : null,
         clinicIds: isAgent ? form.clinicIds : undefined,
+        isCallDirector: isAgent ? form.isCallDirector : undefined,
       }),
     });
     setBusy(false);
@@ -64,7 +67,7 @@ export function UsersClient({
       setError(d.error || "Could not create user.");
       return;
     }
-    setForm({ name: "", email: "", password: "", role: "CLINIC_ADMIN", clinicId: "", clinicIds: [] });
+    setForm({ name: "", email: "", password: "", role: "CLINIC_ADMIN", clinicId: "", clinicIds: [], isCallDirector: false });
     startTransition(() => router.refresh());
   }
 
@@ -74,7 +77,7 @@ export function UsersClient({
     const res = await fetch(`/api/admin/users/${editing.id}/call-center`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clinicIds: editing.clinicIds }),
+      body: JSON.stringify({ clinicIds: editing.clinicIds, isCallDirector: editing.isCallDirector }),
     });
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
@@ -100,6 +103,16 @@ export function UsersClient({
         </label>
       ))}
     </div>
+  );
+
+  const directorCheck = (checked: boolean, onChange: (v: boolean) => void) => (
+    <label className="flex items-start gap-2 text-sm text-ink mt-2">
+      <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        Director
+        <span className="block text-xs text-slate-500">Sees the Team report for these clinics and sets the goals.</span>
+      </span>
+    </label>
   );
 
   async function toggleActive(u: UserRow) {
@@ -182,6 +195,7 @@ export function UsersClient({
           <div>
             <label className="label">Clinics they call for</label>
             {clinicChecks(form.clinicIds, (ids) => setForm({ ...form, clinicIds: ids }))}
+            {directorCheck(form.isCallDirector, (v) => setForm({ ...form, isCallDirector: v }))}
           </div>
         )}
         {error && (
@@ -214,6 +228,7 @@ export function UsersClient({
                   <td className="text-slate-600">{u.email}</td>
                   <td>
                     <span className="badge-slate">{u.roleLabel}</span>
+                    {u.role === "CALL_AGENT" && u.isCallDirector && <span className="badge-indigo ml-1">Director</span>}
                     {u.role === "PROVIDER" && (
                       <span className="text-xs text-slate-400 ml-1">
                         {u.assignmentCount} patient
@@ -225,7 +240,8 @@ export function UsersClient({
                     {u.role === "CALL_AGENT" ? (
                       editing?.id === u.id ? (
                         <div className="space-y-2 min-w-[220px]">
-                          {clinicChecks(editing.clinicIds, (ids) => setEditing({ id: u.id, clinicIds: ids }))}
+                          {clinicChecks(editing.clinicIds, (ids) => setEditing({ ...editing, clinicIds: ids }))}
+                          {directorCheck(editing.isCallDirector, (v) => setEditing({ ...editing, isCallDirector: v }))}
                           <div className="flex gap-2">
                             <button className="btn-primary !py-1 !px-3 text-xs" onClick={saveAccess} disabled={!editing.clinicIds.length}>
                               Save
@@ -238,7 +254,7 @@ export function UsersClient({
                       ) : (
                         <button
                           className="text-left hover:underline"
-                          onClick={() => setEditing({ id: u.id, clinicIds: u.callCenterClinicIds })}
+                          onClick={() => setEditing({ id: u.id, clinicIds: u.callCenterClinicIds, isCallDirector: u.isCallDirector })}
                         >
                           {u.callCenterClinicIds.length
                             ? clinics.filter((c) => u.callCenterClinicIds.includes(c.id)).map((c) => c.name).join(", ")

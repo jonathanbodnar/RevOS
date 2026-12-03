@@ -144,7 +144,10 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | GET, POST | `/api/call-center/admin/telnyx` | Super admin: setup status / create Telnyx objects. |
 | GET, POST | `/api/call-center/admin/numbers` | Super admin: search numbers / buy or attach one for a clinic. |
 | DELETE | `/api/call-center/admin/numbers/[id]` | Super admin: take a number off a clinic (stays in Telnyx). |
-| PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics. |
+| PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
+| GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
+| GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
+| POST | `/api/call-center/events` | Call-center users: record a copy tap (`ui.call_center_report.copy_flash`, `ui.call_center_team.copy_report`). |
 
 Import, integration and connect-link routes: [`call-center-import.md`](./call-center-import.md).
 
@@ -171,6 +174,7 @@ Import, integration and connect-link routes: [`call-center-import.md`](./call-ce
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/cron/reconcile-subscriptions` | `Bearer CRON_SECRET` (503 if unset) | Nightly backfill of recurring charges. Scheduled by `vercel.json`. |
+| GET | `/api/cron/call-center-morning-report` | `Bearer CRON_SECRET` (503 if unset) | The call center's morning report to Slack ([`call-center.md`](./call-center.md#morning-report)). `?force=1` resends. 502 if Slack rejects it. |
 
 ### `auth/*`, `health/*`, `debug/*`
 | Method | Path | Guard | Purpose |

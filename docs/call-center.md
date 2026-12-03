@@ -15,6 +15,7 @@ Code: `src/lib/call-center/` (logic), `src/app/call-center/` (pages),
 | --- | --- |
 | `SUPER_ADMIN` | Every active clinic, plus **Phone setup** (connect Telnyx, buy numbers). |
 | `CALL_AGENT` | Only the clinics listed for them in `CallCenterAccess`. Created in Admin → Users with role "Call center" and a clinic list. Signs in straight to `/call-center`. No patients, billing or clinic settings. |
+| Director | A `CALL_AGENT` with **Director** ticked in Admin → Users (`User.isCallDirector`), and every super admin. Adds the **Team** page and goals, for the clinics they can work. |
 | Everyone else | No access. |
 
 Guards: `src/lib/call-center/access.ts`. Pages use `requireCallCenterPage` /
@@ -31,9 +32,54 @@ returns 401 / 403 / 404. `src/lib/call-center/routes-security.test.ts` pins this
   pins it on the card (`?open=<leadId>`).
 - **Leads**: every lead with status filters, search, and an add-lead form.
 - **Report**: the daily flash text (copy into Slack instead of the paper form),
-  who was booked, talk time, and the week so far.
+  who was booked, talk time, and the week so far. Also the caller's **own
+  numbers** for that day across all their clinics (against the daily goals,
+  with the same notes the director sees), their month so far, and the clinic's
+  month against its goal. Directors also get a by-caller table for the clinic.
 - **Import**: see [`call-center-import.md`](./call-center-import.md).
 - **Call rules**: the clinic's rules (below).
+
+## Team report and goals (`team.ts`, `team-server.ts`)
+
+For directors, at `/call-center/team`. It opens on the **morning report**: the
+last work day before today (Monday shows Friday), Central time.
+
+- **The month against its goals**: consults booked and shows, per clinic and in
+  total. Pace is the goal spread over the clinic's work days: "on pace" when
+  we're at or past where the goal says we should be by the end of that day and
+  the current rate ends the month at the goal; otherwise "behind", with how
+  many a day the rest of the month needs. Clinics without a goal count toward
+  the totals' actuals only, and a banner names them.
+- **By caller**: each caller's dials, people talked to, bookings, reach rate
+  (talked to ÷ people called), bookings per conversation, talk time, and their
+  month (booked, and shows on leads they booked). Counts are the daily flash's,
+  summed per day. Callers are everyone who dialed this month plus every active
+  non-director agent on these clinics, so an agent with no dials shows up.
+- **To talk about** (`coachingNotes`): under the daily dial or booking goal; a
+  reach or booking rate under 75% of the team's that day (only with at least 20
+  people called / 10 conversations); or no dials at all. Empty = on track.
+- **Goals** (`/call-center/team/goals`): per clinic per month (`CallGoal`), and
+  one daily goal per caller across all their clinics (`CallCenterSettings`).
+
+### Morning report
+
+`GET /api/cron/call-center-morning-report` (GitHub Actions,
+`.github/workflows/call-center-morning-report.yml`, 12:00 UTC = 6 AM Central in
+winter, 7 AM in summer) posts the report to Slack through the incoming webhook
+in `CALL_CENTER_REPORT_SLACK_WEBHOOK_URL` (`morning-report.ts`). It sends counts
+and caller names only, never patient details. It skips days with no calling,
+days before the call center has any dials or goals, and days already sent
+(`?force=1` sends again). Without the webhook nothing is sent; directors use
+**Copy for Slack** on the Team page.
+
+### Telemetry
+
+All in `AuditLog`: views `ui.call_center_team.view`, `ui.call_center_goals.view`,
+`ui.call_center_report.view`; copy taps `ui.call_center_team.copy_report` and
+`ui.call_center_report.copy_flash` (`POST /api/call-center/events`); saves
+`call_center.goals.update` / `call_center.goals.update_failed`; the director
+flag `user.call_director.set`; each morning run `call_center.morning_report.send`
+(`sent`, `skipped`, Slack `status`). `/admin/audit` hides `ui.*` rows.
 
 ## The day's list (`queue.ts`)
 
@@ -149,7 +195,7 @@ Handled: `call.initiated`, `call.answered`, `call.bridged`,
 ## Data
 
 `Lead`, `LeadActivity`, `LeadCall`, `DialerSession`, `CallRules`, `CallDay`,
-`ClinicPhoneNumber`, `CallCenterAccess`, `CallCenterSettings` (see
+`ClinicPhoneNumber`, `CallCenterAccess`, `CallCenterSettings`, `CallGoal` (see
 [`data-model.md`](./data-model.md)). Lead phone numbers are 10 digits and
 unique per clinic.
 
@@ -163,7 +209,7 @@ unique per clinic.
 ## Testing locally
 
 Unit tests: `queue.test.ts`, `outcomes.test.ts`, `telnyx.test.ts`,
-`routes-security.test.ts`. For the dialer end to end, run the built app against
+`team.test.ts`, `routes-security.test.ts`. For the dialer end to end, run the built app against
 a local Postgres with `TELNYX_API_BASE` pointed at a fake Telnyx server that
 signs its webhooks with a throwaway Ed25519 key (set `TELNYX_PUBLIC_KEY` to its
 public half). Never use a shared database.

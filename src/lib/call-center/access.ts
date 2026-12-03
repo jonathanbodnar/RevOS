@@ -4,6 +4,8 @@
  *  - SUPER_ADMIN: every active clinic, plus phone setup (buying numbers spends
  *    money, so it stays super-admin only).
  *  - CALL_AGENT: only the clinics listed in CallCenterAccess.
+ *  - Directors (super admins, and agents with `User.isCallDirector`): the Team
+ *    report and monthly goals, for the clinics they can work.
  *  - Everyone else: no call center.
  *
  * Pages use the `require…Page` helpers (redirect / 404); route handlers use the
@@ -97,6 +99,35 @@ export async function requireCallCenterApi(clinicId: string): Promise<ApiOk | Ap
     return { error: NextResponse.json({ error: "Clinic not found" }, { status: 404 }) };
   }
   return { session, clinicId };
+}
+
+/** Super admins, and call-center agents flagged as directors (checked live). */
+export async function isCallDirector(session: AnySession): Promise<boolean> {
+  const role = session.user.originalRole;
+  if (role === "SUPER_ADMIN") return true;
+  if (role !== "CALL_AGENT") return false;
+  const u = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { isActive: true, isCallDirector: true },
+  });
+  return !!u?.isActive && u.isCallDirector;
+}
+
+/** Page guard for the Team report and goals (404 for everyone else). */
+export async function requireCallDirectorPage(): Promise<AnySession> {
+  const session = await requireCallCenterPage();
+  if (!(await isCallDirector(session))) notFound();
+  return session;
+}
+
+/** Route guard for the Team report and goals. */
+export async function requireCallDirectorApi(): Promise<{ session: AnySession } | ApiErr> {
+  const r = await requireCallCenterUserApi();
+  if ("error" in r) return r;
+  if (!(await isCallDirector(r.session))) {
+    return { error: NextResponse.json({ error: "Directors only." }, { status: 403 }) };
+  }
+  return r;
 }
 
 /** Route guard: signed in with a call-center role (no clinic yet). */

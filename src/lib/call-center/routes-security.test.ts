@@ -20,6 +20,10 @@ import { GET as numbersGET, POST as numbersPOST } from "../../app/api/call-cente
 import { DELETE as numberDELETE } from "../../app/api/call-center/admin/numbers/[id]/route";
 import { PUT as accessPUT } from "../../app/api/admin/users/[id]/call-center/route";
 import { POST as webhookPOST } from "../../app/api/webhooks/telnyx/route";
+import { GET as teamGET } from "../../app/api/call-center/team/route";
+import { GET as goalsGET, PUT as goalsPUT } from "../../app/api/call-center/goals/route";
+import { POST as eventsPOST } from "../../app/api/call-center/events/route";
+import { GET as morningGET } from "../../app/api/cron/call-center-morning-report/route";
 
 const nextAuth = createRequire(import.meta.url)("next-auth/next");
 const req = (body?: unknown, url = "http://localhost/api/test") =>
@@ -133,4 +137,69 @@ test("Telnyx webhooks fail closed without a key and reject bad signatures", asyn
   assert.equal(res.status, 401);
   if (prev === undefined) delete process.env.TELNYX_PUBLIC_KEY;
   else process.env.TELNYX_PUBLIC_KEY = prev;
+});
+
+const put = (url: string, body: unknown) => new NextRequest(url, { method: "PUT", body: JSON.stringify(body) });
+
+test("the Team report and goals are for directors only", async () => {
+  mock.method(prisma.user, "findUnique", async () => ({ isActive: true, isCallDirector: false }));
+  for (const [session, status] of [
+    [null, 401],
+    [{ user: { id: "ca", originalRole: "CLINIC_ADMIN" } }, 403],
+    [{ user: { id: "agent", originalRole: "CALL_AGENT" } }, 403],
+  ] as const) {
+    mock.method(nextAuth, "getServerSession", async () => session);
+    for (const res of [
+      await teamGET(req(undefined, "http://localhost/api/call-center/team")),
+      await goalsGET(req(undefined, "http://localhost/api/call-center/goals?month=2026-11")),
+      await goalsPUT(put("http://localhost/api/call-center/goals", { month: "2026-11", clinics: [] })),
+    ]) {
+      assert.equal(res.status, status, JSON.stringify(session));
+    }
+  }
+});
+
+test("a deactivated director loses the Team report", async () => {
+  mock.method(nextAuth, "getServerSession", async () => ({ user: { id: "agent", originalRole: "CALL_AGENT" } }));
+  mock.method(prisma.user, "findUnique", async () => ({ isActive: false, isCallDirector: true }));
+  assert.equal((await teamGET(req(undefined, "http://localhost/api/call-center/team"))).status, 403);
+});
+
+test("a director can't set goals for a clinic they don't work", async () => {
+  mock.method(nextAuth, "getServerSession", async () => ({ user: { id: "agent", originalRole: "CALL_AGENT" } }));
+  mock.method(prisma.user, "findUnique", async () => ({ isActive: true, isCallDirector: true }));
+  mock.method(prisma.callCenterAccess, "findMany", async () => [{ clinic: { id: "clinic-a", name: "A", state: "TX" } }]);
+  const upsert = mock.method(prisma.callGoal, "upsert", async () => ({}));
+  const res = await goalsPUT(
+    put("http://localhost/api/call-center/goals", { month: "2026-11", clinics: [{ clinicId: "clinic-b", booked: 10, showed: null }] }),
+  );
+  assert.equal(res.status, 404);
+  assert.equal(upsert.mock.callCount(), 0);
+  // Not a month, or not whole numbers.
+  for (const body of [
+    { month: "2026-13", clinics: [] },
+    { month: "2026-11", clinics: [{ clinicId: "clinic-a", booked: 2.5, showed: null }] },
+    { month: "2026-11", clinics: [{ clinicId: "clinic-a", booked: -1, showed: null }] },
+  ]) {
+    assert.equal((await goalsPUT(put("http://localhost/api/call-center/goals", body))).status, 400, JSON.stringify(body));
+  }
+});
+
+test("copy taps are recorded only for call-center users and known events", async () => {
+  mock.method(nextAuth, "getServerSession", async () => ({ user: { id: "ca", originalRole: "CLINIC_ADMIN" } }));
+  assert.equal((await eventsPOST(req({ action: "ui.call_center_report.copy_flash" }))).status, 403);
+  mock.method(nextAuth, "getServerSession", async () => ({ user: { id: "agent", originalRole: "CALL_AGENT" } }));
+  assert.equal((await eventsPOST(req({ action: "customer.delete" }))).status, 400);
+  assert.equal((await eventsPOST(req({ action: "ui.call_center_report.copy_flash", day: "2026-11-23" }))).status, 200);
+});
+
+test("the morning report cron needs CRON_SECRET", async () => {
+  const prev = process.env.CRON_SECRET;
+  delete process.env.CRON_SECRET;
+  assert.equal((await morningGET(new Request("http://localhost/api/cron/call-center-morning-report"))).status, 503);
+  process.env.CRON_SECRET = "s3cret";
+  const wrong = new Request("http://localhost/api/cron/call-center-morning-report", { headers: { authorization: "Bearer nope" } });
+  assert.equal((await morningGET(wrong)).status, 401);
+  if (prev === undefined) delete process.env.CRON_SECRET;
+  else process.env.CRON_SECRET = prev;
 });
