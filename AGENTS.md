@@ -90,6 +90,7 @@ RevOS/
 | `reporting.ts` | Revenue-share economics (`calcFee`, `reverseFee`, per-transaction splits). |
 | `fees.ts` | Processing-fee constants + `calcFee`. |
 | `implementor.ts` | Resolve/create sales implementor by name for attribution. |
+| `default-provider.ts` | A clinic's default provider: auto-assign new patients, catch up existing ones. |
 | `inbody.ts` / `inbody-ingest.ts` / `inbody-display.ts` | InBody API client, ingestion, display formatting. |
 | `audit.ts` | `logAudit()` — writes `AuditLog` rows; never throws. |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { requireStringParams } from "@/lib/route-params";
 import { logAudit } from "@/lib/audit";
+import { assignDefaultProvider } from "@/lib/default-provider";
 
 export const dynamic = "force-dynamic";
 
@@ -84,9 +85,11 @@ export async function POST(
     // old clinic's at-risk dashboard.
     await tx.kPIFlag.updateMany({ where, data });
     // Provider assignments reference the OLD clinic's providers, who have no
-    // access to the new clinic — drop them so the patient must be reassigned.
+    // access to the new clinic — drop them. The new clinic's default provider
+    // picks the patient up below; anyone else is assigned on the profile.
     await tx.customerProviderAssignment.deleteMany({ where });
   });
+  await assignDefaultProvider(customer.id, targetClinic.id);
 
   await logAudit({
     actorId: session.user.id,

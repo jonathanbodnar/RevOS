@@ -38,6 +38,8 @@ export async function POST(req: Request) {
       scanned: summary.scanned,
       updated: summary.updated,
       unreadable: summary.unreadable,
+      withVisceralFat: summary.withVisceralFat,
+      visceralFields: summary.visceralFields,
       errorCount: summary.errors.length,
     },
   });

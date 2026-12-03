@@ -14,6 +14,7 @@ import {
   mergeMetrics,
   normalizeInBodyResult,
   parseTestDatetimes,
+  visceralFieldNames,
   type InBodyMetrics,
 } from "./inbody";
 
@@ -96,6 +97,8 @@ export function metricColumns(m: InBodyMetrics) {
     segLeanTrunkPct: PSLM(m.segLeanTrunkPct),
     segLeanRightLegPct: PSLM(m.segLeanRightLegPct),
     segLeanLeftLegPct: PSLM(m.segLeanLeftLegPct),
+    // InBody prints 1–20; leave room for other scales, reject nonsense.
+    visceralFatLevel: inRange(m.visceralFatLevel, 0, 100),
   };
 }
 
@@ -549,7 +552,16 @@ export async function rematchAllUnmatchedInBodyTests(): Promise<{
  */
 export async function renormalizeStoredInBodyResults(
   limit = 500,
-): Promise<{ scanned: number; updated: number; unreadable: number; errors: string[] }> {
+): Promise<{
+  scanned: number;
+  updated: number;
+  unreadable: number;
+  /** Rows that now have a Visceral Fat Level. */
+  withVisceralFat: number;
+  /** Visceral-looking field names seen in the payloads (names only). */
+  visceralFields: string[];
+  errors: string[];
+}> {
   const safeLimit = Math.max(1, Math.min(Math.trunc(limit) || 500, 2000));
   const tests = await prisma.inBodyTest.findMany({
     where: { rawJson: { not: null } },
@@ -560,6 +572,8 @@ export async function renormalizeStoredInBodyResults(
 
   let updated = 0;
   let unreadable = 0;
+  let withVisceralFat = 0;
+  const visceralFields = new Set<string>();
   const errors: string[] = [];
 
   for (const test of tests) {
@@ -575,18 +589,28 @@ export async function renormalizeStoredInBodyResults(
         normalizeInBodyResult(parsed?.full ?? parsed),
         normalizeInBodyResult(parsed?.abbrev ?? null),
       );
+      for (const name of visceralFieldNames(parsed)) visceralFields.add(name);
       if (!hasAnyMetric(merged)) continue;
+      const columns = metricColumns(merged);
       await prisma.inBodyTest.update({
         where: { id: test.id },
-        data: { ...metricColumns(merged), resultStatus: "fetched" },
+        data: { ...columns, resultStatus: "fetched" },
       });
       updated++;
+      if (columns.visceralFatLevel !== null) withVisceralFat++;
     } catch (err) {
       errors.push(`${test.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  return { scanned: tests.length, updated, unreadable, errors };
+  return {
+    scanned: tests.length,
+    updated,
+    unreadable,
+    withVisceralFat,
+    visceralFields: [...visceralFields].sort(),
+    errors,
+  };
 }
 
 /**
@@ -676,6 +700,7 @@ function hasStoredMetric(test: {
   segLeanTrunkPct: number | null;
   segLeanRightLegPct: number | null;
   segLeanLeftLegPct: number | null;
+  visceralFatLevel: number | null;
 }): boolean {
   return Object.values(metricColumns(test)).some((value) => value !== null);
 }

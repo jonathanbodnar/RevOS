@@ -16,7 +16,8 @@ type MetricKey =
   | "percentBodyFat"
   | "bmi"
   | "totalBodyWaterKg"
-  | "dryLeanMassKg";
+  | "dryLeanMassKg"
+  | "visceralFatLevel";
 
 // `fromKg` marks the masses stored in kilograms that are shown in pounds.
 // Converting once where the series is built keeps the axis, the delta and the
@@ -26,6 +27,7 @@ const METRICS: { key: MetricKey; label: string; unit: string; fromKg?: boolean }
   { key: "skeletalMuscleMassKg", label: "SMM", unit: " lbs", fromKg: true },
   { key: "bodyFatMassKg", label: "Body Fat Mass", unit: " lbs", fromKg: true },
   { key: "percentBodyFat", label: "PBF", unit: "%" },
+  { key: "visceralFatLevel", label: "Visceral Fat", unit: "" },
   { key: "bmi", label: "BMI", unit: "" },
   { key: "totalBodyWaterKg", label: "Total Body Water", unit: " lbs", fromKg: true },
   { key: "dryLeanMassKg", label: "Dry Lean Mass", unit: " lbs", fromKg: true },

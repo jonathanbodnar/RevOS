@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireClinicApi } from "@/lib/api-guard";
 import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
+import { assignDefaultProvider } from "@/lib/default-provider";
 import { storablePhone } from "@/lib/phone";
 import { rematchInBodyTestsForCustomer } from "@/lib/inbody-ingest";
 
@@ -93,6 +94,8 @@ export async function POST(req: Request) {
     targetId: customer.id,
     metadata: { lunarpayCustomerId: lpCustomerId },
   });
+
+  await assignDefaultProvider(customer.id, clinicId);
 
   // The InBody scan usually lands at check-in, ~an hour before this record is
   // created at checkout, so pairing found nothing at ingest time. Claim those

@@ -2,16 +2,18 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatMoneyCents } from "@/lib/format";
 import { getSession, isSuperAdmin } from "@/lib/session";
+import { logAudit } from "@/lib/audit";
 
 export default async function AdminOverviewPage() {
   // The transactions drill-down lists patient names, so only super admins get
   // the clickable stats — billing sees the same numbers, unlinked.
-  const canDrillDown = isSuperAdmin(await getSession());
+  const session = await getSession();
+  const canDrillDown = isSuperAdmin(session);
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const [clinicCount, customerCount, activePatients, chargeAgg, activeSubs, failed30d] = await Promise.all([
+  const [clinicCount, activePatients, inactivePatients, chargeAgg, activeSubs, failed30d] = await Promise.all([
     prisma.clinic.count(),
-    prisma.customer.count({ where: { clinicId: { not: null } } }),
     prisma.customer.count({ where: { clinicId: { not: null }, isActive: true } }),
+    prisma.customer.count({ where: { clinicId: { not: null }, isActive: false } }),
     prisma.charge.aggregate({
       where: { clinicId: { not: null }, status: { in: ["paid", "pending", "refunded"] } },
       _sum: { amountCents: true, refundedCents: true },
@@ -27,6 +29,13 @@ export default async function AdminOverviewPage() {
   const refunded = chargeAgg._sum.refundedCents ?? 0;
   const net = gross - refunded;
 
+  await logAudit({
+    actorId: session?.user?.id ?? null,
+    actorRole: session?.user?.originalRole ?? null,
+    action: "ui.admin_overview.view",
+    metadata: { activePatients, inactivePatients },
+  });
+
   const stats: {
     label: string;
     value: string;
@@ -34,8 +43,10 @@ export default async function AdminOverviewPage() {
     href?: string;
   }[] = [
     { label: "Clinics", value: clinicCount.toLocaleString() },
-    { label: "Customers", value: customerCount.toLocaleString() },
+    // Active and inactive as separate numbers: one combined count (212 in
+    // Oct 2026) hid how many patients had actually stopped.
     { label: "Active patients", value: activePatients.toLocaleString() },
+    { label: "Inactive patients", value: inactivePatients.toLocaleString() },
     {
       label: "Transactions",
       value: (chargeAgg._count ?? 0).toLocaleString(),

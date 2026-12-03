@@ -35,6 +35,7 @@ export type InBodyTestRow = {
   segLeanTrunkPct: number | null;
   segLeanRightLegPct: number | null;
   segLeanLeftLegPct: number | null;
+  visceralFatLevel: number | null;
 };
 
 /** Stored kg → displayed lbs. */
@@ -70,6 +71,7 @@ export const EMPTY_ROW: InBodyTestRow = {
   segLeanTrunkPct: null,
   segLeanRightLegPct: null,
   segLeanLeftLegPct: null,
+  visceralFatLevel: null,
 };
 
 /** The 8 core required outputs, ordered for display. */
@@ -82,6 +84,7 @@ export function coreMetrics(t: InBodyTestRow): { label: string; value: string }[
     { label: "Body Fat Mass", value: lbs(t.bodyFatMassKg) },
     { label: "BMI", value: idx(t.bmi) },
     { label: "PBF (Percent Body Fat)", value: pct(t.percentBodyFat) },
+    { label: "Visceral Fat Level", value: idx(t.visceralFatLevel) },
   ];
 }
 

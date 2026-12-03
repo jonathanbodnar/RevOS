@@ -46,7 +46,7 @@ erDiagram
 | Model | Purpose | Notable fields |
 | --- | --- | --- |
 | `User` | Login accounts. | `role` (`SUPER_ADMIN`\|`CLINIC_ADMIN`), `passwordHash`, `clinicId?`, `isActive`. `email` unique. |
-| `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500). |
+| `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500); `defaultProviderId?` → the `PROVIDER` every new patient is assigned to (`src/lib/default-provider.ts`). |
 | `Implementor` | Sales rep for attribution. | `name`, `commissionCents` (def 14000), `isActive`. |
 | `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (unique, cached), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
 
@@ -84,7 +84,7 @@ Full math in [`reporting.md`](./reporting.md).
 | Model | Purpose |
 | --- | --- |
 | `AuditLog` | Sensitive-action trail: `actorId/Role`, `clinicId?`, `action` (e.g. `clinic.create`, `impersonate.start`, `charge.create`), `targetType/Id`, `metadata` (JSON string). Written by `logAudit()`; never throws. |
-| `InBodyTest` | One body-composition scan from LookinBody. `dedupeKey` unique; identifiers (`account`, `equipSerial`, `phone`, `phoneNormalized`, `testedAt`); 7 core + 10 segmental metric floats; `resultStatus` (`pending`\|`fetched`\|`matched_no_data`\|`unmatched`\|`error`); `matchStatus` (`unmatched`\|`auto`\|`manual`\|`ambiguous`); `rawJson`/`webhookJson`. Auto-pairs to a `Customer` by normalized phone. |
+| `InBodyTest` | One body-composition scan from LookinBody. `dedupeKey` unique; identifiers (`account`, `equipSerial`, `phone`, `phoneNormalized`, `testedAt`); 7 core + 10 segmental metric floats + `visceralFatLevel`; `resultStatus` (`pending`\|`fetched`\|`matched_no_data`\|`unmatched`\|`error`); `matchStatus` (`unmatched`\|`auto`\|`manual`\|`ambiguous`); `rawJson`/`webhookJson`. Auto-pairs to a `Customer` by normalized phone. |
 
 Details in [`inbody.md`](./inbody.md).
 

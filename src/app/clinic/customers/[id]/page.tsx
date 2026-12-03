@@ -191,6 +191,7 @@ export default async function CustomerDetailPage({
     segLeanTrunkPct: t.segLeanTrunkPct,
     segLeanRightLegPct: t.segLeanRightLegPct,
     segLeanLeftLegPct: t.segLeanLeftLegPct,
+    visceralFatLevel: t.visceralFatLevel,
   }));
 
   // ── Program chart week rows ────────────────────────────────────────────
