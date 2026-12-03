@@ -1,8 +1,12 @@
 import Image from "next/image";
 import { getSession } from "@/lib/session";
 import { redirect } from "next/navigation";
+import { TrackedLink } from "@/components/public/tracked-link";
+import { OPT_IN_PATH, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
 import { LoginForm } from "./login-form";
 import { homePathFor } from "@/lib/roles";
+
+const footerLink = "hover:text-ink underline-offset-4 hover:underline";
 
 export default async function LoginPage() {
   const session = await getSession();
@@ -37,7 +41,17 @@ export default async function LoginPage() {
         </div>
 
         <p className="text-center text-[11px] text-ink-subtle mt-6">
-          Privacy Policy · Terms of Use
+          <TrackedLink href={PRIVACY_PATH} from="login" to="privacy" className={footerLink}>
+            Privacy Policy
+          </TrackedLink>
+          {" · "}
+          <TrackedLink href={TERMS_PATH} from="login" to="terms" className={footerLink}>
+            Terms of Use
+          </TrackedLink>
+          {" · "}
+          <TrackedLink href={OPT_IN_PATH} from="login" to="text_reminders" className={footerLink}>
+            Text messages
+          </TrackedLink>
         </p>
       </div>
     </div>

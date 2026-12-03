@@ -19,6 +19,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`inbody.md`](./inbody.md) — InBody ingestion + phone auto-pairing.
    - [`call-center.md`](./call-center.md) — the call desk, call rules, Telnyx dialer.
    - [`call-center-import.md`](./call-center-import.md) — lead import, clinic connect link, CRM connectors.
+   - [`text-reminders.md`](./text-reminders.md) — the public text opt-in page,
+     privacy and terms pages, and how consent is recorded.
 6. [`operations.md`](./operations.md) — env, commands, cron, deploy, security.
 7. [`glossary.md`](./glossary.md) — domain vocabulary.
 8. [`security-review-2026-09.md`](./security-review-2026-09.md) — September

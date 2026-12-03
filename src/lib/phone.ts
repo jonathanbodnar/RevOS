@@ -40,6 +40,15 @@ export function storablePhone(input: string | null | undefined): string | null {
   return n && n.length === 10 ? n : input;
 }
 
+/**
+ * A dialable US number as 10 digits (area code and exchange can't start with
+ * 0 or 1), or null. Stricter than normalizePhone, for numbers we will text.
+ */
+export function usMobile(input: string): string | null {
+  const n = normalizePhone(input);
+  return n && n.length === 10 && /^[2-9]\d{2}[2-9]\d{6}$/.test(n) ? n : null;
+}
+
 /** Pretty US phone formatting for display; falls back to the raw input. */
 export function formatPhone(input: string | null | undefined): string {
   const n = normalizePhone(input);
