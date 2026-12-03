@@ -49,7 +49,7 @@ no-op until its var is set — but production should set all of them.
 | `LUNARPAY_WEBHOOK_SECRET` / `INBODY_WEBHOOK_SECRET` | Webhook signature verification. | Endpoints now **fail closed** (503) when unset. |
 | `CRON_SECRET` | Auth for all cron routes. | Must match the GitHub Actions repo secret. |
 | `SECURITY_ALERT_WEBHOOK_URL` | Where security alerts go (Slack/on-call). | Fires on repeated login failures, impersonation start, wipe attempts, MFA disable, and an unreadable MFA secret. No PHI in the payload. |
-| `AUDIT_RETENTION_DAYS` | Purge audit logs older than N days. | HIPAA expects **≥6 years** — suggest `2555`. Unset = keep forever. |
+| `AUDIT_RETENTION_DAYS` | Purge audit logs older than N days (never the `sms_consent.*` text consent rows). | HIPAA expects **≥6 years** — suggest `2555`. Unset = keep forever. |
 | `CHAT_LOG_RETENTION_DAYS` | Purge assistant chat logs older than N days. | e.g. `365`. |
 | `KPI_FLAG_RETENTION_DAYS` | Purge resolved/dismissed KPI flags older than N days. | e.g. `180`. |
 | `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII` | Re-include name/email/phone in the failed-payment hook. | Leave **unset** unless the receiver is BAA-covered; by default only ids + a profile link are sent. |

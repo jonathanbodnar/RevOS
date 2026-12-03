@@ -17,6 +17,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`payments.md`](./payments.md) — LunarPay + Fortis, all payment concepts.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
    - [`inbody.md`](./inbody.md) — InBody ingestion + phone auto-pairing.
+   - [`text-reminders.md`](./text-reminders.md) — the public text opt-in page,
+     privacy and terms pages, and how consent is recorded.
 6. [`operations.md`](./operations.md) — env, commands, cron, deploy, security.
 7. [`glossary.md`](./glossary.md) — domain vocabulary.
 8. [`security-review-2026-09.md`](./security-review-2026-09.md) — September
