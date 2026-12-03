@@ -596,7 +596,6 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
               onBack={backToList}
               onUpdate={update}
               onTextsAgreed={textsAgreed}
-              clinicId={clinicId}
               flash={flash}
               now={now}
             />
@@ -841,7 +840,6 @@ function Card(props: {
   onBack: () => void;
   onUpdate: (b: Record<string, unknown>) => void;
   onTextsAgreed: () => Promise<boolean>;
-  clinicId: string;
   flash: (m: string) => void;
   now: Date;
 }) {
