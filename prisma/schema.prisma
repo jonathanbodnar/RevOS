@@ -124,6 +124,7 @@ model Clinic {
   leadImports      LeadImport[]
   integrations     ClinicIntegration[]
   connectLinks     ClinicConnectLink[]
+  sheetSync        ClinicSheetSync?
   callGoals        CallGoal[]
 }
 
@@ -794,6 +795,11 @@ model Lead {
   externalId   String?
   /// The clinic's own status text at import time (sheet or CRM).
   sourceStatus String?
+  /// Google Sheet sync (src/lib/call-center/sheet-sync-server.ts): the status
+  /// text the clinic's sheet shows now (last pushed by the sheet or returned
+  /// by a pull), and when the sheet last synced this lead (null = never linked).
+  sheetStatus  String?
+  sheetSyncedAt DateTime?
   importId     String?
   import       LeadImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
 
@@ -1083,4 +1089,32 @@ model ClinicConnectLink {
   createdAt   DateTime  @default(now())
 
   @@index([clinicId])
+}
+
+/// A clinic's Google Sheet ("Client Marketing Sheet") synced both ways with
+/// its leads through the RevOS Apps Script (docs/sheet-sync.md). One row per
+/// clinic; a new key replaces the old one on the same row.
+model ClinicSheetSync {
+  id          String    @id @default(cuid())
+  clinicId    String    @unique
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// sha256 of the sync key ("rvs_…"), used for lookup. The key itself is
+  /// shown once and never stored.
+  tokenHash   String    @unique
+  /// Last 4 characters of the key, so staff can tell keys apart.
+  tokenHint   String
+  /// detailed | simple: which status words the sheet uses (status-text.ts).
+  style       String    @default("detailed")
+  /// The spreadsheet's name and URL, as the script reports them.
+  sheetName   String?
+  sheetUrl    String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  lastPushAt  DateTime?
+  lastPullAt  DateTime?
+  /// Last failure, in plain words (no patient data).
+  lastError   String?
+  /// Leads linked to a sheet row so far.
+  rowsLinked  Int       @default(0)
 }

@@ -132,6 +132,7 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | LLM backend (if chat AI enabled) | The user's typed question | Use a BAA-covered model backend only. |
 | Slack (call center morning report) | Nothing: counts, clinic names and caller (staff) names only | Keep lead and patient names, phones and notes out of `morningReportText` (`team.test.ts` checks). |
 | Telnyx (call center) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details. |
+| Google (Workspace: the clinics' Google Sheets) | The Google Sheet sync ([`sheet-sync.md`](./sheet-sync.md)) copies lead and patient names, phone numbers, emails, appointment times, statuses and call notes into each clinic's Google Sheet, and reads them back. | **Open question:** needs a signed Google Workspace BAA, with the sheets owned in that Workspace (not personal Gmail accounts). Confirm who owns each clinic's sheet before turning the sync on for it. The sync key also sits in the sheet's script settings, visible to the sheet's editors. |
 
 ## 8. Audit (built)
 

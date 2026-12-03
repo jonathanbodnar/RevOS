@@ -12,6 +12,10 @@ All three paths go through the same server code (`importRows` in
 `src/lib/call-center/import-server.ts`), so dedupe and lead setup are
 identical everywhere.
 
+New rows in a clinic's Google Sheet reach the call center the same way, through
+the sheet sync, which also writes the desk's work back into the sheet. See
+[`sheet-sync.md`](./sheet-sync.md).
+
 ## The flow, as the UI shows it
 
 ### Import tab (`/call-center/[clinicId]/import`)
@@ -83,6 +87,8 @@ Below the import are three more sections:
     is a Mindbody developer.
   - Screenshots: none yet (they need a login to each CRM). Put them in
     `public/crm/guides/` and set `image` on the step.
+- **Google Sheet sync**: the clinic's sync key, its status words and the
+  Apps Script to paste into the sheet. See [`sheet-sync.md`](./sheet-sync.md).
 - **Clinic link**: make, copy or turn off the link.
 
 ### Clinic connect link (`/connect/<token>`)
@@ -393,6 +399,9 @@ legal read, before adding the keys.
   - `crm.disconnect`
   - `connect_link.create`
   - `connect_link.revoke`
+- **Views.** Each Import tab view logs `ui.call_center_import.view` (import
+  count, whether a clinic link is live), and `ui.sheet_sync.view` for the
+  Google Sheet sync card. Prefetches don't count.
 - **Clinic-link uploads can change existing leads.** A clinic-link upload can
   fill blanks, append notes, add consent and mark Do not call on the clinic's
   existing leads. It is still the clinic's own data, and the clinic attests

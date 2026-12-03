@@ -36,7 +36,8 @@ returns 401 / 403 / 404. `src/lib/call-center/routes-security.test.ts` pins this
   numbers** for that day across all their clinics (against the daily goals,
   with the same notes the director sees), their month so far, and the clinic's
   month against its goal. Directors also get a by-caller table for the clinic.
-- **Import**: see [`call-center-import.md`](./call-center-import.md).
+- **Import**: see [`call-center-import.md`](./call-center-import.md), and the
+  Google Sheet sync on the same tab ([`sheet-sync.md`](./sheet-sync.md)).
 - **Call rules**: the clinic's rules (below).
 
 ## Team report and goals (`team.ts`, `team-server.ts`)

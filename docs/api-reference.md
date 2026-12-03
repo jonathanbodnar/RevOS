@@ -155,7 +155,8 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
 | GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
 | GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
-| POST | `/api/call-center/events` | Call-center users: record a copy tap (`ui.call_center_report.copy_flash`, `ui.call_center_team.copy_report`). |
+| POST | `/api/call-center/events` | Call-center users: record a tap (`ui.call_center_report.copy_flash`, `ui.call_center_team.copy_report`, `ui.sheet_sync.copy_script` / `copy_key` / `style_change` / `error`), with an optional short `detail` code. |
+| GET, POST, PATCH, DELETE | `/api/call-center/[clinicId]/sheet-sync` | Google Sheet sync: status (never the key) / make a key (shown once; replaces the old one) / set the status words / turn the key off. Audited. |
 
 Import, integration and connect-link routes: [`call-center-import.md`](./call-center-import.md).
 
@@ -168,6 +169,16 @@ Import, integration and connect-link routes: [`call-center-import.md`](./call-ce
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
 | POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
+
+### `sheet-sync/v1/*` — the clinic's Google Sheet (`Bearer` sync key)
+See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off key; 120 requests per key per 10 min.
+
+| Method | Path | Guard | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/sheet-sync/v1/config` | Sync key | Clinic name, status words for the dropdown, time zone. |
+| POST | `/api/sheet-sync/v1/push` | Sync key, 3 MB, ≤ 500 rows | Rows the sheet added or a person edited; answers each row's RevOS lead id. |
+| GET | `/api/sheet-sync/v1/pull` | Sync key | Leads the desk changed since `?since=` (cursor), ≤ 1,000 a page, in the sheet's words. |
+| POST | `/api/sheet-sync/v1/event` | Sync key | The sheet's RevOS menu items and failures (`ui.sheet_sync.script_*` AuditLog rows). |
 
 ### `webhooks/*` — external senders (`Secret`)
 | Method | Path | Guard | Purpose |

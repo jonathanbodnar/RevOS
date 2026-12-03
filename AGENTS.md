@@ -45,6 +45,7 @@ RevOS/
 │   ├── inbody.md            InBody ingestion, phone auto-pairing, admin tooling
 │   ├── call-center.md       Call desk, call rules, Telnyx dialer (RevOS 2.0)
 │   ├── call-center-import.md  Lead import, clinic connect link, CRM connectors
+│   ├── sheet-sync.md        Two-way sync with each clinic's Google Sheet (Apps Script)
 │   ├── operations.md        Env vars, commands, cron, deploy, security caveats
 │   └── glossary.md          Domain vocabulary (down payment, care credit, master link, …)
 ├── prisma/
@@ -105,6 +106,7 @@ RevOS/
 | `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
 | `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
 | `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
+| `call-center/sheet-sync*.ts` | Google Sheet sync: shapes (pure), keys + push/pull (server), the Apps Script text. |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)
