@@ -1,5 +1,6 @@
 "use client";
 
+import { trackEvent } from "@/components/track";
 import { useEffect, useState } from "react";
 import type { NoteView } from "@/lib/customer-notes";
 import { useSetTabBadge } from "./customer-tabs";
@@ -52,6 +53,7 @@ export function NotesFeed({
     setSaving(false);
     if (!res?.ok || !d.data) {
       // Keep the draft so nothing typed is lost.
+      trackEvent("ui.customer_notes.error", { target: "create", detail: d.error || "network" });
       setError(d.error || "Couldn't save the note. Please try again.");
       return;
     }
@@ -70,6 +72,7 @@ export function NotesFeed({
     const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string };
     setRemovingId(null);
     if (!res?.ok) {
+      trackEvent("ui.customer_notes.error", { target: "delete", detail: d.error || "network" });
       setError(d.error || "Couldn't remove the note. Please try again.");
       return;
     }

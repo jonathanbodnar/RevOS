@@ -7,7 +7,12 @@ import { getSession } from "@/lib/session";
 export const dynamic = "force-dynamic";
 
 /** Signed-in taps, opens and errors (see `src/components/track.ts`). */
-const ACTIONS = ["ui.assign_clinic.select", "ui.assign_clinic.error"] as const;
+const ACTIONS = [
+  "ui.assign_clinic.select",
+  "ui.assign_clinic.error",
+  "ui.customer_profile.tab",
+  "ui.customer_notes.error",
+] as const;
 
 const Body = z.object({
   action: z.enum(ACTIONS),

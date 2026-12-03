@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireClinicAdminContext } from "@/lib/session";
+import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { customerScopeWhere } from "@/lib/roles";
 import { formatDateOnly } from "@/lib/csv";
@@ -68,6 +69,12 @@ export default async function LeaderboardPage({
     const s = qs.toString();
     return `/clinic/leaderboard${s ? `?${s}` : ""}`;
   };
+
+  await logPageView(session, "ui.leaderboard.view", { targetType: "Clinic", targetId: clinicId, clinicId }, {
+    metric: metric.key,
+    showInactive,
+    patients: customers.length,
+  });
 
   return (
     <div className="space-y-6">

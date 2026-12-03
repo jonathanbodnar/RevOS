@@ -1,5 +1,6 @@
 "use client";
 
+import { trackEvent } from "@/components/track";
 import { createContext, useCallback, useContext, useState } from "react";
 
 /**
@@ -67,7 +68,10 @@ export function CustomerTabs({
         {tabs.map((t) => (
           <button
             key={t.id}
-            onClick={() => setActive(t.id)}
+            onClick={() => {
+              if (t.id !== active) trackEvent("ui.customer_profile.tab", { target: t.id });
+              setActive(t.id);
+            }}
             className={
               active === t.id
                 ? "px-4 py-2 text-sm font-medium border-b-2 border-indigo-600 text-indigo-600 -mb-px"
