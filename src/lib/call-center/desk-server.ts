@@ -9,6 +9,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { decryptField, encryptField } from "../encryption";
 import { normalizePhone } from "../phone";
+import { textsState } from "../texting/messages";
 import { loadRules } from "./access";
 import { applyMark, applyOutcome, applyStage, mmdd, type ActivityDraft, type LeadPatch } from "./outcomes";
 import { buildDayPlan, callbackWaiting, dayStats, weekMarks, type DayActivity, type DayPlan, type QueueLead } from "./queue";
@@ -167,9 +168,12 @@ export async function leadDetail(clinicId: string, leadId: string, now: Date) {
     },
   });
   if (!lead) return null;
-  const callsLast24h = await prisma.leadCall.count({
-    where: { leadId, direction: "outbound", startedAt: { gte: new Date(now.getTime() - 86400_000) } },
-  });
+  const [callsLast24h, smsConsent] = await Promise.all([
+    prisma.leadCall.count({
+      where: { leadId, direction: "outbound", startedAt: { gte: new Date(now.getTime() - 86400_000) } },
+    }),
+    prisma.smsConsent.findUnique({ where: { phone: lead.phone } }),
+  ]);
   const history: HistoryEntry[] = lead.activities.map((a) => ({
     at: a.at.toISOString(),
     kind: a.kind,
@@ -207,6 +211,7 @@ export async function leadDetail(clinicId: string, leadId: string, now: Date) {
     sourceStatus: lead.sourceStatus,
     customer: lead.customer ? { id: lead.customer.id, name: leadName(lead.customer) } : null,
     callsLast24h,
+    texts: textsState(smsConsent),
     history,
   };
 }
@@ -346,7 +351,9 @@ export async function logOutcome(input: OutcomeInput) {
     ops.push(prisma.leadCall.updateMany({ where: { id: input.callId, clinicId: input.clinicId, leadId: lead.id }, data: { outcome: input.outcome } }));
   }
   await prisma.$transaction(ops);
-  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext };
+  // The appointment before and after, for the texts this result sends.
+  const apptAfter = res.patch.apptAt !== undefined ? res.patch.apptAt : lead.apptAt;
+  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext, apptBefore: lead.apptAt, apptAfter };
 }
 
 export type MarkInput =
@@ -358,7 +365,7 @@ export type MarkInput =
 export async function markLead(input: { clinicId: string; userId: string; leadId: string; now: Date } & MarkInput) {
   const rules = await loadRules(input.clinicId);
   const day = dayInTz(input.now, rules.timezone);
-  const lead = await prisma.lead.findFirst({ where: { id: input.leadId, clinicId: input.clinicId }, select: { id: true, stage: true } });
+  const lead = await prisma.lead.findFirst({ where: { id: input.leadId, clinicId: input.clinicId }, select: { id: true, stage: true, apptAt: true } });
   if (!lead) return { ok: false as const, status: 404, error: "Lead not found" };
 
   let patch: LeadPatch;
@@ -392,7 +399,7 @@ export async function markLead(input: { clinicId: string; userId: string; leadId
       data: activityRows([activity], { leadId: lead.id, clinicId: input.clinicId, userId: input.userId, day, at: input.now }),
     }),
   ]);
-  return { ok: true as const, message };
+  return { ok: true as const, message, apptBefore: lead.apptAt, apptAfter: patch.apptAt !== undefined ? patch.apptAt : lead.apptAt };
 }
 
 export async function skipLead(clinicId: string, userId: string, leadId: string, now: Date) {

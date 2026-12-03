@@ -183,6 +183,12 @@ export const OUTCOME_LABEL: Record<string, string> = {
   flash_not_sold: "Consult: not sold",
   flash_nq: "Consult: not qualified",
   flash_push: "Consult: pushed to another day",
+  // Texting (kind "sms", except texts_ok which is a desk mark).
+  sms_out: "Text sent",
+  sms_in: "They texted",
+  sms_stop: "Replied STOP (no more texts)",
+  sms_start: "Replied START (texts back on)",
+  texts_ok: "Agreed to texts (script read)",
 };
 
 export type OutcomeButton = {

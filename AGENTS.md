@@ -116,6 +116,7 @@ RevOS/
 | `flash/report.ts` / `lead-sync.ts` | Flash report rules: totals, close ratio, RMR, Slack text, CSV (pure) / what a result does to the call-center lead (pure). |
 | `flash/server.ts` / `admin.ts` / `access.ts` | Load a day (pre-filled), autosave, submit (leads + Slack) / the admin view and CSV / guards (`IMPLEMENTOR`, super admin, billing). |
 | `call-center/sheet-sync*.ts` | Google Sheet sync: shapes (pure), keys + push/pull (server), the Apps Script text. |
+| `texting/` | Premier Wellness texts: the queue and its checks (`send.ts`, `schedule.ts`), wording (`messages.ts`), consent, replies, appointment texts and reminders, offers. See [`docs/texting.md`](./docs/texting.md). |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)

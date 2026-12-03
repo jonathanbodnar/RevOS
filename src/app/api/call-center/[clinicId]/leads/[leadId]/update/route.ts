@@ -3,6 +3,7 @@ import { z } from "zod";
 import { markLead } from "@/lib/call-center/desk-server";
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { MARKS, STAGES } from "@/lib/call-center/stages";
+import { textsAfterMark } from "@/lib/texting/appointments";
 
 export const dynamic = "force-dynamic";
 
@@ -21,5 +22,15 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
   if (!parsed.success) return bad("Invalid input");
   const res = await markLead({ clinicId: r.clinicId, userId: r.session.user.id, leadId: r.params.leadId, now: new Date(), ...parsed.data });
   if (!res.ok) return bad(res.error, res.status);
+  // A cancel or a new time texts the patient; never fails the request.
+  await textsAfterMark({
+    clinicId: r.clinicId,
+    leadId: r.params.leadId,
+    userId: r.session.user.id,
+    action: parsed.data.action,
+    mark: parsed.data.action === "mark" ? parsed.data.mark : null,
+    apptBefore: res.apptBefore,
+    apptAfter: res.apptAfter,
+  });
   return NextResponse.json({ data: { message: res.message } });
 }

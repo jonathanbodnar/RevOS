@@ -46,3 +46,35 @@ export const MARKETING_DISCLOSURE_BODY =
   "Reply HELP for help or STOP to opt out at any time. Consent is not a condition of purchase.";
 export const APPOINTMENT_DISCLOSURE = `${APPOINTMENT_DISCLOSURE_BODY} ${POLICIES}`;
 export const MARKETING_DISCLOSURE = `${MARKETING_DISCLOSURE_BODY} ${POLICIES}`;
+
+/**
+ * The spoken opt-in the scheduler reads on a booking call, word for word, as
+ * approved in the Telnyx campaign. The desk shows it verbatim and the consent
+ * record keeps the script and its version. A yes covers appointment texts
+ * only, never marketing. Give any wording change a new version (and change
+ * the campaign with it).
+ */
+export const VERBAL_SCRIPT_VERSION = "2026-12-02";
+export const VERBAL_OPT_IN_SCRIPT =
+  `Would you like to receive texts from ${BRAND} about your appointments? ` +
+  `By providing your mobile number, you agree to receive appointment confirmation and reminder texts from ${BRAND}. ` +
+  "Message frequency varies, usually 2 to 5 texts per appointment. Message and data rates may apply. " +
+  "Reply STOP at any time to opt out. Reply HELP for help. " +
+  "We will not sell or share your mobile information with third parties for marketing or promotional purposes. " +
+  "Consent is not a condition of purchase. Do you agree?";
+
+// The keyword replies the campaign registration quotes. Use exactly.
+export const OPT_IN_CONFIRMATION =
+  `${BRAND}: You're signed up for texts from us. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.`;
+export const OPT_OUT_CONFIRMATION =
+  `${BRAND}: You're unsubscribed and will receive no more texts from us. Reply START to resubscribe.`;
+
+/**
+ * The HELP reply when the texting page hasn't set its own (`smsHelpText`):
+ * the support phone and email once they're set, else the opt-in page.
+ */
+export function defaultHelpText(): string {
+  const contact = [SUPPORT_PHONE && `call ${SUPPORT_PHONE}`, SUPPORT_EMAIL && `email ${SUPPORT_EMAIL}`].filter(Boolean).join(" or ");
+  const how = contact || `visit ${SITE_ORIGIN}${OPT_IN_PATH}`;
+  return `${BRAND}: For help with our texts, ${how}. Msg & data rates may apply. Reply STOP to opt out.`;
+}

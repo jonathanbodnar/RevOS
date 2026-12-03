@@ -33,6 +33,8 @@ import {
 } from "@/lib/call-center/stages";
 import { statusDetail } from "@/lib/call-center/status-text";
 import { trackCallCenter } from "@/components/call-center/track";
+import { VERBAL_OPT_IN_SCRIPT, VERBAL_SCRIPT_VERSION } from "@/lib/sms-program";
+import { textsLabel, type TextsState } from "@/lib/texting/messages";
 import {
   DAY_NAMES,
   addDays,
@@ -91,6 +93,7 @@ type Detail = {
   sourceStatus: string | null;
   customer: { id: string; name: string } | null;
   callsLast24h: number;
+  texts: TextsState;
   history: History[];
 };
 type Desk = {
@@ -127,6 +130,18 @@ const HANGUP_LABEL: Record<string, string> = {
   originator_cancel: "Hung up before answer",
 };
 
+type Prompt = { outcome: CallOutcome; value: string; reason?: string; err?: string; textsOk?: boolean };
+
+/** Taps on the texting consent step (`/api/call-center/events`). */
+function trackTexts(action: "ui.desk.texts_script_open" | "ui.desk.texts_consent_toggle" | "ui.desk.texts_error", extra: Record<string, unknown>) {
+  void fetch("/api/call-center/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...extra }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) }, cache: "no-store" });
   const body = (await res.json().catch(() => ({}))) as { data?: T; error?: string };
@@ -150,7 +165,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
   const [focus, setFocus] = useState<{ leadId: string } | null>(initialOpen ? { leadId: initialOpen } : null);
   const [redialPin, setRedialPin] = useState<string | null>(null);
   const [note, setNote] = useState("");
-  const [prompt, setPrompt] = useState<{ outcome: CallOutcome; value: string; reason?: string; err?: string } | null>(null);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const phone = usePhone();
@@ -247,10 +262,11 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
     void loadDialer();
   }
 
-  async function logOutcome(outcome: CallOutcome, scheduledLocal?: string, reason?: string) {
+  async function logOutcome(outcome: CallOutcome, scheduledLocal?: string, reason?: string, textsOk?: boolean) {
     if (!current || busy) return;
     if (NEEDS_WHEN.has(outcome) && !scheduledLocal) {
       setPrompt({ outcome, value: defaultWhen(outcome), reason: outcome === "cb" ? "Call back" : undefined });
+      if (outcome === "book" && detail?.texts.state !== "on") trackTexts("ui.desk.texts_script_open", { clinicId, from: "book" });
       return;
     }
     // Not qualified needs the reason the clinics' sheet tracks.
@@ -276,6 +292,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
           reason: reason ?? null,
           redial: redialPin === current.leadId,
           callId: onThisCall ? session!.call!.id : null,
+          ...(textsOk ? { textsOk: true } : {}),
         }),
       });
       setPrompt(null);
@@ -312,6 +329,22 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
       await loadDesk(focus?.leadId ?? current.leadId);
     } catch (e) {
       fail("update", e instanceof Error ? e.message : "Couldn't update.");
+    }
+  }
+  async function textsAgreed(): Promise<boolean> {
+    if (!current) return false;
+    try {
+      const r = await api<{ message: string }>(`${base}/leads/${current.leadId}/texts`, {
+        method: "POST",
+        body: JSON.stringify({ agreed: true, scriptVersion: VERBAL_SCRIPT_VERSION }),
+      });
+      flash(r.message);
+      await loadDesk(focus?.leadId ?? current.leadId);
+      return true;
+    } catch (e) {
+      trackTexts("ui.desk.texts_error", { clinicId, reason: "save_failed" });
+      flash(e instanceof Error ? e.message : "Couldn't save the text consent.");
+      return false;
     }
   }
   async function skip() {
@@ -562,6 +595,8 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
               onSkip={skip}
               onBack={backToList}
               onUpdate={update}
+              onTextsAgreed={textsAgreed}
+              clinicId={clinicId}
               flash={flash}
               now={now}
             />
@@ -787,8 +822,8 @@ function Card(props: {
   note: string;
   setNote: (v: string) => void;
   noteRef: React.MutableRefObject<HTMLTextAreaElement | null>;
-  prompt: { outcome: CallOutcome; value: string; reason?: string; err?: string } | null;
-  setPrompt: (p: { outcome: CallOutcome; value: string; reason?: string; err?: string } | null) => void;
+  prompt: Prompt | null;
+  setPrompt: (p: Prompt | null) => void;
   chips: [string, string][];
   redial: boolean;
   hoursOk: boolean;
@@ -801,10 +836,12 @@ function Card(props: {
   manualOpen: boolean;
   onDial: () => void;
   onHangup: () => void;
-  onOutcome: (o: CallOutcome, when?: string, reason?: string) => void;
+  onOutcome: (o: CallOutcome, when?: string, reason?: string, textsOk?: boolean) => void;
   onSkip: () => void;
   onBack: () => void;
   onUpdate: (b: Record<string, unknown>) => void;
+  onTextsAgreed: () => Promise<boolean>;
+  clinicId: string;
   flash: (m: string) => void;
   now: Date;
 }) {
@@ -813,10 +850,12 @@ function Card(props: {
   const k = current.kind;
   const [stagePick, setStagePick] = useState<string>(c.stage);
   const [apptEdit, setApptEdit] = useState<string>(c.apptAt ? localInputValue(new Date(c.apptAt), tz) : "");
+  const [scriptOpen, setScriptOpen] = useState(false);
   useEffect(() => {
     setStagePick(c.stage);
     setApptEdit(c.apptAt ? localInputValue(new Date(c.apptAt), tz) : "");
   }, [c.id, c.stage, c.apptAt, tz]);
+  useEffect(() => setScriptOpen(false), [c.id]);
 
   let tag = KIND_LABEL[k].tag;
   if (k === "callback") tag += c.callbackAt ? ` · ${formatDateTime(c.callbackAt, tz)}` : " · due today";
@@ -830,6 +869,7 @@ function Card(props: {
     ["No-answer tries", `${c.attempts} of ${stage === "resched" ? rules.rebookAttempts : rules.maxAttempts}`],
     ["Last called", c.lastCalledAt ? formatDateTime(c.lastCalledAt, tz) : "Never"],
     ["Calls in 24 hours", `${c.callsLast24h} of ${rules.maxCallsPer24h}`],
+    ["Texts", textsLabel(c.texts, tz)],
   ];
   if (c.apptAt && stage === "booked") facts.splice(1, 0, ["Appointment", formatDateTime(c.apptAt, tz)]);
   if (c.callbackAt && stage === "nurture") facts.splice(1, 0, ["Call back", formatDateTime(c.callbackAt, tz)]);
@@ -995,7 +1035,7 @@ function Card(props: {
               disabled={props.busy}
               onClick={() => {
                 if (!props.prompt!.value) return props.setPrompt({ ...props.prompt!, err: "Pick a date and time." });
-                props.onOutcome(props.prompt!.outcome, props.prompt!.value, props.prompt!.reason);
+                props.onOutcome(props.prompt!.outcome, props.prompt!.value, props.prompt!.reason, props.prompt!.outcome === "book" && !!props.prompt!.textsOk);
               }}
             >
               Save
@@ -1020,6 +1060,25 @@ function Card(props: {
             </div>
           )}
           <p className="text-xs text-ink-subtle mt-2">Clinic time ({tz.replace("America/", "").replace("_", " ")}).</p>
+          {props.prompt.outcome === "book" &&
+            (c.texts.state === "on" ? (
+              <p className="text-xs text-emerald-700 mt-2">Texts are on for this number: they&apos;ll get a booked text and reminders.</p>
+            ) : (
+              <div className="mt-3">
+                <TextsScript />
+                <label className="mt-2 flex items-center gap-2 text-sm text-ink">
+                  <input
+                    type="checkbox"
+                    checked={!!props.prompt.textsOk}
+                    onChange={(e) => {
+                      props.setPrompt({ ...props.prompt!, textsOk: e.target.checked });
+                      trackTexts("ui.desk.texts_consent_toggle", { clinicId: props.clinicId, from: "book", checked: e.target.checked });
+                    }}
+                  />
+                  Read the script; they agreed to texts
+                </label>
+              </div>
+            ))}
           {props.prompt.err && <p className="text-xs text-red-700 mt-1">{props.prompt.err}</p>}
         </div>
       )}
@@ -1093,7 +1152,43 @@ function Card(props: {
                 Put back in rotation
               </button>
             )}
+            {c.texts.state !== "on" && !scriptOpen && (
+              <button
+                className="btn-secondary !py-1.5 text-xs"
+                onClick={() => {
+                  setScriptOpen(true);
+                  trackTexts("ui.desk.texts_script_open", { clinicId: props.clinicId, from: "update" });
+                }}
+              >
+                They agreed to texts (read script)
+              </button>
+            )}
           </div>
+          {scriptOpen && (
+            <div className="rounded-lg border border-line bg-surface-base p-3">
+              <TextsScript />
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  className="btn-primary !py-1.5 text-xs"
+                  onClick={async () => {
+                    trackTexts("ui.desk.texts_consent_toggle", { clinicId: props.clinicId, from: "update", checked: true });
+                    if (await props.onTextsAgreed()) setScriptOpen(false);
+                  }}
+                >
+                  I read it word for word; they said yes
+                </button>
+                <button
+                  className="btn-ghost !py-1.5 text-xs"
+                  onClick={() => {
+                    setScriptOpen(false);
+                    trackTexts("ui.desk.texts_consent_toggle", { clinicId: props.clinicId, from: "update", checked: false });
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           <p className="text-xs text-ink-subtle">
             Auto-dial consent: {c.consent ? "on file" : "none on file (call one at a time)"}
             {c.source ? ` · came from ${c.source.replace("_", " ")}` : ""}
@@ -1112,6 +1207,7 @@ function Card(props: {
               <span className="text-ink-subtle tabular-nums">{formatDateTime(h.at, tz)}</span>
               <span className="text-ink">
                 {h.kind === "sheet" ? (SHEET_LABEL[h.outcome] ?? "Google Sheet") : (OUTCOME_LABEL[h.outcome] ?? h.outcome)}
+                {h.kind === "sms" && h.outcome === "conf" ? " by text (YES)" : ""}
                 {h.touch && h.touch in TOUCH_LABEL ? ` (${TOUCH_LABEL[h.touch as Touch]})` : ""}
                 {h.scheduledAt ? ` · ${formatDateTime(h.scheduledAt, tz)}` : ""}
                 {h.note ? ` · ${h.note}` : ""}
@@ -1121,5 +1217,15 @@ function Card(props: {
         </ol>
       </details>
     </section>
+  );
+}
+
+/** The approved spoken opt-in, shown word for word (appointment texts only). */
+function TextsScript() {
+  return (
+    <div className="rounded-lg border-l-4 border-sky-300 bg-sky-50 px-4 py-3">
+      <div className="text-[10px] uppercase tracking-wider text-sky-900/70">Read this word for word</div>
+      <p className="text-sm text-sky-950 mt-1">{VERBAL_OPT_IN_SCRIPT}</p>
+    </div>
   );
 }

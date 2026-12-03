@@ -1,13 +1,15 @@
 import { after, NextResponse } from "next/server";
 import { verifyTelnyxSignature } from "@/lib/call-center/telnyx";
 import { handleTelnyxEvent } from "@/lib/call-center/dialer";
+import { handleMessagingEvent, isMessagingEvent } from "@/lib/texting/inbound";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /**
  * Telnyx call events (Call Control application + the agents' browser-phone
- * credential connection both point here).
+ * credential connection both point here), and texting events (`message.*`
+ * from the texting number's messaging profile; src/lib/texting/inbound.ts).
  *
  * Verification: Ed25519 signature over `${telnyx-timestamp}|${raw body}` with
  * TELNYX_PUBLIC_KEY, timestamp within 5 minutes. Fails closed when the key is
@@ -36,7 +38,8 @@ export async function POST(req: Request) {
   if (event?.event_type) {
     after(async () => {
       try {
-        await handleTelnyxEvent(event as Parameters<typeof handleTelnyxEvent>[0]);
+        if (isMessagingEvent(event?.event_type)) await handleMessagingEvent(event as Parameters<typeof handleMessagingEvent>[0]);
+        else await handleTelnyxEvent(event as Parameters<typeof handleTelnyxEvent>[0]);
       } catch (e) {
         // 200 regardless (repo convention): a retry wouldn't fix a handler bug.
         console.error("[telnyx] event handling failed", event?.event_type, e);

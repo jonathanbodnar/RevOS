@@ -4,8 +4,9 @@
  * Only the calls the call center uses: Call Control (dial, answer, bridge,
  * hangup, speak), the browser-phone credentials (telephony credentials + JWT),
  * account setup (outbound voice profile, Call Control application, credential
- * connection) and numbers (search, order, assign). Field names follow Telnyx's
- * published OpenAPI spec (team-telnyx/openapi spec3.json).
+ * connection), numbers (search, order, assign) and texting (send a message,
+ * messaging profiles). Field names follow Telnyx's published OpenAPI spec
+ * (team-telnyx/openapi spec3.json).
  *
  * Env:
  *   TELNYX_API_KEY     — v2 API key (Mission Control → API Keys). Required.
@@ -258,7 +259,7 @@ export const telnyx = {
     );
   },
   findNumber(e164: string) {
-    return request<{ id: string; phone_number: string; connection_id?: string | null; status?: string }[]>(
+    return request<{ id: string; phone_number: string; connection_id?: string | null; messaging_profile_id?: string | null; status?: string }[]>(
       "GET",
       `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
     ).then((rows) => rows?.[0] ?? null);
@@ -266,6 +267,37 @@ export const telnyx = {
   assignNumber(numberId: string, connectionId: string) {
     return request<{ id: string }>("PATCH", `/phone_numbers/${encodeURIComponent(numberId)}`, {
       connection_id: connectionId,
+    });
+  },
+
+  // ── Texting ───────────────────────────────────────────────────────────────
+  /** Send one text. Telnyx answers with the message id; delivery comes later as message.finalized. */
+  sendMessage(input: { from: string; to: string; text: string; messagingProfileId?: string | null }) {
+    return request<{ id: string }>("POST", "/messages", {
+      from: input.from,
+      to: input.to,
+      text: input.text,
+      ...(input.messagingProfileId ? { messaging_profile_id: input.messagingProfileId } : {}),
+    });
+  },
+  createMessagingProfile(input: { name: string; webhookUrl: string }) {
+    return request<{ id: string }>("POST", "/messaging_profiles", {
+      name: input.name,
+      webhook_url: input.webhookUrl,
+      webhook_api_version: "2",
+      whitelisted_destinations: ["US"],
+    });
+  },
+  updateMessagingProfile(id: string, input: { webhookUrl: string }) {
+    return request<{ id: string }>("PATCH", `/messaging_profiles/${encodeURIComponent(id)}`, {
+      webhook_url: input.webhookUrl,
+      webhook_api_version: "2",
+    });
+  },
+  /** Put a number on a messaging profile (its texts and replies then use that profile's webhook). */
+  assignMessagingProfile(numberId: string, messagingProfileId: string) {
+    return request<{ id: string }>("PATCH", `/phone_numbers/${encodeURIComponent(numberId)}/messaging`, {
+      messaging_profile_id: messagingProfileId,
     });
   },
 };

@@ -51,8 +51,8 @@ Default seeded credentials come from `SUPER_ADMIN_EMAIL` /
 | `NEXT_PUBLIC_FORTIS_ELEMENTS_URL` | Fortis Elements JS SDK URL. |
 | `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD` | Seed credentials. |
 | `CRON_SECRET` | Bearer token required by the reconciliation cron (route is disabled if unset). |
-| `TELNYX_API_KEY` | Telnyx v2 API key for the call center (Mission Control → API Keys). Use a different key in Dev and production. Without it the desk logs calls only. |
-| `TELNYX_PUBLIC_KEY` | Telnyx account public key (Mission Control → Keys & Credentials). **Required** for `/api/webhooks/telnyx`, which fails closed (503) without it. |
+| `TELNYX_API_KEY` | Telnyx v2 API key for the call center and texting (Mission Control → API Keys). Use a different key in Dev and production. Without it the desk logs calls only and texts fail. |
+| `TELNYX_PUBLIC_KEY` | Telnyx account public key (Mission Control → Keys & Credentials). **Required** for `/api/webhooks/telnyx` (call events, text delivery reports and replies, including STOP), which fails closed (503) without it. |
 | `FLASH_REPORT_SLACK_WEBHOOK_URL` | Slack incoming webhook (e.g. #daily-flash-consults) for submitted daily flash reports. Unset = no post; reports are still at `/admin/flash-reports`. Carries counts, clinic and implementor names only, never patients. |
 | `CALL_CENTER_REPORT_SLACK_WEBHOOK_URL` | Slack incoming webhook for the call center's morning report (one channel). Unset = no post; the report is still on `/call-center/team`. It carries counts and caller names only. |
 | `MINDBODY_API_KEY` / `MINDBODY_SOURCE_NAME` / `MINDBODY_SOURCE_PASSWORD` | RevOS's Mindbody developer account, for the clinic CRM connector. Unset = the Mindbody card says it isn't available yet. Read the 48-hour caching clause in [`call-center-import.md`](./call-center-import.md) before setting these. |
@@ -75,6 +75,14 @@ The call center's morning report runs from
 `.github/workflows/call-center-morning-report.yml` at 12:00 UTC every day with
 the same secret; the endpoint itself skips days off and days already sent
 ([`call-center.md`](./call-center.md#morning-report)).
+
+Appointment reminder texts and the text queue run from
+`.github/workflows/sms-reminders.yml` every 15 minutes
+(`GET /api/cron/sms-reminders`, same secret). The endpoint does nothing while
+texting is off (Call center → Texting). No new env vars: texting uses
+`TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `NEXT_PUBLIC_APP_URL` (for its webhook)
+and `FIELD_ENCRYPTION_KEY` (text bodies are encrypted). See
+[`texting.md`](./texting.md).
 
 ## Deploy (Railway)
 

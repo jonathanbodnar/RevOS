@@ -171,6 +171,10 @@ and imports keep the detail (an "Attempt 3" row starts with 3 tries used).
 Protocol tab → defaults: call daily until an answer, double-dial and no
 voicemails, 4 attempts (4 days), 9 AM–7 PM, never Sunday.
 
+Results that change an appointment also text the patient when they've agreed
+to texts (booked, moved, cancelled, not reached on the morning of): see
+[Texting](#texting).
+
 ## Call rules (`rules.ts`, `CallRules`)
 
 Per clinic, edited on the Call rules tab by agents or super admins. Defaults are
@@ -231,6 +235,27 @@ phone ("Call from this computer" opens `tel:`) and log the result.
    monthly charge), or **Attach** a number already in the account. Removing a
    number in RevOS does not release it from Telnyx.
 
+## Texting
+
+Appointment texts, replies and offers as Premier Wellness: [`texting.md`](./texting.md).
+On the desk:
+
+- The **Booked** prompt shows the approved spoken script and "Read the script;
+  they agreed to texts" (unticked). **Update without a call** has "They agreed
+  to texts (read script)". A yes covers appointment texts only.
+- After a result: booked → booked text; rescheduled or a new time → moved text;
+  cancelled or clinic says cancelled → cancelled text; morning-of not reached →
+  with consent, a "we tried to reach you" text instead of the front-desk list.
+  Texting problems never fail the desk.
+- A YES reply confirms the appointment (`confirmedAt`, so the confirmation
+  calls stop). Other replies show in the history as "They texted"; STOP and
+  START show too. These `LeadActivity` rows have `kind` `sms` and don't count in
+  the day's tally.
+- The facts line shows **Texts**: on (and how they agreed), off (replied STOP),
+  or no consent.
+- Super admins: **Texting** in the call center menu (switch, number, HELP reply,
+  Telnyx connection, test text, recent texts) and **Offers**.
+
 ## Webhook (`/api/webhooks/telnyx`)
 
 Ed25519 signature over `${telnyx-timestamp}|${raw body}` with
@@ -238,18 +263,18 @@ Ed25519 signature over `${telnyx-timestamp}|${raw body}` with
 key, 401 on a bad signature. Events are handled after the 200 (`after()`).
 Handled: `call.initiated`, `call.answered`, `call.bridged`,
 `call.machine.premium.detection.ended` / `call.machine.detection.ended`,
-`call.speak.ended`, `call.hangup`.
+`call.speak.ended`, `call.hangup`; and for texting `message.sent`,
+`message.finalized`, `message.received` (`src/lib/texting/inbound.ts`).
 
 ## Data
 
 `Lead`, `LeadActivity`, `LeadCall`, `DialerSession`, `CallRules`, `CallDay`,
-`ClinicPhoneNumber`, `CallCenterAccess`, `CallCenterSettings`, `CallGoal` (see
-[`data-model.md`](./data-model.md)). Lead phone numbers are 10 digits and
-unique per clinic.
+`ClinicPhoneNumber`, `CallCenterAccess`, `CallCenterSettings`, `CallGoal`, and
+for texting `SmsMessage`, `SmsConsent` (see [`data-model.md`](./data-model.md)).
+Lead phone numbers are 10 digits and unique per clinic.
 
 ## Not built yet
 
-- Texting (Premiere Wellness as the sender) waits on A2P 10DLC approval.
 - Pushing bookings to the clinic's CRM and the team Google Calendar.
 - Call recording (Florida needs everyone's consent; recordings would be PHI at Telnyx).
 - Undo of the last result (the Dial Desk had it).
@@ -257,7 +282,8 @@ unique per clinic.
 ## Testing locally
 
 Unit tests: `queue.test.ts`, `outcomes.test.ts`, `telnyx.test.ts`,
-`team.test.ts`, `routes-security.test.ts`. For the dialer end to end, run the built app against
+`team.test.ts`, `routes-security.test.ts`, and for texting
+`src/lib/texting/*.test.ts`. For the dialer end to end, run the built app against
 a local Postgres with `TELNYX_API_BASE` pointed at a fake Telnyx server that
 signs its webhooks with a throwaway Ed25519 key (set `TELNYX_PUBLIC_KEY` to its
 public half). Never use a shared database.

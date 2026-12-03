@@ -6,7 +6,7 @@ import { bad, readJson } from "@/lib/call-center/route-helpers";
 
 export const dynamic = "force-dynamic";
 
-/** Taps and errors that never reach a server route otherwise (desk, copy buttons, the sheet sync card). */
+/** Taps and errors that never reach a server route otherwise (desk, copy buttons, the sheet sync card, texting). */
 const ACTIONS = [
   "ui.call_center_report.copy_flash",
   "ui.call_center_team.copy_report",
@@ -19,6 +19,12 @@ const ACTIONS = [
   "ui.sheet_sync.copy_key",
   "ui.sheet_sync.style_change",
   "ui.sheet_sync.error",
+  "ui.desk.texts_script_open",
+  "ui.desk.texts_consent_toggle",
+  "ui.desk.texts_error",
+  "ui.texting.error",
+  "ui.texting.dismiss",
+  "ui.texting_offers.error",
 ] as const;
 
 const Body = z.object({
@@ -27,6 +33,11 @@ const Body = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   /** Short context: a code ("simple", "create_500") or the error message shown. Never patient data. */
   detail: z.string().max(120).optional(),
+  /** Where the texting script was opened: the booking prompt or Update without a call. */
+  from: z.enum(["book", "update"]).optional(),
+  checked: z.boolean().optional(),
+  /** A short error code (letters and underscores), never message text. */
+  reason: z.string().regex(/^[a-z_]{1,40}$/).optional(),
 }).refine((b) => !b.detail || !b.action.startsWith("ui.sheet_sync.") || /^[a-z0-9_]{1,40}$/.test(b.detail), {
   // The sheet sync card only ever sends short codes.
   path: ["detail"],
@@ -37,7 +48,7 @@ export async function POST(req: Request) {
   if ("error" in r) return r.error;
   const parsed = Body.safeParse(await readJson(req));
   if (!parsed.success) return bad("Unknown event.");
-  const { action, clinicId, day } = parsed.data;
+  const { action, clinicId, day, from, checked, reason } = parsed.data;
   // Error messages can quote a phone number; keep the words, drop long digit runs.
   const detail = parsed.data.detail?.replace(/\d{4,}/g, "#");
   await logAudit({
@@ -48,7 +59,13 @@ export async function POST(req: Request) {
     action,
     targetType: clinicId ? "Clinic" : "CallCenter",
     targetId: clinicId ?? null,
-    metadata: { day: day ?? null, ...(detail ? { detail } : {}) },
+    metadata: {
+      day: day ?? null,
+      ...(detail ? { detail } : {}),
+      ...(from ? { from } : {}),
+      ...(checked !== undefined ? { checked } : {}),
+      ...(reason ? { reason } : {}),
+    },
   });
   return NextResponse.json({ ok: true });
 }

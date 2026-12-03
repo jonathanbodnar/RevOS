@@ -102,13 +102,24 @@ Details in [`inbody.md`](./inbody.md).
 | `CallDay` | Extra new leads added to one clinic's list for one day. |
 | `ClinicPhoneNumber` | Telnyx numbers per clinic (`e164` unique, `isDefault` = calls go out from it). |
 | `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). `User.isCallDirector` marks an agent who also sees the Team report and sets goals. |
-| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, and each caller's daily goals (`repDailyDials`, `repDailyBooked`). |
+| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, each caller's daily goals (`repDailyDials`, `repDailyBooked`), and texting settings (`smsEnabled`, `marketingEnabled`, `smsFromNumber`, `telnyxMessagingProfileId`, `smsHelpText`). |
 | `CallGoal` | A clinic's goals for one month (`@@id([clinicId, month])`, `month` = `YYYY-MM`): consults `booked`, `showed`. |
 | `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). `LeadImport.source`/`via` are `sheet` for leads the Google Sheet sync started. |
 | `ClinicSheetSync` | A clinic's Google Sheet sync, one per clinic (`clinicId` unique): the sync key's sha256 (`tokenHash`, unique) and last 4 characters (`tokenHint`), `style` (`detailed`\|`simple` status words), the sheet's `sheetName`/`sheetUrl`, `revokedAt`, `lastPushAt`/`lastPullAt`, `lastError`, `rowsLinked`. `Lead.sheetStatus` is the status text the sheet shows now and `Lead.sheetSyncedAt` when it last synced that lead (null = never linked). Sheet changes are `LeadActivity` rows with kind `sheet` (outcomes `status`, `note`, `appt`, `callback`). See [`sheet-sync.md`](./sheet-sync.md). |
 
 `User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's
-browser phone).
+browser phone). Texting adds `LeadActivity` rows with `kind` `sms` (outcomes
+`sms_out`, `sms_in`, `sms_stop`, `sms_start`, `conf` for a YES) and `mark` /
+`texts_ok` for a spoken yes.
+
+### Texting
+
+| Model | Purpose |
+| --- | --- |
+| `SmsMessage` | One text sent or received: `phone` (10 digits), `direction` (`out`\|`in`), `kind` (`optin_confirm`, `appt_booked`, `appt_d2`/`d1`/`d0`, `appt_missed`, `appt_moved`, `appt_cancelled`, `confirm_reply`, `help`, `stop`, `start`, `offer`, `test`, `inbound`), `purpose` (`appointments`\|`marketing`\|`reply`\|`optin`\|`test`), encrypted `body`, `refAt` (the appointment; reminder dedupe with `leadId` + `kind`), `status` (`queued`\|`sent`\|`delivered`\|`failed`\|`skipped`\|`received`), `skipReason`, `sendAfter` (held until), `telnyxMessageId` (unique), `error`, `sentById`, `sentAt`. Optional `clinicId` / `leadId` (`SetNull`). |
+| `SmsConsent` | Current text consent per phone (`phone` is the id): `appointments`, `marketing`, `source`, `optedOutAt`. The AuditLog `sms_consent.*` rows are the permanent record. |
+
+Details in [`texting.md`](./texting.md).
 
 `LeadActivity.kind` is also `flash` when an implementor's flash report updated
 the lead (outcomes `flash_sold`, `flash_not_sold`, `flash_nq`, `flash_push`).

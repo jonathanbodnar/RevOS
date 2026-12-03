@@ -44,11 +44,24 @@ number without a web `marketing: true` record.
   `source` (`web:/text-reminders`), both boxes' exact wording (`disclosures`)
   and their version, the privacy and terms URLs, IP and user agent
 
-The newest `sms_consent.*` row for a number is its current choice. Texting must
-check it before sending (`appointments` for appointment texts, `marketing` for
-offers), and a STOP reply should add an `sms_consent.opt_out` row the same way.
+These rows are the permanent record. After saving one, the route sets the
+number's current state in `SmsConsent` to exactly the boxes checked, and any yes
+gets the opt-in confirmation text ("Premier Wellness: You're signed up for
+texts from us. …"). Texting checks `SmsConsent` before every text
+(`appointments` for appointment texts, `marketing` for offers); a texting
+problem never fails the form. STOP replies add `sms_consent.opt_out` rows,
+START replies and spoken yeses on calls add `sms_consent.opt_in` rows (with
+`source` `sms:START` / `desk:verbal`). See [`texting.md`](./texting.md#consent-consentts).
 The audit retention purge (`src/lib/retention.ts`) never deletes
 `sms_consent.*` rows.
+
+## Spoken opt-in on a call
+
+The campaign also approved a script the scheduler reads word for word on a
+booking call (`VERBAL_OPT_IN_SCRIPT` in `sms-program.ts`, versioned by
+`VERBAL_SCRIPT_VERSION`). The desk shows it verbatim and records a yes with the
+script, its version, the staff member, clinic and lead. It covers appointment
+texts only.
 
 The route allows 5 submissions per IP per 10 minutes. A hidden field catches
 form-filling bots: they get a normal success response and nothing is saved.
