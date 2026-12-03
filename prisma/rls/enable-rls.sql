@@ -69,3 +69,22 @@ BEGIN
     $f$, t);
   END LOOP;
 END $$;
+
+-- Texting (src/lib/texting/). SmsMessage rows with no clinic (offers, texts
+-- from unknown numbers) are visible to the super-user context only. SmsConsent
+-- is per phone number, not per clinic, so only the super-user context (the
+-- queue, the Telnyx webhook, the public opt-in route) reads or writes it.
+DO $$
+BEGIN
+  ALTER TABLE "SmsMessage" ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE "SmsMessage" FORCE ROW LEVEL SECURITY;
+  CREATE POLICY tenant_isolation ON "SmsMessage"
+    USING (app_is_superuser() OR "clinicId" = app_current_clinic())
+    WITH CHECK (app_is_superuser() OR "clinicId" = app_current_clinic());
+
+  ALTER TABLE "SmsConsent" ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE "SmsConsent" FORCE ROW LEVEL SECURITY;
+  CREATE POLICY superuser_only ON "SmsConsent"
+    USING (app_is_superuser())
+    WITH CHECK (app_is_superuser());
+END $$;

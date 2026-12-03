@@ -35,7 +35,7 @@ no-op until its var is set — but production should set all of them.
 
 | Var | Purpose | Notes |
 | --- | --- | --- |
-| `FIELD_ENCRYPTION_KEY` | Encrypts PHI free-text at rest (progress notes, payment notes, InBody raw payloads, chat logs) and the MFA secret. | 32 bytes, hex or base64: `openssl rand -hex 32`. **Never rotate without setting `FIELD_ENCRYPTION_KEY_PREVIOUS`** — old rows become unreadable. Store a backup copy outside Railway. |
+| `FIELD_ENCRYPTION_KEY` | Encrypts PHI free-text at rest (progress notes, payment notes, InBody raw payloads, chat logs, call-desk notes, text message bodies) and the MFA secret. | 32 bytes, hex or base64: `openssl rand -hex 32`. **Never rotate without setting `FIELD_ENCRYPTION_KEY_PREVIOUS`** — old rows become unreadable. Store a backup copy outside Railway. |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | Comma-separated key(s) rotated away from. Reads fall back to these; writes always use the primary. | Required to rotate `FIELD_ENCRYPTION_KEY` without orphaning existing rows. Keep an old key here until you have re-encrypted every row under the new one. |
 | `LUNARPAY_WEBHOOK_SECRET` / `INBODY_WEBHOOK_SECRET` | Webhook signature verification. | Endpoints now **fail closed** (503) when unset. |
 | `CRON_SECRET` | Auth for all cron routes. | Must match the GitHub Actions repo secret. |
@@ -131,7 +131,7 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | Failed-payment webhook receiver (Zapier) | Nothing by default now (ids + link only) | Keep PII off it, or sign a BAA and set `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII=true`. |
 | LLM backend (if chat AI enabled) | The user's typed question | Use a BAA-covered model backend only. |
 | Slack (call center morning report) | Nothing: counts, clinic names and caller (staff) names only | Keep lead and patient names, phones and notes out of `morningReportText` (`team.test.ts` checks). |
-| Telnyx (call center) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details. |
+| Telnyx (call center, texting) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata; text contents (clinic name, appointment date and time, address) | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details (no drug or treatment names, no patient names; offers are checked for drug names and weight-loss claims). A clinic whose name names a treatment needs a texting name first. |
 
 ## 8. Audit (built)
 

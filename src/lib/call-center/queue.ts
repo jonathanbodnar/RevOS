@@ -250,7 +250,7 @@ export function dayStats(activities: DayActivity[]): DayStats {
   const talked = new Set<string>();
   const confirmed = new Set<string>();
   for (const e of activities) {
-    if (e.kind === "mark" || e.kind === "import" || e.outcome === "note") continue;
+    if (e.kind === "mark" || e.kind === "import" || e.kind === "sms" || e.outcome === "note") continue;
     if (e.kind === "confirm") {
       dials++;
       confirmed.add(e.leadId);

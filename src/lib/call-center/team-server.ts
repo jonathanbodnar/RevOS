@@ -123,7 +123,7 @@ export async function buildTeamReport(input: { clinics: CallCenterClinic[]; now:
   // Who dialed which days (for "days worked").
   const dialDays = new Map<string, Set<Day>>();
   for (const a of acts) {
-    if (!a.userId || a.kind === "mark" || a.kind === "import" || a.kind === "inbound" || a.outcome === "note") continue;
+    if (!a.userId || a.kind === "mark" || a.kind === "import" || a.kind === "inbound" || a.kind === "sms" || a.outcome === "note") continue;
     const s = dialDays.get(a.userId) ?? new Set<Day>();
     s.add(a.day);
     dialDays.set(a.userId, s);

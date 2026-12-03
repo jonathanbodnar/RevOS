@@ -172,6 +172,12 @@ export const OUTCOME_LABEL: Record<string, string> = {
   missed: "Missed call (they called)",
   imported: "Imported",
   status: "Status updated from import",
+  // Texting (kind "sms", except texts_ok which is a desk mark).
+  sms_out: "Text sent",
+  sms_in: "They texted",
+  sms_stop: "Replied STOP (no more texts)",
+  sms_start: "Replied START (texts back on)",
+  texts_ok: "Agreed to texts (script read)",
 };
 
 export type OutcomeButton = {

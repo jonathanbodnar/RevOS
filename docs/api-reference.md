@@ -134,15 +134,18 @@ Guard legend:
 Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed out,
 403 other roles, 404 for a clinic the agent can't work. Pages live under
 `/call-center` (clinic picker), `/call-center/[clinicId]` (Today),
-`/leads`, `/report`, `/import`, `/rules`, and `/call-center/phone-setup` (super admin).
+`/leads`, `/report`, `/import`, `/rules`, and `/call-center/phone-setup`,
+`/call-center/texting`, `/call-center/texting/offers` (super admin; see
+[`texting.md`](./texting.md)).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/call-center/[clinicId]/desk` | The day's list, current lead (claimed), tally, rules. `?focus=<leadId>` opens a lead. |
 | GET, POST | `/api/call-center/[clinicId]/leads` | List/search leads; add one. |
 | GET | `/api/call-center/[clinicId]/leads/[leadId]` | Lead detail and history. |
-| POST | `/api/call-center/[clinicId]/leads/[leadId]/outcome` | Log a call result (frees the agent's line; continues auto-dial). |
-| POST | `/api/call-center/[clinicId]/leads/[leadId]/update` | Showed / clinic cancelled / no-show / recycle, status, priority, appointment time. |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/outcome` | Log a call result (frees the agent's line; continues auto-dial). `textsOk: true` records a spoken yes to texts. Sends the booked / moved / cancelled / not-reached text. |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/update` | Showed / clinic cancelled / no-show / recycle, status, priority, appointment time (cancel and a new time text the patient). |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/texts` | "They agreed to texts (read script)": records the spoken yes (`scriptVersion` must be current) and sends the opt-in confirmation. |
 | POST | `/api/call-center/[clinicId]/leads/[leadId]/skip` | Skip for now. |
 | POST | `/api/call-center/[clinicId]/more` | Add 25 new leads to today's list. |
 | GET, PUT | `/api/call-center/[clinicId]/rules` | Read / save the clinic's call rules (audited). |
@@ -155,7 +158,11 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
 | GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
 | GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
-| POST | `/api/call-center/events` | Call-center users: record a copy tap (`ui.call_center_report.copy_flash`, `ui.call_center_team.copy_report`). |
+| POST | `/api/call-center/events` | Call-center users: record a whitelisted tap (copy buttons, the texting script and consent box, texting page errors). |
+| GET, PUT | `/api/call-center/admin/texting` | Super admin: texting settings / save them (switches, number, HELP reply; audited). |
+| POST | `/api/call-center/admin/texting/connect` | Super admin: point the texting number's Telnyx messaging profile at our webhook (creates one if needed). |
+| POST | `/api/call-center/admin/texting/test` | Super admin: send the test text to a typed number. |
+| GET, POST | `/api/call-center/admin/texting/offers` | Super admin: offer recipient count / queue an offer (`confirm: "SEND"`). |
 
 Import, integration and connect-link routes: [`call-center-import.md`](./call-center-import.md).
 
@@ -166,7 +173,7 @@ Import, integration and connect-link routes: [`call-center-import.md`](./call-ce
 | POST | `/api/public/payment-link/[token]/intention` | Token | Mint a Fortis tokenization intention for the link. |
 | POST | `/api/public/save-card/[token]` | Token | Save a card via a save-card link. |
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
-| POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row. |
+| POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row; set `SmsConsent` and send the opt-in confirmation. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
 
 ### `webhooks/*` — external senders (`Secret`)
@@ -174,7 +181,7 @@ Import, integration and connect-link routes: [`call-center-import.md`](./call-ce
 | --- | --- | --- | --- |
 | POST | `/api/webhooks/lunarpay` | HMAC (`LUNARPAY_WEBHOOK_SECRET`) | Handle payment/charge/subscription/checkout events. |
 | POST | `/api/webhooks/inbody` | Secret header + `Account` match | Ingest a LookinBody scan notification. |
-| POST | `/api/webhooks/telnyx` | Ed25519 signature (`TELNYX_PUBLIC_KEY`, 503 if unset) | Call events for the dialer and the agents' browser phones. |
+| POST | `/api/webhooks/telnyx` | Ed25519 signature (`TELNYX_PUBLIC_KEY`, 503 if unset) | Call events for the dialer and the agents' browser phones; texting delivery reports and replies (`message.*`). |
 
 > `/webhooks/lunarpay` and `/webhooks/inbody` (no `/api` prefix) are **aliases**
 > that re-export `POST` from the `/api/webhooks/*` handlers — same behavior. They
@@ -185,6 +192,7 @@ Import, integration and connect-link routes: [`call-center-import.md`](./call-ce
 | --- | --- | --- | --- |
 | GET | `/api/cron/reconcile-subscriptions` | `Bearer CRON_SECRET` (503 if unset) | Nightly backfill of recurring charges. Scheduled by `vercel.json`. |
 | GET | `/api/cron/call-center-morning-report` | `Bearer CRON_SECRET` (503 if unset) | The call center's morning report to Slack ([`call-center.md`](./call-center.md#morning-report)). `?force=1` resends. 502 if Slack rejects it. |
+| GET | `/api/cron/sms-reminders` | `Bearer CRON_SECRET` (503 if unset) | Appointment reminder texts and the text queue, every 15 minutes ([`texting.md`](./texting.md#reminders-cron)). Nothing while texting is off. |
 
 ### `auth/*`, `health/*`, `debug/*`
 | Method | Path | Guard | Purpose |

@@ -120,6 +120,7 @@ model Clinic {
   leads            Lead[]
   callRules        CallRules?
   phoneNumbers     ClinicPhoneNumber[]
+  smsMessages      SmsMessage[]
   callCenterAccess CallCenterAccess[]
   leadImports      LeadImport[]
   integrations     ClinicIntegration[]
@@ -811,6 +812,7 @@ model Lead {
 
   activities LeadActivity[]
   calls      LeadCall[]
+  smsMessages SmsMessage[]
 
   @@unique([clinicId, phone])
   @@index([clinicId, stage])
@@ -991,6 +993,15 @@ model CallCenterSettings {
   /// Each caller's daily goals across all their clinics (Team report).
   repDailyDials                Int?
   repDailyBooked               Int?
+  /// Texting (src/lib/texting/): off until a super admin turns it on.
+  smsEnabled                   Boolean  @default(false)
+  /// Offers (marketing texts) need their own switch on top of smsEnabled.
+  marketingEnabled             Boolean  @default(false)
+  /// The Premier Wellness number every text goes out from (E.164).
+  smsFromNumber                String?
+  telnyxMessagingProfileId     String?
+  /// The HELP reply; null = the default from src/lib/sms-program.ts.
+  smsHelpText                  String?
   updatedAt                    DateTime @updatedAt
 }
 
@@ -1083,4 +1094,69 @@ model ClinicConnectLink {
   createdAt   DateTime  @default(now())
 
   @@index([clinicId])
+}
+
+// ============================================================================
+// Texting (Premier Wellness, one A2P 10DLC campaign on Telnyx). Every text
+// goes through the queue in src/lib/texting/, which checks the switch,
+// consent, quiet hours and caps before sending. See docs/texting.md.
+// ============================================================================
+
+/// One text, sent or received. Bodies are encrypted (they hold appointment details).
+model SmsMessage {
+  id              String    @id @default(cuid())
+  clinicId        String?
+  clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  leadId          String?
+  lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  /// 10 digits (US).
+  phone           String
+  /// out | in
+  direction       String
+  /// optin_confirm | appt_booked | appt_d2 | appt_d1 | appt_d0 | appt_missed |
+  /// appt_moved | appt_cancelled | confirm_reply | help | stop | start | offer |
+  /// test | inbound
+  kind            String
+  /// appointments | marketing | reply | optin | test
+  purpose         String
+  /// Encrypted.
+  body            String
+  /// The appointment a text is about; with leadId and kind, the reminder dedupe key.
+  refAt           DateTime?
+  fromNumber      String?
+  /// queued | sent | delivered | failed | skipped | received
+  status          String    @default("queued")
+  /// texting_off | no_from_number | no_consent | opted_out | marketing_off |
+  /// monthly_cap | appointment_passed | appointment_changed | too_late | invalid_phone
+  skipReason      String?
+  /// Held by quiet hours or the Florida/Oklahoma cap until this time.
+  sendAfter       DateTime?
+  telnyxMessageId String?   @unique
+  error           String?
+  /// Staff member who caused it (desk, test, offer), if any.
+  sentById        String?
+  /// When Telnyx accepted it (the caps count from here).
+  sentAt          DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([phone, createdAt])
+  @@index([leadId, createdAt])
+  @@index([status, sendAfter])
+  @@index([clinicId, createdAt])
+}
+
+/// Current text consent per phone number. The AuditLog `sms_consent.*` rows
+/// stay the permanent record of every change; this is the state the queue checks.
+model SmsConsent {
+  /// 10 digits (US).
+  phone        String    @id
+  appointments Boolean   @default(false)
+  /// Only ever set by the web form (prior express written consent).
+  marketing    Boolean   @default(false)
+  /// web:/text-reminders | desk:verbal | sms:START | sms:STOP
+  source       String
+  /// Replied STOP. The flags are kept; START clears this.
+  optedOutAt   DateTime?
+  updatedAt    DateTime  @updatedAt
 }

@@ -4,6 +4,7 @@ import { logAudit } from "@/lib/audit";
 import { formatPhone } from "@/lib/phone";
 import { clientIp, createRateLimiter } from "@/lib/rate-limit";
 import { checkConsent, consentRecord } from "@/lib/sms-consent";
+import { recordWebConsent } from "@/lib/texting/consent";
 
 // Five submissions per IP per 10 minutes covers a family sharing a phone
 // line and stops anyone signing up numbers in bulk.
@@ -43,6 +44,13 @@ export async function POST(req: Request) {
   } catch (e) {
     console.error("[sms-consent] failed to save", e);
     return NextResponse.json({ error: "We couldn't save that. Please try again." }, { status: 500 });
+  }
+  // The texting state and the opt-in confirmation text. The consent record
+  // above is what counts, so a texting problem never fails the form.
+  try {
+    await recordWebConsent({ phone: check.phone, appointments: check.input.appointments, marketing: check.input.marketing });
+  } catch (e) {
+    console.error("[sms-consent] texting update failed", e instanceof Error ? e.message : e);
   }
   return NextResponse.json({
     ok: true,

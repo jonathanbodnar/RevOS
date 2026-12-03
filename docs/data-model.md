@@ -100,12 +100,23 @@ Details in [`inbody.md`](./inbody.md).
 | `CallDay` | Extra new leads added to one clinic's list for one day. |
 | `ClinicPhoneNumber` | Telnyx numbers per clinic (`e164` unique, `isDefault` = calls go out from it). |
 | `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). `User.isCallDirector` marks an agent who also sees the Team report and sets goals. |
-| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, and each caller's daily goals (`repDailyDials`, `repDailyBooked`). |
+| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, each caller's daily goals (`repDailyDials`, `repDailyBooked`), and texting settings (`smsEnabled`, `marketingEnabled`, `smsFromNumber`, `telnyxMessagingProfileId`, `smsHelpText`). |
 | `CallGoal` | A clinic's goals for one month (`@@id([clinicId, month])`, `month` = `YYYY-MM`): consults `booked`, `showed`. |
 | `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). |
 
 `User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's
-browser phone).
+browser phone). Texting adds `LeadActivity` rows with `kind` `sms` (outcomes
+`sms_out`, `sms_in`, `sms_stop`, `sms_start`, `conf` for a YES) and `mark` /
+`texts_ok` for a spoken yes.
+
+### Texting
+
+| Model | Purpose |
+| --- | --- |
+| `SmsMessage` | One text sent or received: `phone` (10 digits), `direction` (`out`\|`in`), `kind` (`optin_confirm`, `appt_booked`, `appt_d2`/`d1`/`d0`, `appt_missed`, `appt_moved`, `appt_cancelled`, `confirm_reply`, `help`, `stop`, `start`, `offer`, `test`, `inbound`), `purpose` (`appointments`\|`marketing`\|`reply`\|`optin`\|`test`), encrypted `body`, `refAt` (the appointment; reminder dedupe with `leadId` + `kind`), `status` (`queued`\|`sent`\|`delivered`\|`failed`\|`skipped`\|`received`), `skipReason`, `sendAfter` (held until), `telnyxMessageId` (unique), `error`, `sentById`, `sentAt`. Optional `clinicId` / `leadId` (`SetNull`). |
+| `SmsConsent` | Current text consent per phone (`phone` is the id): `appointments`, `marketing`, `source`, `optedOutAt`. The AuditLog `sms_consent.*` rows are the permanent record. |
+
+Details in [`texting.md`](./texting.md).
 
 ## Delete semantics
 

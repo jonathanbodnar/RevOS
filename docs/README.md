@@ -21,6 +21,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`call-center-import.md`](./call-center-import.md) — lead import, clinic connect link, CRM connectors.
    - [`text-reminders.md`](./text-reminders.md) — the public text opt-in page,
      privacy and terms pages, and how consent is recorded.
+   - [`texting.md`](./texting.md) — appointment texts, replies (STOP, HELP,
+     YES), the desk's spoken opt-in, reminders cron, offers, Telnyx setup.
 6. [`operations.md`](./operations.md) — env, commands, cron, deploy, security.
 7. [`glossary.md`](./glossary.md) — domain vocabulary.
 8. [`security-review-2026-09.md`](./security-review-2026-09.md) — September
@@ -42,6 +44,8 @@ graph TD
     ARCH --> IB[inbody.md]
     ARCH --> CC[call-center.md]
     CC --> CCI[call-center-import.md]
+    CC --> TX[texting.md]
+    TX --> TR[text-reminders.md]
     DM --> CC
     AUTH --> API
     DM --> PAY

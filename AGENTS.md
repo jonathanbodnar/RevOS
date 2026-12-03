@@ -105,6 +105,7 @@ RevOS/
 | `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
 | `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
 | `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
+| `texting/` | Premier Wellness texts: the queue and its checks (`send.ts`, `schedule.ts`), wording (`messages.ts`), consent, replies, appointment texts and reminders, offers. See [`docs/texting.md`](./docs/texting.md). |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)

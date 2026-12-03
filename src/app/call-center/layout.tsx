@@ -15,6 +15,7 @@ export default async function CallCenterLayout({ children }: { children: React.R
         { href: "/call-center", label: "Clinics", icon: "phone" },
         ...team,
         { href: "/call-center/phone-setup", label: "Phone setup", icon: "settings" },
+        { href: "/call-center/texting", label: "Texting", icon: "message" },
         { href: "/admin", label: "Back to admin", icon: "chevron-left" },
       ]
     : [{ href: "/call-center", label: "Clinics", icon: "phone" }, ...team];
