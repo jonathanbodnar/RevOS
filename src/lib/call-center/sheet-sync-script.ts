@@ -405,13 +405,16 @@ function flush_(tab, data, onSheet, changed) {
   }
 }
 
-/** setValues on runs of touched rows; gaps under 20 rows are rewritten with what was read. */
+/**
+ * setValues on runs of consecutive touched rows only. Untouched rows are never
+ * rewritten, so someone typing in the sheet during a sync can't lose an edit.
+ */
 function writeRuns_(sh, firstRow, col, values, touched) {
   touched = touched.slice().sort(function (a, b) { return a - b; });
   var i = 0;
   while (i < touched.length) {
     var start = touched[i], end = start;
-    while (i + 1 < touched.length && touched[i + 1] - end < 20) end = touched[++i];
+    while (i + 1 < touched.length && touched[i + 1] - end === 1) end = touched[++i];
     sh.getRange(firstRow + start, col, end - start + 1, 1).setValues(values.slice(start, end + 1));
     i++;
   }
