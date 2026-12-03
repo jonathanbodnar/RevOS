@@ -686,3 +686,16 @@ test("events: the sheet sync card's taps are accepted with a short code only", a
   assert.equal((await post({ action: "ui.sheet_sync.error", detail: "Ana Test called" })).status, 400);
   assert.equal(JSON.parse(db.audits[2].metadata as string).detail, "simple");
 });
+
+test("events: a desk error keeps its message but not phone numbers", async () => {
+  session("CALL_AGENT", "agent-1");
+  const res = await eventsPOST(
+    new Request("http://localhost/api/call-center/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "ui.call_desk.error", clinicId: "clinic-1", detail: "dial: Couldn't reach +15550100101" }),
+    }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(db.audits.at(-1)!.metadata as string).detail, "dial: Couldn't reach +#");
+});

@@ -27,6 +27,9 @@ const Body = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   /** Short context: a code ("simple", "create_500") or the error message shown. Never patient data. */
   detail: z.string().max(120).optional(),
+}).refine((b) => !b.detail || !b.action.startsWith("ui.sheet_sync.") || /^[a-z0-9_]{1,40}$/.test(b.detail), {
+  // The sheet sync card only ever sends short codes.
+  path: ["detail"],
 });
 
 export async function POST(req: Request) {
@@ -34,7 +37,9 @@ export async function POST(req: Request) {
   if ("error" in r) return r.error;
   const parsed = Body.safeParse(await readJson(req));
   if (!parsed.success) return bad("Unknown event.");
-  const { action, clinicId, day, detail } = parsed.data;
+  const { action, clinicId, day } = parsed.data;
+  // Error messages can quote a phone number; keep the words, drop long digit runs.
+  const detail = parsed.data.detail?.replace(/\d{4,}/g, "#");
   await logAudit({
     actorId: r.session.user.id,
     actorRole: r.session.user.originalRole,
