@@ -9,7 +9,19 @@
  * as a no-answer. Voicemails are never left on these calls.
  */
 import type { CallRulesConfig } from "./rules";
-import { TALK, type CallOutcome, type ItemKind, type Mark, type Stage, type Touch } from "./stages";
+import {
+  LOST_HUNG_UP,
+  LOST_NOT_INTERESTED,
+  LOST_UNABLE,
+  TALK,
+  isCallbackReason,
+  isNqReason,
+  type CallOutcome,
+  type ItemKind,
+  type Mark,
+  type Stage,
+  type Touch,
+} from "./stages";
 import { addWorkDays, dayInTz, nextWorkDay, type Day } from "./time";
 
 export type OutcomeLead = {
@@ -35,6 +47,8 @@ export type LeadPatch = Partial<{
   confirmedAt: Date | null;
   needsTextDay: string | null;
   lostReason: string | null;
+  callbackReason: string | null;
+  bookedVia: string | null;
   lastNote: string;
   skippedAt: Date | null;
   priority: boolean;
@@ -82,6 +96,8 @@ export function applyOutcome(input: {
   outcome: CallOutcome;
   scheduledAt?: Date | null;
   note?: string | null;
+  /** Not qualified: one of NQ_REASONS (required). Call back: one of CALLBACK_REASONS. */
+  reason?: string | null;
   redial?: boolean;
   day: Day;
   now: Date;
@@ -101,6 +117,9 @@ export function applyOutcome(input: {
   }
   if ((outcome === "conf" || outcome === "cna") && (kind !== "confirm" || !touch)) {
     return { ok: false, error: "That result is only for confirmation calls." };
+  }
+  if (outcome === "dnq" && !isNqReason(input.reason)) {
+    return { ok: false, error: "Pick why they don't qualify." };
   }
   if ((outcome === "resch" || outcome === "cancel") && lead.stage !== "booked") {
     return { ok: false, error: "Only booked appointments can be moved or cancelled." };
@@ -150,7 +169,7 @@ export function applyOutcome(input: {
     } else if (stage === "nurture") {
       if (attempts >= rules.maxAttempts) {
         stage = "lost";
-        patch.lostReason = "Unable to contact";
+        patch.lostReason = LOST_UNABLE;
         patch.nextDueDay = null;
         patch.callbackAt = null;
         message = `${rules.maxAttempts} tries with no answer. Marked unable to contact.`;
@@ -163,7 +182,7 @@ export function applyOutcome(input: {
     } else {
       if (attempts >= rules.maxAttempts) {
         stage = "lost";
-        patch.lostReason = "Unable to contact";
+        patch.lostReason = LOST_UNABLE;
         patch.nextDueDay = null;
         patch.callbackAt = null;
         message = `${rules.maxAttempts} tries with no answer. Marked unable to contact.`;
@@ -184,20 +203,25 @@ export function applyOutcome(input: {
       return finishNA();
     case "book":
       stage = "booked";
-      Object.assign(patch, RESET_CONFIRMS, { apptAt: when, nextDueDay: null, callbackAt: null, needsTextDay: null });
+      Object.assign(patch, RESET_CONFIRMS, { apptAt: when, nextDueDay: null, callbackAt: null, needsTextDay: null, bookedVia: "phone" });
       return finish(true, "Booked. Log it on the consults form.");
     case "cb":
       stage = "nurture";
       patch.callbackAt = when;
       patch.nextDueDay = dayInTz(when!, rules.timezone);
+      patch.callbackReason = isCallbackReason(input.reason) ? input.reason : "Call back";
       return finish(true, "Call back set.");
     case "ni":
       stage = "lost";
-      Object.assign(patch, { lostReason: "Not interested", nextDueDay: null, callbackAt: null });
+      Object.assign(patch, { lostReason: LOST_NOT_INTERESTED, nextDueDay: null, callbackAt: null });
       return finish(true, "");
+    case "hu":
+      stage = "lost";
+      Object.assign(patch, { lostReason: LOST_HUNG_UP, nextDueDay: null, callbackAt: null });
+      return finish(true, "Marked as hung up (Phone Call Kill).");
     case "dnq":
       stage = "dnq";
-      Object.assign(patch, { nextDueDay: null, callbackAt: null });
+      Object.assign(patch, { lostReason: input.reason, nextDueDay: null, callbackAt: null });
       return finish(true, "");
     case "dnc":
       stage = "dnc";

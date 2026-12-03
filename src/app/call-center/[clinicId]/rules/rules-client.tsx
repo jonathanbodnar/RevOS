@@ -123,7 +123,7 @@ export function RulesClient({ clinicId, clinicName, initial }: { clinicId: strin
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {num("maxAttempts", "Tries before giving up", "Then they're marked unable to contact.", 1, 20)}
-          {num("spacingDays", "Work days between tries", "0 means try again the next work day.", 0, 30)}
+          {num("spacingDays", "Work days between tries", "1 calls again the next work day (daily, as in the protocol). 2 skips a work day.", 0, 30)}
           {num("rebookAttempts", "Tries to rebook a cancel", "Then the clinic's front desk texts them.", 1, 10)}
           {num("maxCallsPer24h", "Most calls per person in 24 hours", "Florida and Oklahoma allow 3. A double-dial counts as 2.", 1, 10)}
           {num("recycleDays", "Put unreachable leads back after (days)", "0 means never.", 0, 365)}

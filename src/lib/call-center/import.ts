@@ -11,6 +11,7 @@
  * call center used with its Google Sheet exports.
  */
 import { z } from "zod";
+import { readStatus } from "./status-text";
 import { normalizePhone } from "../phone";
 import { STAGES, type Stage } from "./stages";
 
@@ -435,19 +436,12 @@ export function guessColumns(headers: string[]): MappingGuess {
 
 // ── Status → stage ──────────────────────────────────────────────────────────
 
-/** Dial Desk status → stage guess (ported verbatim). */
+/**
+ * A sheet or CRM status → stage. Covers the Dial Desk's words and both clinic
+ * sheet vocabularies (see status-text.ts).
+ */
 export function guessStage(status: string | null | undefined): Stage {
-  const s = String(status ?? "").toLowerCase().trim();
-  if (!s || /not called|^new$/.test(s)) return "new";
-  if (/cancel|resched|no.?show/.test(s)) return "resched";
-  if (/no answer|voicemail|^vm$|^na$/.test(s)) return "cycle";
-  if (/nurtur|call ?back|follow/.test(s)) return "nurture";
-  if (/show(ed)?$/.test(s) && !/no/.test(s)) return "showed";
-  if (/book|^set$|sched/.test(s)) return "booked";
-  if (/not qual|dnq|disqual/.test(s)) return "dnq";
-  if (/do not call|dnc|remove/.test(s)) return "dnc";
-  if (/lost|not interest/.test(s)) return "lost";
-  return "new";
+  return readStatus(status).stage;
 }
 
 /** The key a status value is grouped under (case and spacing don't matter). */

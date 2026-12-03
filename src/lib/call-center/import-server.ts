@@ -25,6 +25,7 @@ import { logAudit } from "../audit";
 import { loadRules } from "./access";
 import type { CallRulesConfig } from "./rules";
 import type { Stage } from "./stages";
+import { readStatus, type StatusRead } from "./status-text";
 import { addWorkDays, dayInTz, zonedTimeToUtc } from "./time";
 import {
   CHUNK_SIZE,
@@ -97,22 +98,42 @@ export function consentSourceFor(source: ImportSource, fileName: string | null |
  *  - "No answer" (cycle): one try used; next try `spacingDays` work days after
  *    the last call, never before today; today when there's no last call.
  *  - "Call back" and "Rebook": due today.
- *  - "Lost": reason "From sheet".
+ *  - "Lost": the sheet's reason, else "From sheet".
+ * `detail` is what the status text said beyond the stage ("Attempt 3", "Wrong
+ * Number", "Not a good time", "Booked through automation").
  */
 export function initialStageFields(
   stage: Stage,
   lastCalledDay: string | null,
   today: string,
   rules: Pick<CallRulesConfig, "spacingDays" | "workDays">,
-): { stage: Stage; attempts: number; nextDueDay: string | null; lostReason: string | null } {
+  detail?: StatusRead | null,
+): {
+  stage: Stage;
+  attempts: number;
+  nextDueDay: string | null;
+  lostReason: string | null;
+  callbackReason: string | null;
+  bookedVia: string | null;
+} {
+  const d = detail && detail.stage === stage ? detail : null;
+  const base = { stage, attempts: 0, nextDueDay: null as string | null, lostReason: null as string | null, callbackReason: null as string | null, bookedVia: null as string | null };
   if (stage === "cycle") {
     const due = lastCalledDay ? addWorkDays(lastCalledDay, rules.spacingDays, rules.workDays) : today;
-    return { stage, attempts: 1, nextDueDay: due > today ? due : today, lostReason: null };
+    return { ...base, attempts: d?.attempts ?? 1, nextDueDay: due > today ? due : today };
   }
   if (stage === "nurture" || stage === "resched") {
-    return { stage, attempts: 0, nextDueDay: today, lostReason: null };
+    return { ...base, nextDueDay: today, callbackReason: stage === "nurture" ? (d?.callbackReason ?? null) : null };
   }
-  return { stage, attempts: 0, nextDueDay: null, lostReason: stage === "lost" ? LOST_REASON : null };
+  if (stage === "lost") return { ...base, lostReason: d?.lostReason ?? LOST_REASON };
+  if (stage === "dnq") return { ...base, lostReason: d?.lostReason ?? null };
+  if (stage === "booked") return { ...base, bookedVia: d?.bookedVia ?? null };
+  return base;
+}
+
+/** What a row's status text says beyond the stage, when its stage came from that text. */
+export function statusDetailFor(status: string | null | undefined): StatusRead | null {
+  return status ? readStatus(status) : null;
 }
 
 /** The note text a row adds (its lead source is stored in Lead.leadSource). */
@@ -275,7 +296,7 @@ async function writeRows(
 
     if (!lead) {
       const stage = startStage(row, isPatient, apptAt, now);
-      const init = initialStageFields(stage, lastCalledDay, today, rules);
+      const init = initialStageFields(stage, lastCalledDay, today, rules, statusDetailFor(row.status));
       const consentAt = consentFor(row);
       creates.push({
         clinicId: ctx.clinicId,
@@ -340,7 +361,7 @@ async function writeRows(
         // Only "Do not call" gets here: keep the desk's counters and dates.
         data.stage = nextStage;
       } else {
-        Object.assign(data, initialStageFields(nextStage, lastCalledDay, today, rules));
+        Object.assign(data, initialStageFields(nextStage, lastCalledDay, today, rules, statusDetailFor(row.status)));
         if (lastCalledDay) data.lastCalledAt = noonUtc(lastCalledDay, tz);
         if (apptAt) data.apptAt = apptAt;
       }

@@ -12,13 +12,15 @@ const base = (o: Partial<OutcomeLead> = {}): OutcomeLead => ({ stage: "new", att
 const run = (o: Partial<Parameters<typeof applyOutcome>[0]>) =>
   applyOutcome({ lead: base(), kind: "fresh", outcome: "na", day: DAY, now: NOW, rules: rules(), ...o });
 
-test("no answer: one try, follow-up in two work days", () => {
+test("no answer: one try, follow-up the next work day (the protocol calls daily)", () => {
   const r = run({});
   assert.ok(r.ok);
   assert.equal(r.patch.stage, "cycle");
   assert.equal(r.patch.attempts, 1);
   assert.equal(r.patch.lastAttemptDay, DAY);
-  assert.equal(r.patch.nextDueDay, "2026-11-13");
+  assert.equal(r.patch.nextDueDay, "2026-11-12");
+  const every2 = run({ rules: rules({ spacingDays: 2 }) });
+  assert.ok(every2.ok && every2.patch.nextDueDay === "2026-11-13");
   assert.equal(r.patch.dials, 1);
   assert.equal(r.advance, true);
 });
@@ -74,8 +76,10 @@ test("call back sets the time and the clinic-local due day", () => {
 test("not interested, not qualified, do not call", () => {
   const ni = run({ outcome: "ni" });
   assert.ok(ni.ok && ni.patch.stage === "lost" && ni.patch.lostReason === "Not interested");
-  const dnq = run({ outcome: "dnq" });
-  assert.ok(dnq.ok && dnq.patch.stage === "dnq");
+  assert.deepEqual(run({ outcome: "dnq" }), { ok: false, error: "Pick why they don't qualify." });
+  const dnq = run({ outcome: "dnq", reason: "Wrong number" });
+  assert.ok(dnq.ok && dnq.patch.stage === "dnq" && dnq.patch.lostReason === "Wrong number");
+  assert.equal(run({ outcome: "dnq", reason: "Because" }).ok, false);
   const dnc = run({ outcome: "dnc" });
   assert.ok(dnc.ok && dnc.patch.stage === "dnc" && dnc.patch.nextDueDay === null);
 });
@@ -129,4 +133,23 @@ test("clinic marks", () => {
   assert.equal(ns.patch.stage, "resched");
   assert.equal(ns.patch.nextDueDay, DAY);
   assert.equal(applyMark("recycle", DAY).patch.stage, "new");
+});
+
+test("hung up is lost as Phone Call Kill and counts as talking to them", () => {
+  const r = run({ lead: base({ stage: "cycle", attempts: 2 }), kind: "cycle", outcome: "hu" });
+  assert.ok(r.ok);
+  assert.equal(r.patch.stage, "lost");
+  assert.equal(r.patch.lostReason, "Phone call kill");
+  assert.equal(r.patch.attempts, 0);
+  assert.equal(r.patch.nextDueDay, null);
+});
+
+test("call back keeps the sheet's kind (Call Back / Not a good time); booking records it was set by phone", () => {
+  const when = zonedTimeToUtc("2026-11-12T10:00", TZ);
+  const ngt = run({ outcome: "cb", scheduledAt: when, reason: "Not a good time" });
+  assert.ok(ngt.ok && ngt.patch.stage === "nurture" && ngt.patch.callbackReason === "Not a good time");
+  const cb = run({ outcome: "cb", scheduledAt: when });
+  assert.ok(cb.ok && cb.patch.callbackReason === "Call back");
+  const book = run({ outcome: "book", scheduledAt: when });
+  assert.ok(book.ok && book.patch.stage === "booked" && book.patch.bookedVia === "phone");
 });

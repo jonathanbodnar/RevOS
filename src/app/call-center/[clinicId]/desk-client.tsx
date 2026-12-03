@@ -14,8 +14,10 @@ import { formatPhone } from "@/lib/phone";
 import type { CallRulesConfig } from "@/lib/call-center/rules";
 import { checkCallingHours, hoursLabel } from "@/lib/call-center/rules";
 import {
+  CALLBACK_REASONS,
   KIND_LABEL,
   NEEDS_WHEN,
+  NQ_REASONS,
   OUTCOME_LABEL,
   STAGE_BADGE,
   STAGE_LABEL,
@@ -29,6 +31,7 @@ import {
   type Stage,
   type Touch,
 } from "@/lib/call-center/stages";
+import { statusDetail } from "@/lib/call-center/status-text";
 import {
   DAY_NAMES,
   addDays,
@@ -66,6 +69,8 @@ type Detail = {
   stage: string;
   priority: boolean;
   lostReason: string | null;
+  callbackReason: string | null;
+  bookedVia: string | null;
   attempts: number;
   lastCalledAt: string | null;
   callbackAt: string | null;
@@ -136,7 +141,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
   const [focus, setFocus] = useState<{ leadId: string } | null>(initialOpen ? { leadId: initialOpen } : null);
   const [redialPin, setRedialPin] = useState<string | null>(null);
   const [note, setNote] = useState("");
-  const [prompt, setPrompt] = useState<{ outcome: CallOutcome; value: string; err?: string } | null>(null);
+  const [prompt, setPrompt] = useState<{ outcome: CallOutcome; value: string; reason?: string; err?: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const phone = usePhone();
@@ -227,10 +232,15 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
     void loadDialer();
   }
 
-  async function logOutcome(outcome: CallOutcome, scheduledLocal?: string) {
+  async function logOutcome(outcome: CallOutcome, scheduledLocal?: string, reason?: string) {
     if (!current || busy) return;
     if (NEEDS_WHEN.has(outcome) && !scheduledLocal) {
-      setPrompt({ outcome, value: defaultWhen(outcome) });
+      setPrompt({ outcome, value: defaultWhen(outcome), reason: outcome === "cb" ? "Call back" : undefined });
+      return;
+    }
+    // Not qualified needs the reason the clinics' sheet tracks.
+    if (outcome === "dnq" && !reason) {
+      setPrompt({ outcome, value: "" });
       return;
     }
     if (outcome === "note" && !note.trim()) {
@@ -248,6 +258,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
           outcome,
           note: note.trim() || null,
           scheduledLocal: scheduledLocal ?? null,
+          reason: reason ?? null,
           redial: redialPin === current.leadId,
           callId: onThisCall ? session!.call!.id : null,
         }),
@@ -755,8 +766,8 @@ function Card(props: {
   note: string;
   setNote: (v: string) => void;
   noteRef: React.MutableRefObject<HTMLTextAreaElement | null>;
-  prompt: { outcome: CallOutcome; value: string; err?: string } | null;
-  setPrompt: (p: { outcome: CallOutcome; value: string; err?: string } | null) => void;
+  prompt: { outcome: CallOutcome; value: string; reason?: string; err?: string } | null;
+  setPrompt: (p: { outcome: CallOutcome; value: string; reason?: string; err?: string } | null) => void;
   chips: [string, string][];
   redial: boolean;
   hoursOk: boolean;
@@ -769,7 +780,7 @@ function Card(props: {
   manualOpen: boolean;
   onDial: () => void;
   onHangup: () => void;
-  onOutcome: (o: CallOutcome, when?: string) => void;
+  onOutcome: (o: CallOutcome, when?: string, reason?: string) => void;
   onSkip: () => void;
   onBack: () => void;
   onUpdate: (b: Record<string, unknown>) => void;
@@ -794,7 +805,7 @@ function Card(props: {
 
   const stage = (isStage(c.stage) ? c.stage : "new") as Stage;
   const facts: [string, string][] = [
-    ["Status", STAGE_LABEL[stage] + (stage === "lost" && c.lostReason ? ` (${c.lostReason})` : "")],
+    ["Status", STAGE_LABEL[stage] + (statusDetail(c) ? ` (${statusDetail(c)})` : "")],
     ["No-answer tries", `${c.attempts} of ${stage === "resched" ? rules.rebookAttempts : rules.maxAttempts}`],
     ["Last called", c.lastCalledAt ? formatDateTime(c.lastCalledAt, tz) : "Never"],
     ["Calls in 24 hours", `${c.callsLast24h} of ${rules.maxCallsPer24h}`],
@@ -903,8 +914,39 @@ function Card(props: {
         onChange={(e) => props.setNote(e.target.value)}
       />
 
-      {props.prompt && (
+      {props.prompt && props.prompt.outcome === "dnq" && (
+        <div className="mt-3 rounded-xl border border-line bg-surface-base p-4" role="group" aria-label="Why they don't qualify">
+          <div className="label">Why don&apos;t they qualify?</div>
+          <div className="flex flex-wrap gap-2">
+            {NQ_REASONS.map((r) => (
+              <button key={r} className="btn-secondary !py-1.5 text-sm" disabled={props.busy} onClick={() => props.onOutcome("dnq", undefined, r)}>
+                {r}
+              </button>
+            ))}
+            <button className="btn-ghost" onClick={() => props.setPrompt(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {props.prompt && props.prompt.outcome !== "dnq" && (
         <div className="mt-3 rounded-xl border border-line bg-surface-base p-4" role="group">
+          {props.prompt.outcome === "cb" && (
+            <div className="flex flex-wrap gap-4 mb-3" role="radiogroup" aria-label="Kind of call back">
+              {CALLBACK_REASONS.map((r) => (
+                <label key={r} className="flex items-center gap-2 text-sm text-ink">
+                  <input
+                    type="radio"
+                    name="cc-cb-reason"
+                    checked={(props.prompt!.reason ?? "Call back") === r}
+                    onChange={() => props.setPrompt({ ...props.prompt!, reason: r })}
+                  />
+                  {r === "Call back" ? "They asked us to call back" : "Not a good time"}
+                </label>
+              ))}
+            </div>
+          )}
           <label className="label" htmlFor="cc-when">
             {props.prompt.outcome === "cb" ? "When should you call back?" : props.prompt.outcome === "book" ? "Appointment date and time" : "New appointment date and time"}
           </label>
@@ -923,7 +965,7 @@ function Card(props: {
               disabled={props.busy}
               onClick={() => {
                 if (!props.prompt!.value) return props.setPrompt({ ...props.prompt!, err: "Pick a date and time." });
-                props.onOutcome(props.prompt!.outcome, props.prompt!.value);
+                props.onOutcome(props.prompt!.outcome, props.prompt!.value, props.prompt!.reason);
               }}
             >
               Save

@@ -1,7 +1,10 @@
 /**
  * Per-clinic call rules: defaults, validation, and the calling-hours check.
  *
- * Defaults are the Dial Desk prototype's settings. The legal guard rails the
+ * Defaults follow the clinics' written protocol (the "Protocol" tab of each
+ * clinic's marketing sheet): call daily until an answer, double-dial, no
+ * voicemails, 4 attempts (4 days), never before 9 AM or after 7 PM, never on
+ * Sunday. The rest are the Dial Desk prototype's settings. The legal guard rails the
  * Rules page cannot loosen: never on Sunday, never before 8 AM or after 9 PM
  * clinic time, at most 10 calls per person per 24 hours (Florida and Oklahoma
  * cap sales calls at 3, which is the default). Isomorphic.
@@ -35,7 +38,8 @@ export const DEFAULT_RULES: CallRulesConfig = {
   timezone: "America/Chicago",
   dailyTarget: 200,
   maxAttempts: 4,
-  spacingDays: 2,
+  // "Call Daily Until an Answer": the next try is the next work day.
+  spacingDays: 1,
   workDays: [1, 2, 3, 4, 5],
   freshDays: [2, 3, 4, 5],
   freshFloor: 40,

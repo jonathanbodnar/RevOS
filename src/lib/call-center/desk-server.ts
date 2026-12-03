@@ -181,6 +181,8 @@ export async function leadDetail(clinicId: string, leadId: string, now: Date) {
     stage: lead.stage,
     priority: lead.priority,
     lostReason: lead.lostReason,
+    callbackReason: lead.callbackReason,
+    bookedVia: lead.bookedVia,
     attempts: lead.attempts,
     dials: lead.dials,
     lastCalledAt: lead.lastCalledAt?.toISOString() ?? null,
@@ -273,6 +275,7 @@ export type OutcomeInput = {
   /** Clinic-local "YYYY-MM-DDTHH:mm" from the date picker. */
   scheduledLocal?: string | null;
   note?: string | null;
+  reason?: string | null;
   redial?: boolean;
   callId?: string | null;
   now: Date;
@@ -317,6 +320,7 @@ export async function logOutcome(input: OutcomeInput) {
     outcome: input.outcome,
     scheduledAt,
     note: input.note,
+    reason: input.reason,
     redial: input.redial,
     day,
     now: input.now,

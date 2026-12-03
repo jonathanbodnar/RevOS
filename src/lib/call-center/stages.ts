@@ -101,6 +101,7 @@ export const CALL_OUTCOMES = [
   "resch",
   "cancel",
   "note",
+  "hu",
 ] as const;
 export type CallOutcome = (typeof CALL_OUTCOMES)[number];
 export function isCallOutcome(v: unknown): v is CallOutcome {
@@ -115,7 +116,34 @@ export function isMark(v: unknown): v is Mark {
 }
 
 /** Outcomes that mean we spoke to the person (they reset the no-answer count). */
-export const TALK = new Set<string>(["book", "cb", "ni", "dnq", "dnc"]);
+export const TALK = new Set<string>(["book", "cb", "ni", "hu", "dnq", "dnc"]);
+
+/**
+ * Why a lead doesn't qualify, from the clinics' status sheet ("Not Qualified:
+ * Location, Service Not Offered, Wrong Number, Busy Signal, Spam"). Stored in
+ * Lead.lostReason.
+ */
+export const NQ_REASONS = ["Location", "Service not offered", "Wrong number", "Busy signal", "Spam"] as const;
+export type NqReason = (typeof NQ_REASONS)[number];
+export function isNqReason(v: unknown): v is NqReason {
+  return typeof v === "string" && (NQ_REASONS as readonly string[]).includes(v);
+}
+
+/**
+ * The two kinds of call back on the clinics' sheet ("Nurturing"). Both need a
+ * date and time. Stored in Lead.callbackReason.
+ */
+export const CALLBACK_REASONS = ["Call back", "Not a good time"] as const;
+export type CallbackReason = (typeof CALLBACK_REASONS)[number];
+export function isCallbackReason(v: unknown): v is CallbackReason {
+  return typeof v === "string" && (CALLBACK_REASONS as readonly string[]).includes(v);
+}
+
+/** Lead.lostReason values the desk sets. */
+export const LOST_UNABLE = "Unable to contact";
+export const LOST_NOT_INTERESTED = "Not interested";
+/** The sheet's "Phone Call Kill": they hung up on the call. */
+export const LOST_HUNG_UP = "Phone call kill";
 
 /** Outcomes that need a date and time. */
 export const NEEDS_WHEN = new Set<string>(["book", "cb", "resch"]);
@@ -133,6 +161,7 @@ export const OUTCOME_LABEL: Record<string, string> = {
   resch: "Rescheduled",
   cancel: "Cancelled",
   note: "Note",
+  hu: "Hung up",
   showed: "Showed",
   cancelled: "Clinic: cancelled",
   noshow: "Clinic: no-show",
@@ -163,6 +192,7 @@ export const OUTCOME_SETS: Record<"call" | "inbound" | "confirm", OutcomeButton[
     { outcome: "ni", label: "Not interested", key: "5", tone: "bad" },
     { outcome: "dnq", label: "Not qualified", key: "6", tone: "bad" },
     { outcome: "dnc", label: "Remove, do not call", key: "7", tone: "bad" },
+    { outcome: "hu", label: "Hung up", key: "8", tone: "bad" },
   ],
   inbound: [
     { outcome: "book", label: "Booked", key: "3", tone: "good" },

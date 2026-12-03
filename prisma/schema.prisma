@@ -751,7 +751,13 @@ model Lead {
   /// (the Dial Desk stages; labels live in src/lib/call-center/stages.ts).
   stage      String  @default("new")
   priority   Boolean @default(false)
+  /// Why the lead is lost ("Not interested", "Unable to contact", "Phone call
+  /// kill") or not qualified ("Location", "Wrong number", …: NQ_REASONS).
   lostReason String?
+  /// "Call back" or "Not a good time" (both need callbackAt).
+  callbackReason String?
+  /// "phone" = set by a caller, "automation" = booked online or by a text flow.
+  bookedVia      String?
 
   /// No-answer tries in the current cycle. Talking to them resets it.
   attempts        Int       @default(0)
@@ -911,7 +917,7 @@ model CallRules {
   dailyTarget         Int      @default(200)
   maxAttempts         Int      @default(4)
   /// Work days between no-answer tries.
-  spacingDays         Int      @default(2)
+  spacingDays         Int      @default(1)
   /// 0 = Sunday … 6 = Saturday. Sunday is never a calling day.
   workDays            Int[]    @default([1, 2, 3, 4, 5])
   freshDays           Int[]    @default([2, 3, 4, 5])
