@@ -10,9 +10,9 @@ export const dynamic = "force-dynamic";
 /**
  * Move a patient to a different clinic (super admin only).
  *
- * The customer AND every billing artifact that carries its own clinicId
- * (charges, subscriptions, schedules, checkout sessions, care credits,
- * advanced costs, InBody tests) move together, so reporting and clinic
+ * The customer AND every record that carries its own clinicId (charges,
+ * subscriptions, schedules, checkout sessions, care credits, advanced costs,
+ * InBody tests, chart weeks, notes) move together, so reporting and clinic
  * balances attribute the patient's full history to the destination clinic —
  * no split-brain rows left pointing at the old clinic.
  */
@@ -56,10 +56,38 @@ export async function POST(
     return NextResponse.json({ error: "Destination clinic not found" }, { status: 404 });
   }
   if (customer.clinicId === targetClinic.id) {
-    return NextResponse.json(
-      { error: "Patient is already in that clinic." },
-      { status: 400 },
-    );
+    // A returning patient who pays through a global link opened without `?c=`
+    // keeps their clinic, but the new charges/subscription/schedule are stored
+    // with none — out of reach of every clinic page and refund/cancel route.
+    // Attach those here; with nothing to attach this is the no-op it was.
+    const where = { customerId: { equals: id }, clinicId: null };
+    const data = { clinicId: targetClinicId };
+    const [charges, subscriptions, schedules] = await prisma.$transaction([
+      prisma.charge.updateMany({ where, data }),
+      prisma.subscription.updateMany({ where, data }),
+      prisma.paymentSchedule.updateMany({ where, data }),
+    ]);
+    if (charges.count + subscriptions.count + schedules.count === 0) {
+      return NextResponse.json(
+        { error: "Patient is already in that clinic." },
+        { status: 400 },
+      );
+    }
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId: targetClinic.id,
+      action: "customer.attach_unassigned",
+      targetType: "Customer",
+      targetId: customer.id,
+      metadata: {
+        clinicId: targetClinic.id,
+        charges: charges.count,
+        subscriptions: subscriptions.count,
+        schedules: schedules.count,
+      },
+    });
+    return NextResponse.json({ data: { moved: false, clinicId: targetClinic.id } });
   }
   const fromClinicId = customer.clinicId;
 
@@ -80,6 +108,7 @@ export async function POST(
     await tx.advancedCost.updateMany({ where, data });
     await tx.inBodyTest.updateMany({ where, data });
     await tx.chartWeek.updateMany({ where, data });
+    await tx.customerNote.updateMany({ where, data });
     // KPI flags carry their own clinicId — repoint so they don't linger in the
     // old clinic's at-risk dashboard.
     await tx.kPIFlag.updateMany({ where, data });
