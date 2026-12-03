@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdmin } from "@/lib/session";
+import { logAudit } from "@/lib/audit";
+import { unassignedWhere } from "@/lib/default-provider";
 import { EditClinicClient } from "./edit-clinic-client";
 
 export default async function EditClinicPage({
@@ -8,7 +10,7 @@ export default async function EditClinicPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
   const { id } = await params;
   const clinic = await prisma.clinic.findUnique({
     where: { id },
@@ -20,10 +22,43 @@ export default async function EditClinicPage({
       revosDownPaymentSharePct: true,
       implementorFeeCents: true,
       revosRecurringShareCents: true,
+      defaultProviderId: true,
     },
   });
 
   if (!clinic) notFound();
 
-  return <EditClinicClient clinic={clinic} />;
+  const [providers, patientCount] = await Promise.all([
+    prisma.user.findMany({
+      where: { clinicId: clinic.id, role: "PROVIDER", isActive: true },
+      select: { id: true, name: true, email: true },
+      orderBy: [{ name: "asc" }, { email: "asc" }],
+    }),
+    prisma.customer.count({ where: { clinicId: clinic.id } }),
+  ]);
+  // A default who was deactivated or moved isn't in the list; show it as unset.
+  const defaultProviderId = providers.some((p) => p.id === clinic.defaultProviderId)
+    ? clinic.defaultProviderId
+    : null;
+  const unassignedCount = defaultProviderId
+    ? await prisma.customer.count({ where: unassignedWhere(clinic.id, defaultProviderId) })
+    : 0;
+
+  await logAudit({
+    actorId: session.user.id,
+    actorRole: session.user.originalRole,
+    clinicId: clinic.id,
+    action: "ui.clinic_edit.view",
+    targetType: "Clinic",
+    targetId: clinic.id,
+    metadata: { providers: providers.length, hasDefaultProvider: !!defaultProviderId, unassignedCount },
+  });
+
+  return (
+    <EditClinicClient
+      clinic={clinic}
+      providers={providers}
+      defaultProvider={{ providerId: defaultProviderId, unassignedCount, patientCount }}
+    />
+  );
 }

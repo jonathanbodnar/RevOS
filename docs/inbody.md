@@ -65,7 +65,13 @@ Other functions:
 - `normalizeInBodyResult` maps many field-name aliases (case/format-insensitive)
   into `InBodyMetrics`: 7 core (`weightKg`, `totalBodyWaterKg`, `dryLeanMassKg`,
   `skeletalMuscleMassKg`, `bodyFatMassKg`, `bmi`, `percentBodyFat`) + 10
-  segmental-lean (5 segments × kg + %).
+  segmental-lean (5 segments × kg + %) + `visceralFatLevel` (the unitless
+  1–20 score on the result sheet, from `VFL` / `VFL(VisceralFatLevel)`; never
+  Visceral Fat Area, `VFA`, which is cm²).
+- New metrics reach old scans through Admin → InBody → **Re-map stored
+  results** (`renormalizeStoredInBodyResults`, no API calls). Its summary
+  counts the scans that got a visceral fat level and lists the visceral-looking
+  field names it saw (names only), so a mapping miss shows the right name.
 - Datetime helpers: `parseTestDatetimes("yyyyMMddHHmmss")` ↔ `formatTestDatetimes`.
 
 ## Webhook receiver (`api/webhooks/inbody/route.ts`)

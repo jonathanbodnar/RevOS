@@ -34,7 +34,7 @@ model User {
   name             String?
   role             Role
   clinicId         String?
-  clinic           Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  clinic           Clinic?  @relation("ClinicUsers", fields: [clinicId], references: [id], onDelete: SetNull)
   isActive         Boolean  @default(true)
   // Optional TOTP MFA. Secrets stored encrypted; only enforced at login when
   // mfaEnabled is true (so a half-finished enrollment can't lock anyone out).
@@ -48,6 +48,7 @@ model User {
   updatedAt        DateTime @updatedAt
 
   providerAssignments CustomerProviderAssignment[] @relation("ProviderAssignments")
+  defaultProviderFor  Clinic[]                     @relation("ClinicDefaultProvider")
   learningProgress    LearningProgress[]
   chatLogs            ChatLog[]
 
@@ -110,7 +111,12 @@ model Clinic {
   // RevOS revenue share per recurring subscription payment, in cents ($75).
   revosRecurringShareCents Int @default(7500)
 
-  users            User[]
+  // The PROVIDER every new patient at this clinic is assigned to, so they can
+  // see the patient without anyone ticking a box (src/lib/default-provider.ts).
+  defaultProviderId String?
+  defaultProvider   User?   @relation("ClinicDefaultProvider", fields: [defaultProviderId], references: [id], onDelete: SetNull)
+
+  users            User[]           @relation("ClinicUsers")
   customers        Customer[]
   charges          Charge[]
   subscriptions    Subscription[]
@@ -593,6 +599,11 @@ model InBodyTest {
   segLeanTrunkPct    Float?
   segLeanRightLegPct Float?
   segLeanLeftLegPct  Float?
+
+  // Visceral Fat Level, the unitless score on the InBody result sheet (1–20;
+  // 10 and over is high). Not Visceral Fat Area (cm²), a different number some
+  // devices report instead.
+  visceralFatLevel Float?
 
   // pending | fetched | matched_no_data | unmatched | error
   resultStatus String  @default("pending")

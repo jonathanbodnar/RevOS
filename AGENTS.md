@@ -107,6 +107,7 @@ RevOS/
 | `implementor.ts` | Resolve/create sales implementor by name for attribution. |
 | `customer-notes.ts` | Notes-tab feed: decrypt notes, resolve bylines, who may remove one. |
 | `leaderboard.ts` | Rank patients by InBody improvement (first scan → latest) for `/clinic/leaderboard`. |
+| `default-provider.ts` | A clinic's default provider: auto-assign new patients, catch up existing ones. |
 | `inbody.ts` / `inbody-ingest.ts` / `inbody-display.ts` | InBody API client, ingestion, display formatting. |
 | `audit.ts` | `logAudit()` — writes `AuditLog` rows; never throws. |
 | `call-center/queue.ts` / `outcomes.ts` | The day's call list and what each call result does (pure; Dial Desk port). |

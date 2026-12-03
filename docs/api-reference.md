@@ -77,6 +77,7 @@ Guard legend:
 | POST | `/api/admin/clinics` | Super admin | Create clinic + initial clinic admin. |
 | PATCH / DELETE | `/api/admin/clinics/[id]` | Super admin | Update / delete a clinic. |
 | POST / DELETE | `/api/admin/clinics/[id]/logo` | Super admin | Upload / remove clinic logo. |
+| PUT | `/api/admin/clinics/[id]/default-provider` | Super admin | Set or clear the clinic's default provider; `assignExisting` also assigns every current patient. |
 | GET | `/api/admin/customers/search` | `requireSuperAdminApi` | Cross-clinic customer search. |
 | POST | `/api/admin/customers/[id]/move-clinic` | Super admin | Move a patient and their billing history to another clinic. Given the clinic the patient is already in, attaches their unassigned charges/subscriptions/schedules instead (audit `customer.attach_unassigned`). |
 | POST | `/api/admin/impersonate/start` | Super admin | Begin impersonating a clinic (audit). |

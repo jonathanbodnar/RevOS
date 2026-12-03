@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
 import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
+import { assignDefaultProvider } from "@/lib/default-provider";
 import { requireStringParams } from "@/lib/route-params";
 import { calcFee } from "@/lib/fees";
 import { resolveOrCreateImplementorByName } from "@/lib/implementor";
@@ -232,6 +233,11 @@ export async function POST(
             ...(implementorId ? { implementorId } : {}),
           },
         });
+
+    // A new patient, or a returning one who had no clinic until now.
+    if (!existingCustomer?.clinicId) {
+      await assignDefaultProvider(customer.id, customer.clinicId);
+    }
 
     await logAudit({
       actorId: null,
