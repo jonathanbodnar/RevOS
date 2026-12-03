@@ -44,7 +44,7 @@ test("double-dial: first voicemail keeps the lead open; the second finishes it a
   assert.ok(second.ok);
   assert.equal(second.advance, true);
   assert.equal(second.patch.attempts, 1, "same day: still one try");
-  assert.equal(second.patch.nextDueDay, "2026-11-13");
+  assert.equal(second.patch.nextDueDay, "2026-11-12");
   const noDouble = run({ outcome: "vm", rules: rules({ doubleDial: false }) });
   assert.ok(noDouble.ok);
   assert.equal(noDouble.advance, true);

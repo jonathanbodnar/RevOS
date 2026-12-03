@@ -32,6 +32,7 @@ import {
   type Touch,
 } from "@/lib/call-center/stages";
 import { statusDetail } from "@/lib/call-center/status-text";
+import { trackCallCenter } from "@/components/call-center/track";
 import {
   DAY_NAMES,
   addDays,
@@ -175,10 +176,12 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
           setPrompt(null);
         }
       } catch (e) {
-        setLoadError(e instanceof Error ? e.message : "Couldn't load the desk.");
+        const m = e instanceof Error ? e.message : "Couldn't load the desk.";
+        setLoadError(m);
+        trackCallCenter("ui.call_desk.error", { clinicId, detail: `load: ${m}` });
       }
     },
-    [base],
+    [base, clinicId],
   );
 
   useEffect(() => {
@@ -211,13 +214,17 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
   const pos = current ? order.findIndex((i) => i.leadId === current.leadId && !i.done) + 1 : 0;
 
   // ── actions ───────────────────────────────────────────────────────────────
+  function fail(where: string, m: string) {
+    flash(m);
+    trackCallCenter("ui.call_desk.error", { clinicId, detail: `${where}: ${m}` });
+  }
   async function goLive(mode: "manual" | "auto") {
     const err = await phone.goLive(mode);
-    if (err) flash(err);
+    if (err) fail(`go_live_${mode}`, err);
   }
   async function dialerAction(action: "auto" | "pause" | "hangup") {
     const err = await phone.action(action);
-    if (err) flash(err);
+    if (err) fail(action, err);
   }
   async function dial() {
     if (!current) return;
@@ -227,7 +234,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
         body: JSON.stringify({ action: "dial", leadId: current.leadId, kind: current.kind, touch: current.touch ?? null, redial: redialPin === current.leadId }),
       });
     } catch (e) {
-      flash(e instanceof Error ? e.message : "Couldn't place the call.");
+      fail("dial", e instanceof Error ? e.message : "Couldn't place the call.");
     }
     void loadDialer();
   }
@@ -282,7 +289,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
       }
       flash(r.message);
     } catch (e) {
-      flash(e instanceof Error ? e.message : "Couldn't save that.");
+      fail(`outcome_${outcome}`, e instanceof Error ? e.message : "Couldn't save that.");
     } finally {
       setBusy(false);
       void loadDialer();
@@ -296,7 +303,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
       flash(r.message);
       await loadDesk(focus?.leadId ?? current.leadId);
     } catch (e) {
-      flash(e instanceof Error ? e.message : "Couldn't update.");
+      fail("update", e instanceof Error ? e.message : "Couldn't update.");
     }
   }
   async function skip() {
@@ -312,6 +319,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
     await loadDesk(focus?.leadId ?? null);
   }
   function open(leadId: string) {
+    trackCallCenter("ui.call_desk.open_from_search", { clinicId });
     setFocus({ leadId });
     setRedialPin(null);
     setResults(null);
@@ -402,7 +410,10 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
         noteRef.current?.focus();
       } else if (e.key === "c" || e.key === "C") {
         e.preventDefault();
-        if (detail) void navigator.clipboard?.writeText(formatPhone(detail.phone)).then(() => flash("Number copied."));
+        if (detail) {
+          trackCallCenter("ui.call_desk.copy_number", { clinicId, detail: "key" });
+          void navigator.clipboard?.writeText(formatPhone(detail.phone)).then(() => flash("Number copied."));
+        }
       } else if (e.key === "/") {
         e.preventDefault();
         searchRef.current?.focus();
@@ -515,6 +526,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
             </div>
           ) : (
             <Card
+              clinicId={clinicId}
               desk={desk}
               current={current}
               detail={detail}
@@ -757,6 +769,7 @@ function Queue(props: {
 }
 
 function Card(props: {
+  clinicId: string;
   desk: Desk;
   current: NonNullable<Desk["current"]>;
   detail: Detail;
@@ -845,7 +858,10 @@ function Card(props: {
         <span className="text-3xl tabular-nums text-ink">{formatPhone(c.phone)}</span>
         <button
           className="btn-secondary"
-          onClick={() => void navigator.clipboard?.writeText(formatPhone(c.phone)).then(() => props.flash("Number copied."))}
+          onClick={() => {
+            trackCallCenter("ui.call_desk.copy_number", { clinicId: props.clinicId, detail: "button" });
+            void navigator.clipboard?.writeText(formatPhone(c.phone)).then(() => props.flash("Number copied."));
+          }}
         >
           Copy number <kbd className="text-[10px] border border-line rounded px-1">C</kbd>
         </button>
@@ -923,7 +939,13 @@ function Card(props: {
                 {r}
               </button>
             ))}
-            <button className="btn-ghost" onClick={() => props.setPrompt(null)}>
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                trackCallCenter("ui.call_desk.cancel_prompt", { clinicId: props.clinicId, detail: props.prompt!.outcome });
+                props.setPrompt(null);
+              }}
+            >
               Cancel
             </button>
           </div>
@@ -970,7 +992,13 @@ function Card(props: {
             >
               Save
             </button>
-            <button className="btn-ghost" onClick={() => props.setPrompt(null)}>
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                trackCallCenter("ui.call_desk.cancel_prompt", { clinicId: props.clinicId, detail: props.prompt!.outcome });
+                props.setPrompt(null);
+              }}
+            >
               Cancel
             </button>
           </div>

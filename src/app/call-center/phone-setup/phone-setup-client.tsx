@@ -1,5 +1,6 @@
 "use client";
 
+import { trackCallCenter } from "@/components/call-center/track";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { formatPhone } from "@/lib/phone";
@@ -56,7 +57,9 @@ export function PhoneSetupClient({ setup, clinics, appUrl }: { setup: Setup; cli
       setMsg({ ok: true, text: "Telnyx is set up. Now give each clinic a number." });
       router.refresh();
     } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : "Setup failed." });
+      const m = e instanceof Error ? e.message : "Setup failed.";
+      trackCallCenter("ui.call_center.error", { detail: `telnyx_setup: ${m}` });
+      setMsg({ ok: false, text: m });
     } finally {
       setBusy(false);
     }
@@ -122,7 +125,9 @@ function ClinicNumbers({ clinic, enabled }: { clinic: Clinic; enabled: boolean }
       else if (state) sp.set("state", state);
       setFound(await call<Found[]>(`/api/call-center/admin/numbers?${sp}`));
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Search failed.");
+      const m = e instanceof Error ? e.message : "Search failed.";
+      trackCallCenter("ui.call_center.error", { clinicId: clinic.id, detail: `number_search: ${m}` });
+      setErr(m);
     } finally {
       setBusy(false);
     }
@@ -137,14 +142,19 @@ function ClinicNumbers({ clinic, enabled }: { clinic: Clinic; enabled: boolean }
       setAttach("");
       router.refresh();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "That didn't work.");
+      const m = e instanceof Error ? e.message : "That didn't work.";
+      trackCallCenter("ui.call_center.error", { clinicId: clinic.id, detail: `number_${mode}: ${m}` });
+      setErr(m);
     } finally {
       setBusy(false);
     }
   }
   async function remove(id: string) {
     if (!window.confirm("Take this number off the clinic? It stays in the Telnyx account (and keeps billing) until it's released there.")) return;
-    await call(`/api/call-center/admin/numbers/${id}`, { method: "DELETE" }).catch((e) => setErr(e.message));
+    await call(`/api/call-center/admin/numbers/${id}`, { method: "DELETE" }).catch((e) => {
+      trackCallCenter("ui.call_center.error", { clinicId: clinic.id, detail: `number_remove: ${e.message}` });
+      setErr(e.message);
+    });
     router.refresh();
   }
 

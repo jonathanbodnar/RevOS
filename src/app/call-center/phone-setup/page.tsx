@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireCallCenterPage } from "@/lib/call-center/access";
 import { getSetup } from "@/lib/call-center/dialer";
+import { logCallCenterView } from "@/lib/call-center/views";
 import { PhoneSetupClient } from "./phone-setup-client";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function PhoneSetupPage() {
   const session = await requireCallCenterPage();
   if (session.user.originalRole !== "SUPER_ADMIN") redirect("/call-center");
+  await logCallCenterView(session, "ui.call_center_phone_setup.view", null);
   const [setup, clinics] = await Promise.all([
     getSetup(),
     prisma.clinic.findMany({

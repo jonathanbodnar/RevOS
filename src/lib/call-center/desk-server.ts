@@ -15,6 +15,7 @@ import { buildDayPlan, callbackWaiting, dayStats, weekMarks, type DayActivity, t
 import type { CallRulesConfig } from "./rules";
 import { isStage, leadName, type CallOutcome, type ItemKind, type Mark, type Touch } from "./stages";
 import { addDays, dayInTz, weekDays, zonedTimeToUtc, type Day } from "./time";
+import { statusDetail } from "./status-text";
 
 const CLAIM_MS = 3 * 60_000;
 
@@ -43,6 +44,9 @@ const SUMMARY_SELECT = {
   lastName: true,
   phone: true,
   lastCalledAt: true,
+  lostReason: true,
+  callbackReason: true,
+  bookedVia: true,
 } satisfies Prisma.LeadSelect;
 
 export type LeadSummary = {
@@ -56,6 +60,8 @@ export type LeadSummary = {
   apptAt: string | null;
   lastCalledAt: string | null;
   lastAttemptDay: string | null;
+  /** The sheet's finer status: "try 2", "Wrong number", "Not a good time". */
+  detail: string | null;
 };
 
 function summarize(l: Prisma.LeadGetPayload<{ select: typeof SUMMARY_SELECT }>): LeadSummary {
@@ -70,6 +76,7 @@ function summarize(l: Prisma.LeadGetPayload<{ select: typeof SUMMARY_SELECT }>):
     apptAt: l.apptAt?.toISOString() ?? null,
     lastCalledAt: l.lastCalledAt?.toISOString() ?? null,
     lastAttemptDay: l.lastAttemptDay,
+    detail: statusDetail(l),
   };
 }
 

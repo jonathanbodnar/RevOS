@@ -3,6 +3,7 @@ import Image from "next/image";
 import { loadRules } from "@/lib/call-center/access";
 import { findConnectLink, EXPIRED_MESSAGE, touchConnectLink } from "@/lib/call-center/connect-link";
 import { integrationViews } from "@/lib/crm/integrations";
+import { logPublicView } from "@/lib/public-view";
 import { ImportFlow } from "@/components/call-center/import-flow";
 import { CrmConnections } from "@/components/call-center/crm-connections";
 
@@ -34,6 +35,13 @@ function Shell({ children }: { children: React.ReactNode }) {
 export default async function ConnectPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const found = await findConnectLink(token);
+  // Never the token: the clinic when the link works, else just that it failed.
+  await logPublicView(
+    "ui.clinic_connect.view",
+    found.ok
+      ? { targetType: "Clinic", targetId: found.clinic.id, metadata: { ok: true } }
+      : { targetType: "ConnectLink", targetId: "invalid", metadata: { ok: false } },
+  );
   if (!found.ok) {
     return (
       <Shell>

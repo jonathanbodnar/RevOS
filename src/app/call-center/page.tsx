@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { logCallCenterView } from "@/lib/call-center/views";
 import { prisma } from "@/lib/prisma";
 import { accessibleClinics, requireCallCenterPage } from "@/lib/call-center/access";
 import { getSetup } from "@/lib/call-center/dialer";
@@ -12,6 +13,7 @@ export const dynamic = "force-dynamic";
 export default async function CallCenterHome() {
   const session = await requireCallCenterPage();
   const isSuper = session.user.originalRole === "SUPER_ADMIN";
+  await logCallCenterView(session, "ui.call_center_home.view", null);
   const now = new Date();
   const [clinics, setup] = await Promise.all([accessibleClinics(session), getSetup()]);
 

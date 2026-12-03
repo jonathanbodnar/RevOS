@@ -1,5 +1,6 @@
 "use client";
 
+import { trackCallCenter } from "@/components/call-center/track";
 import { useState } from "react";
 import { DEFAULT_RULES, EARLIEST_MINUTE, LATEST_MINUTE, type CallRulesConfig } from "@/lib/call-center/rules";
 import { DAY_NAMES, US_TIMEZONES, minuteLabel } from "@/lib/call-center/time";
@@ -26,6 +27,7 @@ export function RulesClient({ clinicId, clinicName, initial }: { clinicId: strin
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     setSaving(false);
+    if (!res.ok) trackCallCenter("ui.call_center.error", { clinicId, detail: `rules_save: ${body.error || res.status}` });
     setMsg(res.ok ? { ok: true, text: "Saved. The list uses these rules now." } : { ok: false, text: body.error || "Couldn't save." });
   }
 

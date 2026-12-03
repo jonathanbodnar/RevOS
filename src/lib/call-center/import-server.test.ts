@@ -15,6 +15,7 @@ import {
   consentSourceFor,
   importRows,
   initialStageFields,
+  statusDetailFor,
   runImportChunk,
   type ImportContext,
   type ImportChunk,
@@ -131,14 +132,18 @@ test("stage start fields follow the Dial Desk (spacing in work days, never befor
     attempts: 1,
     nextDueDay: today,
     lostReason: null,
+    callbackReason: null,
+    bookedVia: null,
   });
-  // Called Thursday: two work days later is Monday (Saturday isn't a work day).
-  assert.equal(initialStageFields("cycle", "2026-11-12", today, RULES).nextDueDay, "2026-11-16");
+  // Called Thursday: daily by default, so due Friday (today).
+  assert.equal(initialStageFields("cycle", "2026-11-12", today, RULES).nextDueDay, today);
+  // Two work days apart: Monday (Saturday isn't a work day).
+  assert.equal(initialStageFields("cycle", "2026-11-12", today, { ...RULES, spacingDays: 2 }).nextDueDay, "2026-11-16");
   assert.equal(initialStageFields("cycle", null, today, RULES).nextDueDay, today);
-  assert.deepEqual(initialStageFields("nurture", null, today, RULES), { stage: "nurture", attempts: 0, nextDueDay: today, lostReason: null });
+  assert.deepEqual(initialStageFields("nurture", null, today, RULES), { stage: "nurture", attempts: 0, nextDueDay: today, lostReason: null, callbackReason: null, bookedVia: null });
   assert.equal(initialStageFields("resched", "2026-11-01", today, RULES).nextDueDay, today);
-  assert.deepEqual(initialStageFields("lost", null, today, RULES), { stage: "lost", attempts: 0, nextDueDay: null, lostReason: "From sheet" });
-  assert.deepEqual(initialStageFields("booked", null, today, RULES), { stage: "booked", attempts: 0, nextDueDay: null, lostReason: null });
+  assert.deepEqual(initialStageFields("lost", null, today, RULES), { stage: "lost", attempts: 0, nextDueDay: null, lostReason: "From sheet", callbackReason: null, bookedVia: null });
+  assert.deepEqual(initialStageFields("booked", null, today, RULES), { stage: "booked", attempts: 0, nextDueDay: null, lostReason: null, callbackReason: null, bookedVia: null });
 });
 
 test("new leads: stage fields, clinic-time dates, encrypted notes, file order, import activity", async () => {
@@ -156,7 +161,7 @@ test("new leads: stage fields, clinic-time dates, encrypted notes, file order, i
   assert.equal(jane.clinicId, "clinic-1");
   assert.equal(jane.stage, "cycle");
   assert.equal(jane.attempts, 1);
-  assert.equal(jane.nextDueDay, "2026-11-16");
+  assert.equal(jane.nextDueDay, "2026-11-13", "called Thursday, due the next work day (daily)");
   assert.deepEqual(jane.lastCalledAt, new Date("2026-11-12T18:00:00Z"), "noon in Chicago");
   assert.equal(jane.priority, true);
   assert.equal(jane.sourceStatus, "No answer");
@@ -170,10 +175,10 @@ test("new leads: stage fields, clinic-time dates, encrypted notes, file order, i
   assert.deepEqual(jane.createdAt, new Date(STARTED.getTime()));
 
   assert.equal(byPhone("5550100102").nextDueDay, "2026-11-13");
-  assert.equal(byPhone("5550100103").lostReason, "From sheet");
+  assert.equal(byPhone("5550100103").lostReason, "Not interested", "the sheet's own reason is kept");
   assert.equal(byPhone("5550100104").stage, "booked", "a future appointment with no status is booked");
   assert.deepEqual(byPhone("5550100104").apptAt, new Date("2026-11-20T20:30:00Z"));
-  assert.equal(byPhone("5550100105").nextDueDay, "2026-11-17", "a last call dated in the future counts as today");
+  assert.equal(byPhone("5550100105").nextDueDay, "2026-11-16", "a last call dated in the future counts as today (Friday → Monday)");
   assert.deepEqual(byPhone("5550100105").createdAt, new Date(STARTED.getTime() + 15));
 
   assert.equal(activities.length, 5);
@@ -289,7 +294,7 @@ test("patients: linked by normalized phone, new leads start as Showed, shared ph
   assert.equal(byPhone("5550100112").stage, "showed");
   assert.equal(byPhone("5550100112").customerId, null, "two patients share it: link neither");
   assert.equal(byPhone("5550100114").stage, "dnc");
-  assert.deepEqual(updates[0], { where: { id: "L5" }, data: { customerId: "cust-4", stage: "showed", attempts: 0, nextDueDay: null, lostReason: null } });
+  assert.deepEqual(updates[0], { where: { id: "L5" }, data: { customerId: "cust-4", stage: "showed", attempts: 0, nextDueDay: null, lostReason: null, callbackReason: null, bookedVia: null } });
   // One query per chunk, scoped to the clinic, with the chunk's phones.
   assert.equal(rawQueries.length, 1);
   assert.ok(rawQueries[0].values.includes("clinic-1"));
@@ -470,4 +475,16 @@ test("a failing chunk marks the import stopped and says to try again", async () 
   assert.equal(!res.ok && res.importId, "import-9");
   assert.equal(importUpdates.at(-1)?.status, "failed");
   assert.equal(errors.mock.callCount(), 1);
+});
+
+test("the sheet's status detail carries into a new lead (tries, reasons, how it was booked)", () => {
+  const today = "2026-11-13";
+  const read = (t: string) => statusDetailFor(t);
+  assert.equal(initialStageFields("cycle", null, today, RULES, read("Attempt 3")).attempts, 3);
+  assert.equal(initialStageFields("dnq", null, today, RULES, read("Wrong Number")).lostReason, "Wrong number");
+  assert.equal(initialStageFields("lost", null, today, RULES, read("Phone Call Kill")).lostReason, "Phone call kill");
+  assert.equal(initialStageFields("nurture", null, today, RULES, read("Not a good time")).callbackReason, "Not a good time");
+  assert.equal(initialStageFields("booked", null, today, RULES, read("Booked through automation")).bookedVia, "automation");
+  // A stage picked by hand that differs from the text ignores the text's detail.
+  assert.equal(initialStageFields("new", null, today, RULES, read("Attempt 3")).attempts, 0);
 });

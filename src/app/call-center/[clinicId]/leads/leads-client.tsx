@@ -1,5 +1,6 @@
 "use client";
 
+import { trackCallCenter } from "@/components/call-center/track";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { formatPhone } from "@/lib/phone";
@@ -12,6 +13,7 @@ type Row = {
   stage: string;
   priority: boolean;
   attempts: number;
+  detail?: string | null;
   callbackAt: string | null;
   apptAt: string | null;
   lastCalledAt: string | null;
@@ -59,6 +61,7 @@ export function LeadsClient({ clinicId, tz }: { clinicId: string; tz: string }) 
     const res = await fetch(`${base}/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) {
+      trackCallCenter("ui.call_center.error", { clinicId, detail: `lead_add: ${body.error || res.status}` });
       setMsg(body.error || "Couldn't add that lead.");
       return;
     }
@@ -167,6 +170,7 @@ export function LeadsClient({ clinicId, tz }: { clinicId: string; tz: string }) 
                   <td className="tabular-nums text-ink-muted">{formatPhone(r.phone)}</td>
                   <td>
                     <span className={isStage(r.stage) ? STAGE_BADGE[r.stage] : "badge-slate"}>{isStage(r.stage) ? STAGE_LABEL[r.stage] : r.stage}</span>
+                    {r.detail && <span className="ml-1.5 text-xs text-ink-subtle">{r.detail}</span>}
                   </td>
                   <td className="tabular-nums">{r.attempts}</td>
                   <td className="text-ink-muted">{short(r.lastCalledAt, tz)}</td>

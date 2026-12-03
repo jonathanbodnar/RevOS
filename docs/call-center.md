@@ -74,9 +74,20 @@ days before the call center has any dials or goals, and days already sent
 
 ### Telemetry
 
-All in `AuditLog`: views `ui.call_center_team.view`, `ui.call_center_goals.view`,
-`ui.call_center_report.view`; copy taps `ui.call_center_team.copy_report` and
-`ui.call_center_report.copy_flash` (`POST /api/call-center/events`); saves
+All in `AuditLog`: views `ui.call_center_home.view`, `ui.call_desk.view`,
+`ui.call_center_leads.view`, `ui.call_center_import.view`,
+`ui.call_center_rules.view`, `ui.call_center_phone_setup.view`,
+`ui.call_center_team.view`, `ui.call_center_goals.view`,
+`ui.call_center_report.view` (server-side, once per page view, prefetches
+skipped: `views.ts`) and `ui.clinic_connect.view` (the public connect page,
+`actorRole` PUBLIC, never the token). Taps and errors through
+`POST /api/call-center/events`: `ui.call_center_team.copy_report`,
+`ui.call_center_report.copy_flash`, `ui.call_desk.copy_number`,
+`ui.call_desk.open_from_search`, `ui.call_desk.cancel_prompt`,
+`ui.call_desk.error` and `ui.call_center.error` (`detail` = where + the message
+shown). Desk actions: every result and update is a `LeadActivity` row and every
+call a `LeadCall` row; Skip writes `call_desk.skip` and "Add 25 new leads"
+`call_desk.add_fresh`. Saves
 `call_center.goals.update` / `call_center.goals.update_failed`; the director
 flag `user.call_director.set`; each morning run `call_center.morning_report.send`
 (`sent`, `skipped`, Slack `status`). `/admin/audit` hides `ui.*` rows.
@@ -108,13 +119,18 @@ desk and the auto dialer only put someone on it within 5 minutes of that time
 A port of the Dial Desk's `logOutcome` / `finishNA`:
 
 - **No answer** counts one try per day; after `spacingDays` work days it comes
-  back; after `maxAttempts` it's lost ("Unable to contact").
+  back (1 = the next work day, the clinics' "call daily until an answer");
+  after `maxAttempts` it's lost ("Unable to contact").
 - **Straight to voicemail** (double-dial on): the first one keeps the lead open
   ("dial once more right now"); the result of the second dial finishes it. Never
   leave a voicemail on these calls.
-- **Booked** sets the appointment and resets confirmation calls. **Call back**
-  sets the time. **Not interested** → lost. **Not qualified**, **Remove, do not
-  call** → never called again.
+- **Booked** sets the appointment and resets confirmation calls, and records
+  `bookedVia: "phone"` (the sheet's "Appointment Set via Phone"). **Call back**
+  sets the time and whether they asked for it or it was "Not a good time"
+  (`callbackReason`). **Not interested** → lost. **Hung up** → lost, "Phone call
+  kill". **Not qualified** asks why (Location, Service not offered, Wrong
+  number, Busy signal, Spam; kept in `lostReason`); it and **Remove, do not
+  call** are never called again.
 - Confirmation calls: **Confirmed** stops them; **No answer** on the morning of
   puts the lead on the front-desk text list; **Cancelled** → rebook from the
   next work day; after `rebookAttempts` no-answers the front desk texts them.
@@ -123,10 +139,34 @@ A port of the Dial Desk's `logOutcome` / `finishNA`:
 
 Notes are encrypted (`encryptField`). Every change writes `LeadActivity`.
 
+### The clinics' sheets (`status-text.ts`)
+
+Each clinic's call team has a Google Sheet ("Client Marketing Sheet") with a
+Status column, a Status tab that defines the words, and a Protocol tab. The desk
+follows both:
+
+| Sheet status | Desk |
+| --- | --- |
+| Attempt 1, 2, 3 | No answer, try 1–3 (`attempts`) |
+| Lost - Unable to Contact | Lost after the 4th no-answer day |
+| Call Back / Not a good time (both need a date and time) | Call back, with `callbackReason` |
+| Not Interested / Phone Call Kill | Lost: Not interested / Hung up |
+| Location, Service Not Offered, Wrong Number, Busy Signal, Spam | Not qualified, with that reason |
+| Appointment Set via Phone | Booked by the desk (`bookedVia: "phone"`) |
+| Booked through automation | Booked online or by a text flow (`bookedVia: "automation"`) |
+
+Older sheets use Not Called Yet, New Lead, No Answer, Voicemail, Nurturing,
+Lost, Not Qualified, Booked, Booked then cancelled; `readStatus()` reads both,
+and imports keep the detail (an "Attempt 3" row starts with 3 tries used).
+`statusLabel()` writes a lead back in either vocabulary (for the sheet sync).
+
+Protocol tab → defaults: call daily until an answer, double-dial and no
+voicemails, 4 attempts (4 days), 9 AM–7 PM, never Sunday.
+
 ## Call rules (`rules.ts`, `CallRules`)
 
 Per clinic, edited on the Call rules tab by agents or super admins. Defaults are
-the Dial Desk's: 200 dials a day, 4 tries 2 work days apart, Mon–Fri, new leads
+the clinics' protocol and the Dial Desk's: 200 dials a day, 4 tries on 4 work days (daily), Mon–Fri, new leads
 Tue–Fri, 9 AM–7 PM clinic time, 3 rebook tries, confirmations at 48 h / 24 h /
 morning-of, at most 3 calls per person in 24 hours, double-dial on, 25-second
 ring. Guard rails the page can't loosen: never Sunday, calls only between

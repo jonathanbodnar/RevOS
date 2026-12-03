@@ -92,7 +92,7 @@ Details in [`inbody.md`](./inbody.md).
 
 | Model | Purpose |
 | --- | --- |
-| `Lead` | A person to call for one clinic. `@@unique([clinicId, phone])` (10-digit phone). Dial Desk `stage` (`new`\|`cycle`\|`nurture`\|`booked`\|`resched`\|`handed`\|`showed`\|`lost`\|`dnq`\|`dnc`), try counters, clinic-local due days (`YYYY-MM-DD`), `callbackAt`, `apptAt`, confirmation touches, encrypted `lastNote`, `consentAt/consentSource` (written consent for auto-dial), import provenance, optional `customerId` once a patient, soft claim (`claimedById/claimedUntil`). |
+| `Lead` | A person to call for one clinic. `@@unique([clinicId, phone])` (10-digit phone). Dial Desk `stage` (`new`\|`cycle`\|`nurture`\|`booked`\|`resched`\|`handed`\|`showed`\|`lost`\|`dnq`\|`dnc`), try counters, the clinics' sheet detail (`lostReason` for lost and not-qualified reasons, `callbackReason`, `bookedVia`), clinic-local due days (`YYYY-MM-DD`), `callbackAt`, `apptAt`, confirmation touches, encrypted `lastNote`, `consentAt/consentSource` (written consent for auto-dial), import provenance, optional `customerId` once a patient, soft claim (`claimedById/claimedUntil`). |
 | `LeadActivity` | Every result or status change (`kind` = list section or `mark`/`inbound`/`import`, `outcome`, `touch`, `scheduledAt`, encrypted `note`, clinic-local `day`). The day's list and the report are rebuilt from it. |
 | `LeadCall` | One Telnyx call: direction, mode (`manual`\|`auto`), `dialNumber` (2 = the double-dial), status, Telnyx ids, AMD result, hangup cause, timestamps, logged outcome. |
 | `DialerSession` | An agent's live line: mode, status, the parked agent leg (`agentCallControlId`), current call/lead. |
