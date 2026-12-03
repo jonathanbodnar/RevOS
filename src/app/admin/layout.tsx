@@ -13,12 +13,14 @@ export default async function AdminLayout({
   const session = await requireAdmin();
   const isBilling = session.user.originalRole === "BILLING_DEPT";
 
-  // Billing department: cross-clinic money only (reporting + payouts + costs).
+  // Billing department: cross-clinic money only (reporting + payouts + costs,
+  // and the implementors' flash reports, which carry outside payments).
   // No clinic/user management, no impersonation, no InBody/patient PHI tools.
   const nav: SidebarNavItem[] = isBilling
     ? [
         { href: "/admin", label: "Overview", icon: "home" },
         { href: "/admin/reports", label: "Reports", icon: "receipt" },
+        { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
       ]
     : [
         { href: "/admin", label: "Overview", icon: "home" },
@@ -26,6 +28,7 @@ export default async function AdminLayout({
         { href: "/admin/transactions", label: "Transactions", icon: "receipt" },
         { href: "/admin/subscriptions", label: "Recurring revenue", icon: "refresh" },
         { href: "/admin/reports", label: "Reports", icon: "receipt" },
+        { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
         { href: "/admin/kpis", label: "KPIs", icon: "target" },
         { href: "/call-center", label: "Call center", icon: "phone" },
         { href: "/admin/clinics", label: "Clinics", icon: "building" },

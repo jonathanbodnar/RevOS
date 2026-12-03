@@ -115,6 +115,12 @@ export function isMark(v: unknown): v is Mark {
   return typeof v === "string" && (MARKS as readonly string[]).includes(v);
 }
 
+/**
+ * Outcomes that mean the person came in: the clinic's "showed", or an
+ * implementor's flash report saying Sold / Not sold (src/lib/flash/lead-sync.ts).
+ */
+export const SHOW_OUTCOMES = new Set<string>(["showed", "flash_sold", "flash_not_sold"]);
+
 /** Outcomes that mean we spoke to the person (they reset the no-answer count). */
 export const TALK = new Set<string>(["book", "cb", "ni", "hu", "dnq", "dnc"]);
 
@@ -172,6 +178,11 @@ export const OUTCOME_LABEL: Record<string, string> = {
   missed: "Missed call (they called)",
   imported: "Imported",
   status: "Status updated from import",
+  // From the implementor's daily flash report (kind "flash", src/lib/flash/lead-sync.ts).
+  flash_sold: "Consult: sold",
+  flash_not_sold: "Consult: not sold",
+  flash_nq: "Consult: not qualified",
+  flash_push: "Consult: pushed to another day",
 };
 
 export type OutcomeButton = {

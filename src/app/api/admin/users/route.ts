@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
+import { resolveOrCreateImplementorByName } from "@/lib/implementor";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,8 @@ export async function GET() {
       clinic: { select: { name: true } },
       _count: { select: { providerAssignments: true } },
       callCenterAccess: { select: { clinicId: true } },
+      flashAccess: { select: { clinicId: true } },
+      implementorId: true,
     },
   });
   return NextResponse.json({ data: users });
@@ -37,10 +40,14 @@ const PostBody = z.object({
   name: z.string().trim().min(1).max(120),
   email: z.string().trim().email().max(200),
   password: z.string().min(8).max(200),
-  role: z.enum(["CLINIC_ADMIN", "PROVIDER", "BILLING_DEPT", "CALL_AGENT"]),
+  role: z.enum(["CLINIC_ADMIN", "PROVIDER", "BILLING_DEPT", "CALL_AGENT", "IMPLEMENTOR"]),
   clinicId: z.string().optional().nullable(),
-  // CALL_AGENT only: the clinics they work in the call center.
+  // CALL_AGENT: the clinics they work in the call center. IMPLEMENTOR: the
+  // clinics they file daily flash reports for.
   clinicIds: z.array(z.string().min(1).max(40)).max(200).optional(),
+  // IMPLEMENTOR only: their Implementor (commission) record. Left out = the
+  // implementor with the user's name, created if there isn't one.
+  implementorId: z.string().min(1).max(40).optional().nullable(),
   // CALL_AGENT only: also sees the Team report and sets the goals.
   isCallDirector: z.boolean().optional(),
 });
@@ -54,11 +61,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   }
   const { name, email, password, role, clinicId } = parsed.data;
-  const agentClinicIds = role === "CALL_AGENT" ? Array.from(new Set(parsed.data.clinicIds ?? [])) : [];
-  if (role === "CALL_AGENT") {
+  const hasClinicList = role === "CALL_AGENT" || role === "IMPLEMENTOR";
+  const agentClinicIds = hasClinicList ? Array.from(new Set(parsed.data.clinicIds ?? [])) : [];
+  if (hasClinicList) {
     if (!agentClinicIds.length) {
       return NextResponse.json(
-        { error: "Pick at least one clinic for this call center user." },
+        { error: role === "CALL_AGENT" ? "Pick at least one clinic for this call center user." : "Pick at least one clinic for this implementor." },
         { status: 400 },
       );
     }
@@ -83,6 +91,13 @@ export async function POST(req: Request) {
     }
   }
 
+  let implementorId: string | null = null;
+  if (role === "IMPLEMENTOR" && parsed.data.implementorId) {
+    const imp = await prisma.implementor.findUnique({ where: { id: parsed.data.implementorId }, select: { id: true } });
+    if (!imp) return NextResponse.json({ error: "Implementor not found" }, { status: 404 });
+    implementorId = imp.id;
+  }
+
   const existing = await prisma.user.findUnique({
     where: { email: email.toLowerCase() },
   });
@@ -93,6 +108,10 @@ export async function POST(req: Request) {
     );
   }
 
+  if (role === "IMPLEMENTOR" && !implementorId) {
+    implementorId = await resolveOrCreateImplementorByName(name);
+  }
+
   const user = await prisma.user.create({
     data: {
       name,
@@ -101,11 +120,15 @@ export async function POST(req: Request) {
       role,
       clinicId: needsClinic ? clinicId! : null,
       isCallDirector: role === "CALL_AGENT" && parsed.data.isCallDirector === true,
-      ...(agentClinicIds.length
+      implementorId,
+      ...(role === "CALL_AGENT" && agentClinicIds.length
         ? { callCenterAccess: { create: agentClinicIds.map((id) => ({ clinicId: id })) } }
         : {}),
+      ...(role === "IMPLEMENTOR" && agentClinicIds.length
+        ? { flashAccess: { create: agentClinicIds.map((id) => ({ clinicId: id })) } }
+        : {}),
     },
-    select: { id: true, email: true, role: true, isCallDirector: true },
+    select: { id: true, email: true, role: true, isCallDirector: true, implementorId: true },
   });
 
   await logAudit({
@@ -118,7 +141,8 @@ export async function POST(req: Request) {
     metadata: {
       role,
       email: user.email,
-      ...(agentClinicIds.length ? { clinicIds: agentClinicIds, isCallDirector: user.isCallDirector } : {}),
+      ...(role === "CALL_AGENT" ? { clinicIds: agentClinicIds, isCallDirector: user.isCallDirector } : {}),
+      ...(role === "IMPLEMENTOR" ? { clinicIds: agentClinicIds, implementorId: user.implementorId } : {}),
     },
   });
 

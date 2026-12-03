@@ -123,6 +123,13 @@ A port of the Dial Desk's `logOutcome` / `finishNA`:
 
 Notes are encrypted (`encryptField`). Every change writes `LeadActivity`.
 
+**From the implementors' flash report** ([`flash-report.md`](./flash-report.md)):
+when an implementor submits the day's consults, booked leads are updated
+without a call: Sold or Not sold → showed (Sold links the patient), NQ → not
+qualified, Push → rebook from the next work day. These are `LeadActivity`
+rows with `kind: "flash"` ("Consult: sold", …); they aren't dials, and Sold /
+Not sold count as shows (once per lead) on the Team report and the week.
+
 ## Call rules (`rules.ts`, `CallRules`)
 
 Per clinic, edited on the Call rules tab by agents or super admins. Defaults are

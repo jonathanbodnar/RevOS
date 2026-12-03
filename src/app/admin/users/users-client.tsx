@@ -14,6 +14,8 @@ type UserRow = {
   assignmentCount: number;
   callCenterClinicIds: string[];
   isCallDirector: boolean;
+  flashClinicIds: string[];
+  implementorId: string | null;
 };
 
 const ROLES = [
@@ -21,14 +23,17 @@ const ROLES = [
   { value: "PROVIDER", label: "Provider" },
   { value: "BILLING_DEPT", label: "Billing dept" },
   { value: "CALL_AGENT", label: "Call center" },
+  { value: "IMPLEMENTOR", label: "Implementor" },
 ];
 
 export function UsersClient({
   users,
   clinics,
+  implementors,
 }: {
   users: UserRow[];
   clinics: { id: string; name: string }[];
+  implementors: { id: string; name: string; isActive: boolean }[];
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
@@ -40,12 +45,16 @@ export function UsersClient({
     clinicId: "",
     clinicIds: [] as string[],
     isCallDirector: false,
+    // IMPLEMENTOR: "" = the implementor with this user's name (created if new).
+    implementorId: "",
   });
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; clinicIds: string[]; isCallDirector: boolean } | null>(null);
+  const [editingFlash, setEditingFlash] = useState<{ id: string; clinicIds: string[]; implementorId: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const needsClinic = form.role === "CLINIC_ADMIN" || form.role === "PROVIDER";
   const isAgent = form.role === "CALL_AGENT";
+  const isImplementor = form.role === "IMPLEMENTOR";
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
@@ -57,8 +66,9 @@ export function UsersClient({
       body: JSON.stringify({
         ...form,
         clinicId: needsClinic ? form.clinicId : null,
-        clinicIds: isAgent ? form.clinicIds : undefined,
+        clinicIds: isAgent || isImplementor ? form.clinicIds : undefined,
         isCallDirector: isAgent ? form.isCallDirector : undefined,
+        implementorId: isImplementor ? form.implementorId || null : undefined,
       }),
     });
     setBusy(false);
@@ -67,7 +77,7 @@ export function UsersClient({
       setError(d.error || "Could not create user.");
       return;
     }
-    setForm({ name: "", email: "", password: "", role: "CLINIC_ADMIN", clinicId: "", clinicIds: [], isCallDirector: false });
+    setForm({ name: "", email: "", password: "", role: "CLINIC_ADMIN", clinicId: "", clinicIds: [], isCallDirector: false, implementorId: "" });
     startTransition(() => router.refresh());
   }
 
@@ -87,6 +97,37 @@ export function UsersClient({
     setEditing(null);
     startTransition(() => router.refresh());
   }
+
+  async function saveFlashAccess() {
+    if (!editingFlash) return;
+    setError(null);
+    const res = await fetch(`/api/admin/users/${editingFlash.id}/flash`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clinicIds: editingFlash.clinicIds, implementorId: editingFlash.implementorId || null }),
+    });
+    if (!res.ok) {
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      setError(d.error || "Could not save clinics.");
+      return;
+    }
+    setEditingFlash(null);
+    startTransition(() => router.refresh());
+  }
+
+  const implementorName = (id: string | null) => implementors.find((i) => i.id === id)?.name ?? null;
+
+  const implementorSelect = (value: string, onChange: (id: string) => void, emptyLabel: string) => (
+    <select className="input mt-2" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{emptyLabel}</option>
+      {implementors.map((i) => (
+        <option key={i.id} value={i.id}>
+          {i.name}
+          {i.isActive ? "" : " (inactive)"}
+        </option>
+      ))}
+    </select>
+  );
 
   const clinicChecks = (selected: string[], onChange: (ids: string[]) => void) => (
     <div className="max-h-44 overflow-y-auto rounded-lg border border-line p-2 space-y-1">
@@ -198,6 +239,17 @@ export function UsersClient({
             {directorCheck(form.isCallDirector, (v) => setForm({ ...form, isCallDirector: v }))}
           </div>
         )}
+        {isImplementor && (
+          <div>
+            <label className="label">Clinics they run consults at</label>
+            {clinicChecks(form.clinicIds, (ids) => setForm({ ...form, clinicIds: ids }))}
+            <label className="label mt-3">Implementor record</label>
+            {implementorSelect(form.implementorId, (id) => setForm({ ...form, implementorId: id }), "Same name as this user (added if new)")}
+            <p className="text-xs text-slate-400 mt-1">
+              Their flash reports and commission count under this implementor. They sign in straight to the daily flash report and see nothing else.
+            </p>
+          </div>
+        )}
         {error && (
           <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
             {error}
@@ -229,6 +281,11 @@ export function UsersClient({
                   <td>
                     <span className="badge-slate">{u.roleLabel}</span>
                     {u.role === "CALL_AGENT" && u.isCallDirector && <span className="badge-indigo ml-1">Director</span>}
+                    {u.role === "IMPLEMENTOR" && (
+                      <span className="block text-xs text-slate-400 mt-0.5">
+                        {implementorName(u.implementorId) ?? "No implementor record"}
+                      </span>
+                    )}
                     {u.role === "PROVIDER" && (
                       <span className="text-xs text-slate-400 ml-1">
                         {u.assignmentCount} patient
@@ -258,6 +315,35 @@ export function UsersClient({
                         >
                           {u.callCenterClinicIds.length
                             ? clinics.filter((c) => u.callCenterClinicIds.includes(c.id)).map((c) => c.name).join(", ")
+                            : "No clinics"}
+                          <span className="text-xs text-slate-400 ml-1">Edit</span>
+                        </button>
+                      )
+                    ) : u.role === "IMPLEMENTOR" ? (
+                      editingFlash?.id === u.id ? (
+                        <div className="space-y-2 min-w-[220px]">
+                          {clinicChecks(editingFlash.clinicIds, (ids) => setEditingFlash({ ...editingFlash, clinicIds: ids }))}
+                          {implementorSelect(
+                            editingFlash.implementorId,
+                            (id) => setEditingFlash({ ...editingFlash, implementorId: id }),
+                            "No implementor record",
+                          )}
+                          <div className="flex gap-2">
+                            <button className="btn-primary !py-1 !px-3 text-xs" onClick={saveFlashAccess} disabled={!editingFlash.clinicIds.length}>
+                              Save
+                            </button>
+                            <button className="btn-ghost !py-1 !px-3 text-xs" onClick={() => setEditingFlash(null)}>
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          className="text-left hover:underline"
+                          onClick={() => setEditingFlash({ id: u.id, clinicIds: u.flashClinicIds, implementorId: u.implementorId ?? "" })}
+                        >
+                          {u.flashClinicIds.length
+                            ? clinics.filter((c) => u.flashClinicIds.includes(c.id)).map((c) => c.name).join(", ")
                             : "No clinics"}
                           <span className="text-xs text-slate-400 ml-1">Edit</span>
                         </button>

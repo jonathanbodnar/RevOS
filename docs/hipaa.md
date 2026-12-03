@@ -131,7 +131,21 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | Failed-payment webhook receiver (Zapier) | Nothing by default now (ids + link only) | Keep PII off it, or sign a BAA and set `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII=true`. |
 | LLM backend (if chat AI enabled) | The user's typed question | Use a BAA-covered model backend only. |
 | Slack (call center morning report) | Nothing: counts, clinic names and caller (staff) names only | Keep lead and patient names, phones and notes out of `morningReportText` (`team.test.ts` checks). |
+| Slack (daily flash report, `FLASH_REPORT_SLACK_WEBHOOK_URL`) | Nothing: clinic, implementor (staff) name, day, counts, close ratio, down-payment totals, a link | No patient names or initials and never the notes in `flashSlackText` (`src/lib/flash/*.test.ts` check). The paper form's photo in #daily-flash-consults carried names; stop posting those photos. |
 | Telnyx (call center) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details. |
+
+## Daily flash reports: what's stored
+
+`/flash` ([`flash-report.md`](./flash-report.md)) stores, per consult, the
+patient's **first name and last initial only** (as the paper form did), the
+appointment time, the result, and for a sale the down payment, its date, how
+it was paid and whether the signed RPA is filed. It may link the consult to the
+call-center lead and the RevOS patient (ids only). The report's free-text
+notes are encrypted (`encryptField`). Implementors see only the clinics in
+`FlashAccess`; the admin view and its CSV (which includes first name + last
+initial) are for super admins and billing, and each export is audit-logged.
+Telemetry rows (`ui.flash.*`, `flash_report.*`) carry counts and choices,
+never names or notes.
 
 ## 8. Audit (built)
 

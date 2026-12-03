@@ -49,6 +49,33 @@ END $$;
 --   DROP POLICY tenant_isolation ON "Customer";  (repeat per table)
 --   ALTER TABLE "Customer" DISABLE ROW LEVEL SECURITY;  (repeat per table)
 
+-- Daily flash reports (src/lib/flash/). FlashReport and FlashAccess carry
+-- clinicId; FlashConsult rows follow their report. The /flash routes (an
+-- implementor's clinic list) and /admin/flash-reports cross clinics by design;
+-- run them under withSuperuserContext before enabling RLS on these.
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['FlashAccess','FlashReport'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', t);
+    EXECUTE format($f$
+      CREATE POLICY tenant_isolation ON %I
+      USING (app_is_superuser() OR "clinicId" = app_current_clinic())
+      WITH CHECK (app_is_superuser() OR "clinicId" = app_current_clinic());
+    $f$, t);
+  END LOOP;
+  ALTER TABLE "FlashConsult" ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE "FlashConsult" FORCE ROW LEVEL SECURITY;
+  CREATE POLICY tenant_isolation ON "FlashConsult"
+    USING (app_is_superuser() OR EXISTS (
+      SELECT 1 FROM "FlashReport" r
+      WHERE r.id = "FlashConsult"."reportId" AND r."clinicId" = app_current_clinic()))
+    WITH CHECK (app_is_superuser() OR EXISTS (
+      SELECT 1 FROM "FlashReport" r
+      WHERE r.id = "FlashConsult"."reportId" AND r."clinicId" = app_current_clinic()));
+END $$;
+
 -- Call center tables (same policy). The Telnyx webhook
 -- (src/lib/call-center/dialer.ts) and the call-center routes cross clinics by
 -- design; run them under withSuperuserContext before enabling RLS on these.

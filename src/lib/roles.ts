@@ -11,6 +11,8 @@
  *    require super admin).
  *  - CALL_AGENT   — the call center: works leads in /call-center for the
  *    clinics in CallCenterAccess. No patients, billing or settings.
+ *  - IMPLEMENTOR  — sales staff who run consults: fills in the daily flash
+ *    report at /flash for the clinics in FlashAccess. Nothing else.
  */
 
 export type AppRole =
@@ -18,7 +20,8 @@ export type AppRole =
   | "CLINIC_ADMIN"
   | "PROVIDER"
   | "BILLING_DEPT"
-  | "CALL_AGENT";
+  | "CALL_AGENT"
+  | "IMPLEMENTOR";
 
 export type SessionUser = {
   id: string;
@@ -39,6 +42,7 @@ export function isBillingRole(role: string): boolean {
 export function homePathFor(role: string | null | undefined): string {
   if (role === "SUPER_ADMIN" || role === "BILLING_DEPT") return "/admin";
   if (role === "CALL_AGENT") return "/call-center";
+  if (role === "IMPLEMENTOR") return "/flash";
   return "/clinic";
 }
 

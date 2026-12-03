@@ -45,6 +45,7 @@ RevOS/
 │   ├── inbody.md            InBody ingestion, phone auto-pairing, admin tooling
 │   ├── call-center.md       Call desk, call rules, Telnyx dialer (RevOS 2.0)
 │   ├── call-center-import.md  Lead import, clinic connect link, CRM connectors
+│   ├── flash-report.md      Implementors' daily flash report (/flash), admin view
 │   ├── operations.md        Env vars, commands, cron, deploy, security caveats
 │   └── glossary.md          Domain vocabulary (down payment, care credit, master link, …)
 ├── prisma/
@@ -78,6 +79,12 @@ RevOS/
    phone on a parked line, leads bridged in; manual and progressive auto-dial).
    `CALL_AGENT` users see only their clinics. See
    [`docs/call-center.md`](./docs/call-center.md).
+6. **Daily flash report** — `src/lib/flash/` and `/flash`: implementors
+   (`IMPLEMENTOR`, only the clinics in `FlashAccess`) report each consult
+   (Sold / Not sold / NQ / Push, down payment, method, signed RPA) instead of
+   the paper form; submitting updates the call center's leads and posts
+   numbers (no patient names) to Slack. See
+   [`docs/flash-report.md`](./docs/flash-report.md).
 
 ## 5. `src/lib/` cheat-sheet (where server logic lives)
 
@@ -105,6 +112,8 @@ RevOS/
 | `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
 | `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
 | `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
+| `flash/report.ts` / `lead-sync.ts` | Flash report rules: totals, close ratio, RMR, Slack text, CSV (pure) / what a result does to the call-center lead (pure). |
+| `flash/server.ts` / `admin.ts` / `access.ts` | Load a day (pre-filled), autosave, submit (leads + Slack) / the admin view and CSV / guards (`IMPLEMENTOR`, super admin, billing). |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)

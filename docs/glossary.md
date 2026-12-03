@@ -10,7 +10,13 @@ Domain vocabulary used throughout RevOS. See linked docs for detail.
 | **Clinic admin** | `Role.CLINIC_ADMIN`. Scoped to one clinic's workspace. |
 | **Impersonation** | A super admin scoping into a clinic to operate as if a clinic admin; `effectiveClinicId` is set, `originalRole` stays `SUPER_ADMIN`. Audit-logged. See [auth](./auth-and-tenancy.md). |
 | **Customer** | A patient. Belongs to one clinic. No login. Mirrors a LunarPay customer. |
-| **Implementor** | A salesperson credited for closing a down payment; earns `commissionCents`. Attributed via `?implementor=<name>` link tag or manually. |
+| **Implementor** | A salesperson credited for closing a down payment; earns `commissionCents`. Attributed via `?implementor=<name>` link tag or manually. An `IMPLEMENTOR` login (linked by `User.implementorId`) fills in the daily flash report. |
+| **Daily flash report** | The implementor's end-of-day report of each consult (Sold / Not sold / NQ / Push, down payment, method, signed RPA) at `/flash`; replaced a paper form. See [flash report](./flash-report.md). |
+| **NQ / Push** | On the flash report: not qualified / the consult moved to another day. |
+| **Close ratio** | Sold ÷ consults on a flash report. The goal is 75%+; 50% or less is a problem. |
+| **RMR** | Recurring monthly revenue: the $250/mo membership, always on a card in RevOS, starting 30 days after the down payment. |
+| **RPA** | Recurring Payment Authorization: the form the patient signs so the monthly membership is billed to their card ("Signed RPA filed" on the flash report). |
+| **Outside payment** | A down payment the clinic collected itself (Care Credit, Cherry, cash, PatientNow, …), listed on the flash report admin view; RevOS bills the clinic for its share. |
 | **LunarPay** | The single shared payment merchant/processor all clinics run through. |
 | **Fortis Elements** | The iframe SDK that tokenizes card data client-side so raw PANs never reach RevOS. |
 | **tokenizeId** | The `account_vault_id` Fortis returns after tokenizing a card; RevOS exchanges it for a LunarPay `paymentMethodId`. |

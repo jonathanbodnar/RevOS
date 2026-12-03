@@ -6,6 +6,7 @@ import { prisma } from "../prisma";
 import { loadRules, type CallCenterClinic } from "./access";
 import { dayStats } from "./queue";
 import type { CallRulesConfig } from "./rules";
+import { SHOW_OUTCOMES } from "./stages";
 import {
   addTally,
   callerTotals,
@@ -123,7 +124,7 @@ export async function buildTeamReport(input: { clinics: CallCenterClinic[]; now:
   // Who dialed which days (for "days worked").
   const dialDays = new Map<string, Set<Day>>();
   for (const a of acts) {
-    if (!a.userId || a.kind === "mark" || a.kind === "import" || a.kind === "inbound" || a.outcome === "note") continue;
+    if (!a.userId || a.kind === "mark" || a.kind === "import" || a.kind === "flash" || a.kind === "inbound" || a.outcome === "note") continue;
     const s = dialDays.get(a.userId) ?? new Set<Day>();
     s.add(a.day);
     dialDays.set(a.userId, s);
@@ -177,7 +178,7 @@ export async function buildTeamReport(input: { clinics: CallCenterClinic[]; now:
       id: c.id,
       name: c.name,
       booked: monthPace({ ...base, goal: g?.booked, actual: cActs.filter((a) => a.outcome === "book").length }),
-      showed: monthPace({ ...base, goal: g?.showed, actual: cActs.filter((a) => a.outcome === "showed").length }),
+      showed: monthPace({ ...base, goal: g?.showed, actual: firstShows(cActs).length }),
       dayTally: { ...dayStats(dayList), talkSeconds: talk },
     };
   });
@@ -208,11 +209,21 @@ export async function buildTeamReport(input: { clinics: CallCenterClinic[]; now:
 export type TeamReport = Awaited<ReturnType<typeof buildTeamReport>>;
 
 /**
+ * Each lead's first show in these activities (sorted by time): the clinic's
+ * "showed" mark or a flash report's Sold / Not sold. Once per lead, so a
+ * consult the clinic marked and the implementor reported counts once.
+ */
+function firstShows<T extends { leadId: string; outcome: string }>(acts: T[]): T[] {
+  const seen = new Set<string>();
+  return acts.filter((a) => SHOW_OUTCOMES.has(a.outcome) && !seen.has(a.leadId) && !!seen.add(a.leadId));
+}
+
+/**
  * Shows in these activities, credited to whoever last booked that lead
  * before the show (the booking may be from an earlier month).
  */
 async function showsByBooker(acts: { leadId: string; outcome: string; at: Date }[]): Promise<Map<string, number>> {
-  const shows = acts.filter((a) => a.outcome === "showed");
+  const shows = firstShows(acts);
   const out = new Map<string, number>();
   if (shows.length === 0) return out;
   const books = await prisma.leadActivity.findMany({
