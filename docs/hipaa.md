@@ -19,6 +19,15 @@ audit logging fails. Edits overwrite the week's note; the audit metadata records
 that an edit occurred, not prior note text. Immutable note revisions and
 signed/locked notes are not implemented.
 
+The **Notes** tab on a customer profile is a separate, append-only feed
+(`CustomerNote`, `src/app/api/clinic/customers/[id]/notes/`). Same access
+rule (`customerScopeWhere`) and the same encryption at rest. A note is never
+edited, so its date is the date it was written. Only its author or a super
+admin can remove one, and removal is a soft delete (`deletedAt`,
+`deletedById`) that keeps the ciphertext. `customer_note.create` /
+`customer_note.delete` audit rows record the patient id, never the text.
+Merging duplicate profiles moves notes to the surviving profile.
+
 These controls do not by themselves establish HIPAA compliance. Confirm the
 clinic/RevOS and applicable vendor BAAs, the HIPAA hosting configuration,
 risk assessment, access controls, backup/restore procedures, retention policy,
@@ -35,7 +44,7 @@ no-op until its var is set — but production should set all of them.
 
 | Var | Purpose | Notes |
 | --- | --- | --- |
-| `FIELD_ENCRYPTION_KEY` | Encrypts PHI free-text at rest (progress notes, payment notes, InBody raw payloads, chat logs) and the MFA secret. | 32 bytes, hex or base64: `openssl rand -hex 32`. **Never rotate without setting `FIELD_ENCRYPTION_KEY_PREVIOUS`** — old rows become unreadable. Store a backup copy outside Railway. |
+| `FIELD_ENCRYPTION_KEY` | Encrypts PHI free-text at rest (progress notes, Notes-tab notes, payment notes, InBody raw payloads, chat logs, call-desk notes, text message bodies) and the MFA secret. | 32 bytes, hex or base64: `openssl rand -hex 32`. **Never rotate without setting `FIELD_ENCRYPTION_KEY_PREVIOUS`** — old rows become unreadable. Store a backup copy outside Railway. |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | Comma-separated key(s) rotated away from. Reads fall back to these; writes always use the primary. | Required to rotate `FIELD_ENCRYPTION_KEY` without orphaning existing rows. Keep an old key here until you have re-encrypted every row under the new one. |
 | `LUNARPAY_WEBHOOK_SECRET` / `INBODY_WEBHOOK_SECRET` | Webhook signature verification. | Endpoints now **fail closed** (503) when unset. |
 | `CRON_SECRET` | Auth for all cron routes. | Must match the GitHub Actions repo secret. |
@@ -130,6 +139,23 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | InBody / LookinBody | Patient phone + body metrics | BAA with the vendor. |
 | Failed-payment webhook receiver (Zapier) | Nothing by default now (ids + link only) | Keep PII off it, or sign a BAA and set `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII=true`. |
 | LLM backend (if chat AI enabled) | The user's typed question | Use a BAA-covered model backend only. |
+| Slack (call center morning report) | Nothing: counts, clinic names and caller (staff) names only | Keep lead and patient names, phones and notes out of `morningReportText` (`team.test.ts` checks). |
+| Slack (daily flash report, `FLASH_REPORT_SLACK_WEBHOOK_URL`) | Nothing: clinic, implementor (staff) name, day, counts, close ratio, down-payment totals, a link | No patient names or initials and never the notes in `flashSlackText` (`src/lib/flash/*.test.ts` check). The paper form's photo in #daily-flash-consults carried names; stop posting those photos. |
+| Telnyx (call center, texting) | Lead names never; phone numbers, call audio in transit, caller ID and call metadata; text contents (clinic name, appointment date and time, address) | Request Telnyx's BAA (sales@telnyx.com); Telnyx only signs above a spend threshold. Until then: no call recording, and texts carry no treatment details (no drug or treatment names, no patient names; offers are checked for drug names and weight-loss claims). A clinic whose name names a treatment needs a texting name first. |
+| Google (Workspace: the clinics' Google Sheets) | The Google Sheet sync ([`sheet-sync.md`](./sheet-sync.md)) copies lead and patient names, phone numbers, emails, appointment times, statuses and call notes into each clinic's Google Sheet, and reads them back. | **Open question:** needs a signed Google Workspace BAA, with the sheets owned in that Workspace (not personal Gmail accounts). Confirm who owns each clinic's sheet before turning the sync on for it. The sync key also sits in the sheet's script settings, visible to the sheet's editors. |
+
+## Daily flash reports: what's stored
+
+`/flash` ([`flash-report.md`](./flash-report.md)) stores, per consult, the
+patient's **first name and last initial only** (as the paper form did), the
+appointment time, the result, and for a sale the down payment, its date, how
+it was paid and whether the signed RPA is filed. It may link the consult to the
+call-center lead and the RevOS patient (ids only). The report's free-text
+notes are encrypted (`encryptField`). Implementors see only the clinics in
+`FlashAccess`; the admin view and its CSV (which includes first name + last
+initial) are for super admins and billing, and each export is audit-logged.
+Telemetry rows (`ui.flash.*`, `flash_report.*`) carry counts and choices,
+never names or notes.
 
 ## 8. Audit (built)
 

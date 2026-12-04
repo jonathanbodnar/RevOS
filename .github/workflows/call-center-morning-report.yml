@@ -1,0 +1,24 @@
+# The call center's morning report to Slack, before the team starts dialing.
+#
+# 12:00 UTC is 6 AM Central in winter and 7 AM in summer; calling starts at
+# 9 AM. The endpoint skips days off and days already sent, so running it
+# every day is safe. Uses the same CRON_SECRET as the nightly jobs.
+name: Call center morning report
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  morning-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the morning report
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS --max-time 120 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/call-center-morning-report")
+          echo "$resp"
+          echo "$resp" | grep -q '"ok":true'

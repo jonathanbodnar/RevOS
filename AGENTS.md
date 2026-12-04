@@ -43,6 +43,10 @@ RevOS/
 │   ├── payments.md          LunarPay client, Fortis tokenization, charges/subs/schedules/holds/links
 │   ├── reporting.md         Revenue-share math (the clinic-balance formula lives here)
 │   ├── inbody.md            InBody ingestion, phone auto-pairing, admin tooling
+│   ├── call-center.md       Call desk, call rules, Telnyx dialer (RevOS 2.0)
+│   ├── call-center-import.md  Lead import, clinic connect link, CRM connectors
+│   ├── flash-report.md      Implementors' daily flash report (/flash), admin view
+│   ├── sheet-sync.md        Two-way sync with each clinic's Google Sheet (Apps Script)
 │   ├── operations.md        Env vars, commands, cron, deploy, security caveats
 │   └── glossary.md          Domain vocabulary (down payment, care credit, master link, …)
 ├── prisma/
@@ -71,6 +75,17 @@ RevOS/
    balance RevOS owes each clinic. See [`docs/reporting.md`](./docs/reporting.md).
 4. **InBody** — `src/lib/inbody*.ts` ingest LookinBody webhooks and auto-pair
    scans to customers by normalized phone. See [`docs/inbody.md`](./docs/inbody.md).
+5. **Call center** — `src/lib/call-center/` works each clinic's leads (the Dial
+   Desk's list and rules, server-side) and places calls through Telnyx (browser
+   phone on a parked line, leads bridged in; manual and progressive auto-dial).
+   `CALL_AGENT` users see only their clinics. See
+   [`docs/call-center.md`](./docs/call-center.md).
+6. **Daily flash report** — `src/lib/flash/` and `/flash`: implementors
+   (`IMPLEMENTOR`, only the clinics in `FlashAccess`) report each consult
+   (Sold / Not sold / NQ / Push, down payment, method, signed RPA) instead of
+   the paper form; submitting updates the call center's leads and posts
+   numbers (no patient names) to Slack. See
+   [`docs/flash-report.md`](./docs/flash-report.md).
 
 ## 5. `src/lib/` cheat-sheet (where server logic lives)
 
@@ -90,8 +105,21 @@ RevOS/
 | `reporting.ts` | Revenue-share economics (`calcFee`, `reverseFee`, per-transaction splits). |
 | `fees.ts` | Processing-fee constants + `calcFee`. |
 | `implementor.ts` | Resolve/create sales implementor by name for attribution. |
+| `customer-notes.ts` | Notes-tab feed: decrypt notes, resolve bylines, who may remove one. |
+| `leaderboard.ts` | Rank patients by InBody improvement (first scan → latest) for `/clinic/leaderboard`. |
+| `default-provider.ts` | A clinic's default provider: auto-assign new patients, catch up existing ones. |
 | `inbody.ts` / `inbody-ingest.ts` / `inbody-display.ts` | InBody API client, ingestion, display formatting. |
 | `audit.ts` | `logAudit()` — writes `AuditLog` rows; never throws. |
+| `call-center/queue.ts` / `outcomes.ts` | The day's call list and what each call result does (pure; Dial Desk port). |
+| `call-center/desk-server.ts` | Loads a clinic's day, writes results (encrypted notes), leads list, report. |
+| `call-center/dialer.ts` / `telnyx.ts` | Telnyx dialer state machine + webhook handling; REST client + Ed25519 webhook check. |
+| `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
+| `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
+| `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
+| `flash/report.ts` / `lead-sync.ts` | Flash report rules: totals, close ratio, RMR, Slack text, CSV (pure) / what a result does to the call-center lead (pure). |
+| `flash/server.ts` / `admin.ts` / `access.ts` | Load a day (pre-filled), autosave, submit (leads + Slack) / the admin view and CSV / guards (`IMPLEMENTOR`, super admin, billing). |
+| `call-center/sheet-sync*.ts` | Google Sheet sync: shapes (pure), keys + push/pull (server), the Apps Script text. |
+| `texting/` | Premier Wellness texts: the queue and its checks (`send.ts`, `schedule.ts`), wording (`messages.ts`), consent, replies, appointment texts and reminders, offers. See [`docs/texting.md`](./docs/texting.md). |
 | `csv.ts` / `format.ts` / `phone.ts` | CSV building, money/date formatting, phone normalization. |
 
 ## 6. Conventions & invariants (do not break these)
@@ -119,6 +147,11 @@ RevOS/
   context (refunds, delete/merge customer, remove/reassign card, cancel/reschedule
   subscription or schedule, care-credit edits) via `requireSuperAdminClinicApi`.
 - **Audit everything sensitive** with `logAudit()`.
+- **Call center: every dial is re-checked on the server** (calling hours in
+  clinic time, never Sunday, do-not-call, the per-person 24-hour cap, written
+  consent for auto-dial, the lead claim). Auto-dial stays progressive (one call
+  per agent) so nobody who answers is left on silence. Don't move these checks
+  to the browser.
 
 ## 7. Setup & common commands
 
@@ -155,3 +188,20 @@ Full env reference and deploy notes: [`docs/operations.md`](./docs/operations.md
   (see `FUTURE_SCOPE.md` §9.5).
 - When unsure how a subsystem works, read the matching file in [`docs/`](./docs)
   before editing — the docs are kept in sync with the code and cite exact paths.
+
+## Telemetry (required on everything that ships)
+
+Every page, card, button, dialog, email and text records what happens to it, in
+`AuditLog`:
+- **Views:** call `logPageView(session, "ui.<page>.view", target, metadata)`
+  (`src/lib/page-view.ts`) from the page's server component; public pages use
+  `logPublicView` (`src/lib/public-view.ts`). One row per page view; prefetches
+  are skipped.
+- **Taps, opens, errors** that no server route sees: `trackEvent()`
+  (`src/components/track.ts`) → `POST /api/events`, whose whitelist must list
+  the action. Public pages use `trackPublic` → `/api/public/events`; the call
+  center uses `trackCallCenter` → `/api/call-center/events`.
+- **Actions** that hit a route are logged by that route (`logAudit`).
+- No patient names, phones, notes or message bodies in metadata.
+- Read `ui.*` rows with SQL on `AuditLog` (filter by `action`).
+

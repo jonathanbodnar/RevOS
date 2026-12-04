@@ -73,6 +73,7 @@ export type InBodyMetrics = {
   segLeanTrunkPct: number | null;
   segLeanRightLegPct: number | null;
   segLeanLeftLegPct: number | null;
+  visceralFatLevel: number | null;
 };
 
 export const EMPTY_METRICS: InBodyMetrics = {
@@ -93,6 +94,7 @@ export const EMPTY_METRICS: InBodyMetrics = {
   segLeanTrunkPct: null,
   segLeanRightLegPct: null,
   segLeanLeftLegPct: null,
+  visceralFatLevel: null,
 };
 
 function normKey(k: string): string {
@@ -172,7 +174,25 @@ export function normalizeInBodyResult(raw: unknown): InBodyMetrics {
     segLeanTrunkPct: pickNum(obj, ["LeanMass(%)ofTrunk", "PILT", "LeanPercentOfTrunk", "TrunkLeanPercent", "PLMTR", "SLP_TR", "PSLMTR"]),
     segLeanRightLegPct: pickNum(obj, ["LeanMass(%)ofRightLeg", "PILRL", "LeanPercentOfRightLeg", "RightLegLeanPercent", "PLMRL", "SLP_RL", "PSLMRL"]),
     segLeanLeftLegPct: pickNum(obj, ["LeanMass(%)ofLeftLeg", "PILLL", "LeanPercentOfLeftLeg", "LeftLegLeanPercent", "PLMLL", "SLP_LL", "PSLMLL"]),
+
+    // Visceral Fat Level, as the InBody380 result sheet prints it. Named like
+    // the fields above ("VFL(VisceralFatLevel)" in full, "VFL" abbreviated);
+    // confirm against stored scans with the admin "Re-map stored results"
+    // count. Never Visceral Fat Area ("VFA"), a cm² value on other devices.
+    visceralFatLevel: pickNum(obj, ["VFL", "VisceralFatLevel", "VFL(VisceralFatLevel)"]),
   };
+}
+
+/**
+ * Field names in a stored payload that look like visceral fat, values left
+ * out. When a re-map finds no Visceral Fat Level, these show which name the
+ * device actually uses, without opening a patient's scan.
+ */
+export function visceralFieldNames(raw: unknown): string[] {
+  if (!raw || typeof raw !== "object") return [];
+  return deepEntries(raw as Record<string, unknown>)
+    .map(([key]) => key)
+    .filter((key) => /visc|^vf[al]/i.test(key));
 }
 
 /** Merge two normalized results, preferring `primary`'s non-null values. */

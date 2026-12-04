@@ -1,0 +1,149 @@
+/**
+ * Text consent: the current state per phone (SmsConsent) and the permanent
+ * record (AuditLog `sms_consent.*`, never purged).
+ *
+ *   - Web form (/text-reminders): exactly the boxes they checked. The only
+ *     source of marketing consent (prior express written consent).
+ *   - Desk (spoken yes to the approved script): appointment texts only.
+ *   - STOP (and the other opt-out words): `optedOutAt` set, flags kept.
+ *   - START / UNSTOP: `optedOutAt` cleared; a number we've never seen gets
+ *     appointment texts.
+ * Each opt-in that turns texts on sends the approved opt-in confirmation.
+ */
+import { prisma } from "../prisma";
+import { logAudit } from "../audit";
+import { OPT_IN_CONFIRMATION, OPT_IN_PATH, VERBAL_OPT_IN_SCRIPT, VERBAL_SCRIPT_VERSION } from "../sms-program";
+import { loadRules } from "../call-center/access";
+import { dayInTz } from "../call-center/time";
+import { queueText, textingNow, type SendResult } from "./send";
+
+export const WEB_SOURCE = `web:${OPT_IN_PATH}`;
+export const DESK_SOURCE = "desk:verbal";
+
+/**
+ * After the public form saved its AuditLog record: the current state is
+ * exactly the boxes checked (a fresh yes also clears an old STOP), and any yes
+ * gets the opt-in confirmation.
+ */
+export async function recordWebConsent(input: { phone: string; appointments: boolean; marketing: boolean }): Promise<SendResult | null> {
+  const any = input.appointments || input.marketing;
+  await prisma.smsConsent.upsert({
+    where: { phone: input.phone },
+    create: { phone: input.phone, appointments: input.appointments, marketing: input.marketing, source: WEB_SOURCE },
+    update: { appointments: input.appointments, marketing: input.marketing, source: WEB_SOURCE, ...(any ? { optedOutAt: null } : {}) },
+  });
+  if (!any) return null;
+  return queueText({ phone: input.phone, kind: "optin_confirm", body: OPT_IN_CONFIRMATION });
+}
+
+/**
+ * A spoken yes to the approved script on a call. The AuditLog record is
+ * written first and must save (it's the proof); then the state, a line in the
+ * lead's history, and the opt-in confirmation. Marketing is never turned on
+ * here, and an old marketing yes doesn't come back after a STOP.
+ */
+export async function recordVerbalConsent(input: {
+  phone: string;
+  clinicId: string;
+  leadId: string;
+  staffId: string;
+  staffRole: string | null;
+}): Promise<SendResult> {
+  const now = textingNow();
+  await prisma.auditLog.create({
+    data: {
+      actorId: input.staffId,
+      actorRole: input.staffRole,
+      clinicId: input.clinicId,
+      action: "sms_consent.opt_in",
+      targetType: "Phone",
+      targetId: input.phone,
+      metadata: JSON.stringify({
+        source: DESK_SOURCE,
+        appointments: true,
+        marketing: false,
+        staffId: input.staffId,
+        clinicId: input.clinicId,
+        leadId: input.leadId,
+        script: VERBAL_OPT_IN_SCRIPT,
+        scriptVersion: VERBAL_SCRIPT_VERSION,
+        at: now.toISOString(),
+      }),
+    },
+  });
+  const existing = await prisma.smsConsent.findUnique({ where: { phone: input.phone } });
+  const keepMarketing = !!existing && !existing.optedOutAt && existing.marketing;
+  await prisma.smsConsent.upsert({
+    where: { phone: input.phone },
+    create: { phone: input.phone, appointments: true, marketing: false, source: DESK_SOURCE },
+    update: { appointments: true, marketing: keepMarketing, optedOutAt: null, source: DESK_SOURCE },
+  });
+  await prisma.leadActivity.create({
+    data: {
+      leadId: input.leadId,
+      clinicId: input.clinicId,
+      userId: input.staffId,
+      day: dayInTz(now, (await loadRules(input.clinicId)).timezone),
+      at: now,
+      kind: "mark",
+      outcome: "texts_ok",
+    },
+  });
+  return queueText({
+    phone: input.phone,
+    kind: "optin_confirm",
+    body: OPT_IN_CONFIRMATION,
+    clinicId: input.clinicId,
+    leadId: input.leadId,
+    sentById: input.staffId,
+  });
+}
+
+/** STOP and friends. Returns whether this changed anything (only then is the confirmation sent). */
+export async function optOut(phone: string, keyword: string): Promise<{ changed: boolean }> {
+  const now = textingNow();
+  const existing = await prisma.smsConsent.findUnique({ where: { phone } });
+  const wasOut = !!existing?.optedOutAt;
+  await prisma.smsConsent.upsert({
+    where: { phone },
+    create: { phone, appointments: false, marketing: false, source: "sms:STOP", optedOutAt: now },
+    update: wasOut ? {} : { optedOutAt: now },
+  });
+  await logAudit({
+    actorRole: "PUBLIC",
+    action: "sms_consent.opt_out",
+    targetType: "Phone",
+    targetId: phone,
+    metadata: {
+      source: "sms:STOP",
+      keyword: keyword.slice(0, 20),
+      appointments: existing?.appointments ?? false,
+      marketing: existing?.marketing ?? false,
+      alreadyOptedOut: wasOut,
+    },
+  });
+  return { changed: !wasOut };
+}
+
+/**
+ * START / UNSTOP: texts back on with the flags they had. A number we've never
+ * seen, or one with no yes on file, gets appointment texts; offers only ever
+ * come back if they had ticked the offers box on the web form.
+ */
+export async function optIn(phone: string, keyword: string): Promise<void> {
+  const existing = await prisma.smsConsent.findUnique({ where: { phone } });
+  const appointments = existing ? existing.appointments || !existing.marketing : true;
+  const marketing = existing?.marketing ?? false;
+  await prisma.smsConsent.upsert({
+    where: { phone },
+    create: { phone, appointments: true, marketing: false, source: "sms:START" },
+    update: { optedOutAt: null, source: "sms:START", appointments },
+  });
+  await logAudit({
+    actorRole: "PUBLIC",
+    action: "sms_consent.opt_in",
+    targetType: "Phone",
+    targetId: phone,
+    metadata: { source: "sms:START", keyword: keyword.slice(0, 20), appointments, marketing },
+  });
+}

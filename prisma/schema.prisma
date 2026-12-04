@@ -19,17 +19,23 @@ enum Role {
   // Cross-clinic billing team: reporting, payouts, advanced costs. No clinic
   // or user management, no impersonation.
   BILLING_DEPT
+  // Call center agent: works leads in /call-center for the clinics listed in
+  // CallCenterAccess. No patients, billing or clinic settings.
+  CALL_AGENT
+  // Implementor (sales staff who run consults at clinics): fills in the Daily
+  // Flash Report at /flash for the clinics listed in FlashAccess. Nothing else.
+  IMPLEMENTOR
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  name         String?
-  role         Role
-  clinicId     String?
-  clinic       Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
-  isActive     Boolean  @default(true)
+  id               String   @id @default(cuid())
+  email            String   @unique
+  passwordHash     String
+  name             String?
+  role             Role
+  clinicId         String?
+  clinic           Clinic?  @relation("ClinicUsers", fields: [clinicId], references: [id], onDelete: SetNull)
+  isActive         Boolean  @default(true)
   // Optional TOTP MFA. Secrets stored encrypted; only enforced at login when
   // mfaEnabled is true (so a half-finished enrollment can't lock anyone out).
   // Enrollment writes mfaPendingSecret; verifying a code promotes it to the
@@ -37,13 +43,30 @@ model User {
   // already-active factor.
   mfaSecret        String?
   mfaPendingSecret String?
-  mfaEnabled       Boolean @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  mfaEnabled       Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   providerAssignments CustomerProviderAssignment[] @relation("ProviderAssignments")
+  defaultProviderFor  Clinic[]                     @relation("ClinicDefaultProvider")
   learningProgress    LearningProgress[]
   chatLogs            ChatLog[]
+
+  // Call center: which clinics a CALL_AGENT works, and their Telnyx browser
+  // phone (an on-demand telephony credential; the JWT is minted per session).
+  callCenterAccess   CallCenterAccess[]
+  telnyxCredentialId String?
+  telnyxSipUsername  String?
+  // CALL_AGENT who also runs the team: sees the Team report for their
+  // clinics and sets the monthly goals (super admins always can).
+  isCallDirector     Boolean  @default(false)
+
+  // IMPLEMENTOR: the clinics they file daily flash reports for, and the
+  // Implementor (commission) record this login belongs to.
+  flashAccess   FlashAccess[]
+  flashReports  FlashReport[]
+  implementorId String?
+  implementor   Implementor?  @relation(fields: [implementorId], references: [id], onDelete: SetNull)
 
   @@index([clinicId])
 }
@@ -88,7 +111,12 @@ model Clinic {
   // RevOS revenue share per recurring subscription payment, in cents ($75).
   revosRecurringShareCents Int @default(7500)
 
-  users            User[]
+  // The PROVIDER every new patient at this clinic is assigned to, so they can
+  // see the patient without anyone ticking a box (src/lib/default-provider.ts).
+  defaultProviderId String?
+  defaultProvider   User?   @relation("ClinicDefaultProvider", fields: [defaultProviderId], references: [id], onDelete: SetNull)
+
+  users            User[]           @relation("ClinicUsers")
   customers        Customer[]
   charges          Charge[]
   subscriptions    Subscription[]
@@ -101,8 +129,25 @@ model Clinic {
   inbodyTests      InBodyTest[]
   inbodyDevices    InBodyDevice[]
   chartWeeks       ChartWeek[]
+  customerNotes    CustomerNote[]
   kpis             KPI[]
   kpiFlags         KPIFlag[]
+
+  // Daily flash reports (implementors)
+  flashAccess      FlashAccess[]
+  flashReports     FlashReport[]
+
+  // Call center
+  leads            Lead[]
+  callRules        CallRules?
+  phoneNumbers     ClinicPhoneNumber[]
+  smsMessages      SmsMessage[]
+  callCenterAccess CallCenterAccess[]
+  leadImports      LeadImport[]
+  integrations     ClinicIntegration[]
+  connectLinks     ClinicConnectLink[]
+  sheetSync        ClinicSheetSync?
+  callGoals        CallGoal[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -117,6 +162,9 @@ model Implementor {
   updatedAt       DateTime @updatedAt
 
   customers Customer[]
+  // Logins (IMPLEMENTOR users) and the daily flash reports filed as this implementor.
+  users        User[]
+  flashReports FlashReport[]
 }
 
 // A customer belongs to a single clinic.
@@ -163,8 +211,11 @@ model Customer {
   careCredits         CareCredit[]
   inbodyTests         InBodyTest[]
   chartWeeks          ChartWeek[]
+  notes               CustomerNote[]
   providerAssignments CustomerProviderAssignment[]
   kpiFlags            KPIFlag[]
+  leads               Lead[]
+  flashConsults       FlashConsult[]
 
   @@index([clinicId])
   @@index([email])
@@ -207,6 +258,34 @@ model ChartWeek {
   @@unique([customerId, weekNumber])
   @@index([clinicId])
   @@index([customerId])
+}
+
+// One entry in the Notes tab on a customer profile — a dated feed, newest
+// first. Unlike the chart's per-week progress notes, a note is never edited:
+// the date it shows is the date it was written, and correcting one means
+// removing it and adding another. Removal is a soft delete (deletedAt) so the
+// clinical record keeps the row; removed notes just drop out of the feed.
+model CustomerNote {
+  id         String   @id @default(cuid())
+  clinicId   String?
+  clinic     Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  // Free-text clinical note — PHI, encrypted at rest (encryptField).
+  body String
+
+  // User.id of the writer (no FK — mirrors ChartWeek.updatedById). Users are
+  // deactivated, never deleted, so the id stays resolvable for the byline.
+  authorId String
+
+  deletedAt   DateTime?
+  deletedById String?
+
+  createdAt DateTime @default(now())
+
+  @@index([clinicId])
+  @@index([customerId, createdAt])
 }
 
 // A Care Credit payment is money the patient paid the CLINIC directly through
@@ -379,9 +458,9 @@ model Subscription {
   // declines, which silently ends recurring revenue with nothing in the UI to
   // distinguish it from a deliberate cancellation. Recorded here rather than
   // left in AuditLog metadata so lost revenue is actually listable.
-  cancelledAt          DateTime?
-  cancelReason         String? // manual | auto_failed | webhook
-  consecutiveFailures  Int? // declines before LunarPay gave up (auto_failed)
+  cancelledAt         DateTime?
+  cancelReason        String? // manual | auto_failed | webhook
+  consecutiveFailures Int? // declines before LunarPay gave up (auto_failed)
 
   // Set when this subscription replaces one that died. LunarPay cannot un-cancel
   // (its cancel is a DELETE), so "restarting" always mints a new subscription —
@@ -520,6 +599,11 @@ model InBodyTest {
   segLeanTrunkPct    Float?
   segLeanRightLegPct Float?
   segLeanLeftLegPct  Float?
+
+  // Visceral Fat Level, the unitless score on the InBody result sheet (1–20;
+  // 10 and over is high). Not Visceral Fat Area (cm²), a different number some
+  // devices report instead.
+  visceralFatLevel Float?
 
   // pending | fetched | matched_no_data | unmatched | error
   resultStatus String  @default("pending")
@@ -702,4 +786,554 @@ model InBodyDevice {
   updatedAt  DateTime  @updatedAt
 
   @@index([clinicId])
+}
+
+// ============================================================================
+// Call center (RevOS 2.0). Leads are people a clinic wants called before they
+// are patients. The call center works them from /call-center, one clinic at a
+// time, with the Dial Desk's rules (see src/lib/call-center/). Calls go through
+// Telnyx: the agent's browser phone stays on one parked line and RevOS dials
+// each lead and bridges them in (src/lib/call-center/dialer.ts).
+// ============================================================================
+
+/// A person to call for one clinic. One row per (clinic, phone).
+model Lead {
+  id       String @id @default(cuid())
+  clinicId String
+  clinic   Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  firstName String?
+  lastName  String?
+  /// 10 digits (US). The dedupe key and the number we dial.
+  phone     String
+  email     String?
+
+  /// new | cycle | nurture | booked | resched | handed | showed | lost | dnq | dnc
+  /// (the Dial Desk stages; labels live in src/lib/call-center/stages.ts).
+  stage      String  @default("new")
+  priority   Boolean @default(false)
+  /// Why the lead is lost ("Not interested", "Unable to contact", "Phone call
+  /// kill") or not qualified ("Location", "Wrong number", …: NQ_REASONS).
+  lostReason String?
+  /// "Call back" or "Not a good time" (both need callbackAt).
+  callbackReason String?
+  /// "phone" = set by a caller, "automation" = booked online or by a text flow.
+  bookedVia      String?
+
+  /// No-answer tries in the current cycle. Talking to them resets it.
+  attempts        Int       @default(0)
+  dials           Int       @default(0)
+  lastCalledAt    DateTime?
+  /// Clinic-local calendar days (YYYY-MM-DD), exactly like the Dial Desk.
+  lastAttemptDay  String?
+  nextDueDay      String?
+  callbackAt      DateTime?
+  apptAt          DateTime?
+  /// Confirmation calls done for the current appointment (clinic-local days).
+  confirm48Day    String?
+  confirm24Day    String?
+  confirmDayOfDay String?
+  confirmedAt     DateTime?
+  /// Not reached on the appointment day: the clinic front desk should text.
+  needsTextDay    String?
+  /// "Skip for now": sorts the lead to the end of that day's list.
+  skippedAt       DateTime?
+
+  /// Latest note, encrypted (free-text PHI).
+  lastNote String?
+
+  /// Prior express written consent to be called with a dialer (Florida and
+  /// Oklahoma require it for automated dialing). Auto-dial only calls leads
+  /// with this set unless the clinic's rules say otherwise.
+  consentAt     DateTime?
+  consentSource String?
+
+  /// csv | xlsx | zenoti | mindbody | aesthetic_record | manual | inbound
+  source       String?
+  /// Marketing source from the clinic's list ("Facebook", "Website", …).
+  leadSource   String?
+  externalId   String?
+  /// The clinic's own status text at import time (sheet or CRM).
+  sourceStatus String?
+  /// Google Sheet sync (src/lib/call-center/sheet-sync-server.ts): the status
+  /// text the clinic's sheet shows now (last pushed by the sheet or returned
+  /// by a pull), and when the sheet last synced this lead (null = never linked).
+  sheetStatus  String?
+  sheetSyncedAt DateTime?
+  importId     String?
+  import       LeadImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
+
+  /// Set once the lead is (or becomes) a patient in this clinic.
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  /// Soft claim so two agents, or the auto dialer, never call the same person
+  /// at once. Expires on its own.
+  claimedById  String?
+  claimedUntil DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  activities LeadActivity[]
+  calls      LeadCall[]
+  smsMessages SmsMessage[]
+
+  @@unique([clinicId, phone])
+  @@index([clinicId, stage])
+  @@index([clinicId, nextDueDay])
+  @@index([customerId])
+}
+
+/// Every logged call result or status change on a lead (the Dial Desk history).
+model LeadActivity {
+  id          String    @id @default(cuid())
+  leadId      String
+  lead        Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  clinicId    String
+  userId      String?
+  at          DateTime  @default(now())
+  /// Clinic-local day of `at` (YYYY-MM-DD): keys the day's list and the report.
+  day         String
+  /// callback | confirm | resched | cycle | fresh | manual | inbound | mark | import |
+  /// flash (an implementor's daily flash report)
+  kind        String
+  /// na | vm | book | cb | ni | dnq | dnc | conf | cna | resch | cancel | note |
+  /// showed | cancelled | noshow | recycle | stage | missed | imported |
+  /// flash_sold | flash_not_sold | flash_nq | flash_push
+  outcome     String
+  /// d2 | d1 | d0 on confirmation calls (48-hour, 24-hour, morning-of).
+  touch       String?
+  /// Callback or appointment time this entry set.
+  scheduledAt DateTime?
+  /// Encrypted.
+  note        String?
+  callId      String?
+
+  @@index([leadId, at])
+  @@index([clinicId, day])
+}
+
+/// One phone call placed or received through Telnyx.
+model LeadCall {
+  id                  String    @id @default(cuid())
+  clinicId            String
+  leadId              String?
+  lead                Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  userId              String?
+  sessionId           String?
+  /// outbound | inbound
+  direction           String    @default("outbound")
+  /// manual | auto
+  mode                String    @default("manual")
+  /// 1, or 2 for the immediate second dial of a double-dial.
+  dialNumber          Int       @default(1)
+  /// The list section the call was placed from (fresh, cycle, callback, …)
+  /// and the confirmation touch, so an auto-dialed no-answer is logged right.
+  kind                String?
+  touch               String?
+  /// queued | dialing | answered | bridged | ended | failed
+  status              String    @default("queued")
+  fromNumber          String?
+  toNumber            String
+  telnyxCallControlId String?   @unique
+  telnyxCallLegId     String?
+  telnyxCallSessionId String?
+  /// human | machine | not_sure | silence | fax_detected (answering machine detection)
+  amdResult           String?
+  hangupCause         String?
+  /// Result logged for this call (na, vm, book, …).
+  outcome             String?
+  error               String?
+  startedAt           DateTime  @default(now())
+  answeredAt          DateTime?
+  bridgedAt           DateTime?
+  endedAt             DateTime?
+
+  @@index([clinicId, startedAt])
+  @@index([leadId, startedAt])
+  @@index([sessionId])
+}
+
+/// An agent's live phone line on the desk. One open session per agent.
+model DialerSession {
+  id                 String    @id @default(cuid())
+  clinicId           String
+  userId             String
+  /// manual | auto
+  mode               String    @default("manual")
+  /// connecting | ready | dialing | connected | wrapup | paused | ended
+  status             String    @default("connecting")
+  /// The agent's parked browser leg. Leads are bridged onto it.
+  agentCallControlId String?   @unique
+  currentCallId      String?
+  currentLeadId      String?
+  lastError          String?
+  startedAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  endedAt            DateTime?
+
+  @@index([userId, status])
+  @@index([clinicId, status])
+}
+
+/// Per-clinic calling rules, edited on the call center's Rules page.
+/// Defaults match the Dial Desk prototype.
+model CallRules {
+  clinicId            String   @id
+  clinic              Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  timezone            String   @default("America/Chicago")
+  dailyTarget         Int      @default(200)
+  maxAttempts         Int      @default(4)
+  /// Work days between no-answer tries.
+  spacingDays         Int      @default(1)
+  /// 0 = Sunday … 6 = Saturday. Sunday is never a calling day.
+  workDays            Int[]    @default([1, 2, 3, 4, 5])
+  freshDays           Int[]    @default([2, 3, 4, 5])
+  /// New leads kept on the list each fresh day even when follow-ups pile up.
+  freshFloor          Int      @default(40)
+  /// Minutes after midnight, clinic time.
+  callStartMinute     Int      @default(540)
+  callEndMinute       Int      @default(1140)
+  /// Florida and Oklahoma cap sales calls at 3 per person per 24 hours.
+  maxCallsPer24h      Int      @default(3)
+  doubleDial          Boolean  @default(true)
+  rebookAttempts      Int      @default(3)
+  /// Days before "unable to contact" leads go back to new (0 = never).
+  recycleDays         Int      @default(0)
+  confirm48h          Boolean  @default(true)
+  confirm24h          Boolean  @default(true)
+  confirmDayOf        Boolean  @default(true)
+  ringSeconds         Int      @default(25)
+  /// Auto-dial: hang up on answering machines instead of connecting them.
+  skipVoicemail       Boolean  @default(false)
+  /// Auto-dial only leads with written consent on file.
+  autoDialConsentOnly Boolean  @default(true)
+  updatedById         String?
+  updatedAt           DateTime @updatedAt
+}
+
+/// Extra new leads pulled onto one clinic's list for one day ("Add 25 new leads").
+model CallDay {
+  clinicId   String
+  day        String
+  extraFresh Int    @default(0)
+
+  @@id([clinicId, day])
+}
+
+/// A Telnyx number that calls go out from (and patients call back) for a clinic.
+model ClinicPhoneNumber {
+  id             String   @id @default(cuid())
+  clinicId       String
+  clinic         Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// +1XXXXXXXXXX
+  e164           String   @unique
+  telnyxNumberId String?
+  label          String?
+  isDefault      Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  @@index([clinicId])
+}
+
+/// Which clinics a CALL_AGENT may work. Super admins see every clinic.
+model CallCenterAccess {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId  String
+  clinic    Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, clinicId])
+  @@index([clinicId])
+}
+
+/// The Telnyx objects RevOS created for itself (one row, id "default").
+/// The API key and webhook public key stay in env vars.
+model CallCenterSettings {
+  id                           String   @id @default("default")
+  telnyxOutboundVoiceProfileId String?
+  telnyxCallControlAppId       String?
+  telnyxCredentialConnectionId String?
+  webhookUrl                   String?
+  /// Each caller's daily goals across all their clinics (Team report).
+  repDailyDials                Int?
+  repDailyBooked               Int?
+  /// Texting (src/lib/texting/): off until a super admin turns it on.
+  smsEnabled                   Boolean  @default(false)
+  /// Offers (marketing texts) need their own switch on top of smsEnabled.
+  marketingEnabled             Boolean  @default(false)
+  /// The Premier Wellness number every text goes out from (E.164).
+  smsFromNumber                String?
+  telnyxMessagingProfileId     String?
+  /// The HELP reply; null = the default from src/lib/sms-program.ts.
+  smsHelpText                  String?
+  updatedAt                    DateTime @updatedAt
+}
+
+/// A clinic's call-center goals for one month, set by a director. The Team
+/// report paces the month against them (src/lib/call-center/team.ts).
+model CallGoal {
+  clinicId    String
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// YYYY-MM, clinic calendar.
+  month       String
+  /// Consults booked.
+  booked      Int?
+  /// Booked consults the clinic marked as showed.
+  showed      Int?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@id([clinicId, month])
+}
+
+// ============================================================================
+// Daily Flash Report (implementors). Replaces the paper "RevOS Implementor
+// Daily Flash Report", its photo in Slack and the two Google Forms. Filled in
+// at /flash; read at /admin/flash-reports. See docs/flash-report.md.
+// ============================================================================
+
+/// Which clinics an IMPLEMENTOR files flash reports for. Super admins can open every clinic.
+model FlashAccess {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId  String
+  clinic    Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, clinicId])
+  @@index([clinicId])
+}
+
+/// One person's flash report for one clinic and day.
+model FlashReport {
+  id            String       @id @default(cuid())
+  clinicId      String
+  clinic        Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Clinic-local calendar day (YYYY-MM-DD).
+  day           String
+  /// Who filled it in. Deactivate users rather than delete them; the report stays.
+  userId        String
+  user          User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// The filler's Implementor record (User.implementorId when last saved), for commission and reporting.
+  implementorId String?
+  implementor   Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// Takeaways, action items, flags for managers, clinics and accounting. Encrypted.
+  notes         String?
+  /// Last time "Submit report" was pressed (null = draft). Corrections the same day re-stamp it.
+  submittedAt   DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  consults FlashConsult[]
+
+  @@unique([clinicId, day, userId])
+  @@index([day])
+  @@index([implementorId, day])
+}
+
+/// One consult row on a flash report. Names are first name + last initial only, as on paper.
+model FlashConsult {
+  id               String      @id @default(cuid())
+  reportId         String
+  report           FlashReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  /// The call-center lead the row was pre-filled from. A plain column (no
+  /// foreign key) so the Lead model stays untouched; leads are only deleted
+  /// with their clinic, which deletes the report too.
+  leadId           String?
+  /// The RevOS patient the consult matched (lead.customerId, or same phone in the clinic).
+  customerId       String?
+  customer         Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  firstName        String
+  lastInitial      String
+  /// "HH:mm" clinic time, or null.
+  time             String?
+  /// sold | not_sold | nq | push (null while the consult is still open)
+  status           String?
+  /// Sold rows only.
+  downPaymentCents Int?
+  /// Clinic-local day (YYYY-MM-DD) of the down payment. RMR starts 30 days later.
+  downPaymentDay   String?
+  /// How the down payment was paid: revos | care_credit | cherry | cash | patientnow | other.
+  /// (The $250 monthly membership is always a card in RevOS.)
+  method           String?
+  methodOther      String?
+  /// Signed RPA filed.
+  rpaFiled         Boolean     @default(false)
+  position         Int
+  /// The status last sent to the call center, so submitting again doesn't log it twice.
+  leadSyncedStatus String?
+
+  @@index([reportId, position])
+  @@index([leadId])
+  @@index([customerId])
+}
+
+/// One import of leads into a clinic (a file upload or a CRM pull).
+model LeadImport {
+  id          String    @id @default(cuid())
+  clinicId    String
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// csv | xlsx | zenoti | mindbody | aesthetic_record
+  source      String
+  fileName    String?
+  /// staff | clinic_link
+  via         String    @default("staff")
+  createdById String?
+  linkId      String?
+  rowsTotal   Int       @default(0)
+  created     Int       @default(0)
+  updated     Int       @default(0)
+  skipped     Int       @default(0)
+  invalid     Int       @default(0)
+  /// Rows that matched an existing patient.
+  patients    Int       @default(0)
+  /// Column and status mapping used (no row data).
+  mapping     Json?
+  /// running | done | failed
+  status      String    @default("running")
+  error       String?
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  leads Lead[]
+
+  @@index([clinicId, createdAt])
+}
+
+/// A clinic's connection to its own CRM (Zenoti, Mindbody, Aesthetic Record).
+model ClinicIntegration {
+  id           String    @id @default(cuid())
+  clinicId     String
+  clinic       Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// zenoti | mindbody | aesthetic_record
+  provider     String
+  /// pending | connected | error | disconnected
+  status       String    @default("pending")
+  /// Encrypted JSON: API keys, site ids, tokens. Never sent to the browser.
+  credentials  String?
+  /// Non-secret identity shown in the UI (center name, site id).
+  accountLabel String?
+  externalId   String?
+  /// staff | clinic_link
+  connectedVia String?
+  lastSyncAt   DateTime?
+  lastError    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([clinicId, provider])
+}
+
+/// The one-page link a clinic gets to connect its CRM and upload lead files.
+model ClinicConnectLink {
+  id          String    @id @default(cuid())
+  clinicId    String
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// sha256 of the token, used for lookup.
+  tokenHash   String    @unique
+  /// The token itself, encrypted, so staff can copy the link again.
+  tokenEnc    String
+  createdById String?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([clinicId])
+}
+
+/// A clinic's Google Sheet ("Client Marketing Sheet") synced both ways with
+/// its leads through the RevOS Apps Script (docs/sheet-sync.md). One row per
+/// clinic; a new key replaces the old one on the same row.
+model ClinicSheetSync {
+  id          String    @id @default(cuid())
+  clinicId    String    @unique
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// sha256 of the sync key ("rvs_…"), used for lookup. The key itself is
+  /// shown once and never stored.
+  tokenHash   String    @unique
+  /// Last 4 characters of the key, so staff can tell keys apart.
+  tokenHint   String
+  /// detailed | simple: which status words the sheet uses (status-text.ts).
+  style       String    @default("detailed")
+  /// The spreadsheet's name and URL, as the script reports them.
+  sheetName   String?
+  sheetUrl    String?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  lastPushAt  DateTime?
+  lastPullAt  DateTime?
+  /// Last failure, in plain words (no patient data).
+  lastError   String?
+  /// Leads linked to a sheet row so far.
+  rowsLinked  Int       @default(0)
+}
+
+// ============================================================================
+// Texting (Premier Wellness, one A2P 10DLC campaign on Telnyx). Every text
+// goes through the queue in src/lib/texting/, which checks the switch,
+// consent, quiet hours and caps before sending. See docs/texting.md.
+// ============================================================================
+
+/// One text, sent or received. Bodies are encrypted (they hold appointment details).
+model SmsMessage {
+  id              String    @id @default(cuid())
+  clinicId        String?
+  clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  leadId          String?
+  lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  /// 10 digits (US).
+  phone           String
+  /// out | in
+  direction       String
+  /// optin_confirm | appt_booked | appt_d2 | appt_d1 | appt_d0 | appt_missed |
+  /// appt_moved | appt_cancelled | confirm_reply | help | stop | start | offer |
+  /// test | inbound
+  kind            String
+  /// appointments | marketing | reply | optin | test
+  purpose         String
+  /// Encrypted.
+  body            String
+  /// The appointment a text is about; with leadId and kind, the reminder dedupe key.
+  refAt           DateTime?
+  fromNumber      String?
+  /// queued | sent | delivered | failed | skipped | received
+  status          String    @default("queued")
+  /// texting_off | no_from_number | no_consent | opted_out | marketing_off |
+  /// monthly_cap | appointment_passed | appointment_changed | too_late | invalid_phone
+  skipReason      String?
+  /// Held by quiet hours or the Florida/Oklahoma cap until this time.
+  sendAfter       DateTime?
+  telnyxMessageId String?   @unique
+  error           String?
+  /// Staff member who caused it (desk, test, offer), if any.
+  sentById        String?
+  /// When Telnyx accepted it (the caps count from here).
+  sentAt          DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([phone, createdAt])
+  @@index([leadId, createdAt])
+  @@index([status, sendAfter])
+  @@index([clinicId, createdAt])
+}
+
+/// Current text consent per phone number. The AuditLog `sms_consent.*` rows
+/// stay the permanent record of every change; this is the state the queue checks.
+model SmsConsent {
+  /// 10 digits (US).
+  phone        String    @id
+  appointments Boolean   @default(false)
+  /// Only ever set by the web form (prior express written consent).
+  marketing    Boolean   @default(false)
+  /// web:/text-reminders | desk:verbal | sms:START | sms:STOP
+  source       String
+  /// Replied STOP. The flags are kept; START clears this.
+  optedOutAt   DateTime?
+  updatedAt    DateTime  @updatedAt
 }

@@ -3,11 +3,10 @@
  *
  * Each submission is one AuditLog row, which is the consent record carriers
  * ask for: who, which number, yes or no to each kind of text, the exact
- * wording shown, when, and from what IP and browser. The newest
- * `sms_consent.*` row for a number is that number's current choice. Texting
- * must check it before sending: `metadata.appointments` for appointment texts,
- * `metadata.marketing` for marketing texts. A STOP reply will add an
- * `sms_consent.opt_out` row the same way.
+ * wording shown, when, and from what IP and browser. These rows are the
+ * permanent record; texting keeps the current state per number in SmsConsent
+ * (src/lib/texting/consent.ts), which the route updates after saving the row.
+ * STOP replies and spoken yeses on calls add `sms_consent.*` rows the same way.
  */
 import { z } from "zod";
 import { usMobile } from "./phone";

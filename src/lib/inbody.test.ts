@@ -5,6 +5,7 @@ import {
   normalizeInBodyResult,
   parseTestDatetimes,
   parseTodayMeasurementRecords,
+  visceralFieldNames,
 } from "./inbody";
 
 test("normalizes abbreviated, descriptive, and nested InBody fields", () => {
@@ -46,17 +47,19 @@ test("maps the real InBody full-endpoint field names", () => {
     "LeanMass(%)ofTrunk": "117.2",
     "LeanMass(%)ofRightLeg": "98.3",
     "LeanMass(%)ofLeftLeg": "100.5",
+    "VFL(VisceralFatLevel)": "9",
   });
 
   assert.equal(metrics.dryLeanMassKg, 20.9);
   assert.equal(metrics.segLeanTrunkKg, 36.2);
+  assert.equal(metrics.visceralFatLevel, 9);
   assert.equal(metrics.segLeanLeftLegKg, 13.6);
   // Regression guard for the normKey collision: stripping "%" would make
   // "LeanMass(%)ofRightArm" normalize identically to "LeanMassofRightArm", so
   // the percent column would silently receive the kg value (5.28).
   assert.equal(metrics.segLeanRightArmPct, 134.3);
   assert.equal(metrics.segLeanLeftLegPct, 100.5);
-  assert.ok(Object.values(metrics).every((v) => v !== null), "all 17 metrics map");
+  assert.ok(Object.values(metrics).every((v) => v !== null), "all 18 metrics map");
 });
 
 test("maps the real InBody abbreviated field names", () => {
@@ -78,12 +81,31 @@ test("maps the real InBody abbreviated field names", () => {
     PILT: "117.2",
     PILRL: "98.3",
     PILLL: "100.5",
+    VFL: "12",
   });
 
   assert.equal(metrics.dryLeanMassKg, 20.9);
   assert.equal(metrics.segLeanRightArmKg, 5.28);
   assert.equal(metrics.segLeanRightArmPct, 134.3);
-  assert.ok(Object.values(metrics).every((v) => v !== null), "all 17 metrics map");
+  assert.equal(metrics.visceralFatLevel, 12);
+  assert.ok(Object.values(metrics).every((v) => v !== null), "all 18 metrics map");
+});
+
+// Visceral Fat Area (cm², e.g. 98.4) is a different measurement from the
+// 1–20 level; putting it in the level column would read as dangerously high.
+test("never takes Visceral Fat Area as the visceral fat level", () => {
+  const area = normalizeInBodyResult({ "VFA(VisceralFatArea)": "98.4", VFA: "98.4" });
+  assert.equal(area.visceralFatLevel, null);
+  const both = normalizeInBodyResult({ VFA: "98.4", "VFL(VisceralFatLevel)": "8" });
+  assert.equal(both.visceralFatLevel, 8);
+});
+
+test("lists visceral-looking field names, without their values", () => {
+  const names = visceralFieldNames({
+    full: { Weight: "80", "VFA(VisceralFatArea)": "98.4", nested: { VFL: "9" } },
+  });
+  assert.deepEqual(names.sort(), ["VFA(VisceralFatArea)", "VFL"]);
+  assert.deepEqual(visceralFieldNames(null), []);
 });
 
 test("normalizes wrapped GetTodayMeasurements responses and aliases", () => {

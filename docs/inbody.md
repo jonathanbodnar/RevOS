@@ -65,7 +65,13 @@ Other functions:
 - `normalizeInBodyResult` maps many field-name aliases (case/format-insensitive)
   into `InBodyMetrics`: 7 core (`weightKg`, `totalBodyWaterKg`, `dryLeanMassKg`,
   `skeletalMuscleMassKg`, `bodyFatMassKg`, `bmi`, `percentBodyFat`) + 10
-  segmental-lean (5 segments × kg + %).
+  segmental-lean (5 segments × kg + %) + `visceralFatLevel` (the unitless
+  1–20 score on the result sheet, from `VFL` / `VFL(VisceralFatLevel)`; never
+  Visceral Fat Area, `VFA`, which is cm²).
+- New metrics reach old scans through Admin → InBody → **Re-map stored
+  results** (`renormalizeStoredInBodyResults`, no API calls). Its summary
+  counts the scans that got a visceral fat level and lists the visceral-looking
+  field names it saw (names only), so a mapping miss shows the right name.
 - Datetime helpers: `parseTestDatetimes("yyyyMMddHHmmss")` ↔ `formatTestDatetimes`.
 
 ## Webhook receiver (`api/webhooks/inbody/route.ts`)
@@ -99,6 +105,27 @@ webhook-setup card (copyable URL), connection test, "pull today", historical
 backfill, and a test table with details (via `inbody-display.ts` formatters),
 map/unmap, and refetch. Manual customer search normalizes formatted phone
 numbers before matching.
+
+## Leaderboard
+
+`/clinic/leaderboard` (clinic admins) ranks a clinic's patients by how much a
+measure improved from their **first scan to their latest** — the same "since
+first test" reading as the profile's InBody trend chart. Measures: weight lost
+(lbs), % of starting weight lost, fat mass lost, body-fat-% drop, and muscle
+(SMM) gained. Ranking lives in `src/lib/leaderboard.ts`
+(`rankImprovements`, unit-tested):
+
+- Needs ≥2 dated scans carrying the measure; dismissed scans are ignored.
+- Only patients whose latest reading is better make the board; a change that
+  rounds to 0.0 doesn't count.
+- Masses convert kg → lbs before any arithmetic; ties (at the one-decimal
+  precision shown) share a rank.
+- Active patients by default; `?showInactive=1` includes inactive ones.
+
+Each name links to the patient's profile on the InBody tab
+(`?tab=inbody`). Note the profile's trend chart only plots the newest 20 scans,
+so for a patient with more than 20 its "since first test" figure starts later
+than the leaderboard's.
 
 ## Status fields (`InBodyTest`)
 

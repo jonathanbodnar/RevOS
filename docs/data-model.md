@@ -30,6 +30,8 @@ erDiagram
     Customer ||--o{ CareCredit : ""
     Customer ||--o{ AdvancedCost : ""
     Customer ||--o{ InBodyTest : ""
+    Customer ||--o{ ChartWeek : ""
+    Customer ||--o{ CustomerNote : ""
 
     PaymentMethod ||--o{ Charge : "funds"
     PaymentMethod ||--o{ Subscription : "funds"
@@ -46,12 +48,14 @@ erDiagram
 | Model | Purpose | Notable fields |
 | --- | --- | --- |
 | `User` | Login accounts. | `role` (`SUPER_ADMIN`\|`CLINIC_ADMIN`), `passwordHash`, `clinicId?`, `isActive`. `email` unique. |
-| `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500). |
+| `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500); `defaultProviderId?` → the `PROVIDER` every new patient is assigned to (`src/lib/default-provider.ts`). |
 | `Implementor` | Sales rep for attribution. | `name`, `commissionCents` (def 14000), `isActive`. |
 | `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (unique, cached), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
 
-`Role` is a Prisma enum: only `SUPER_ADMIN` and `CLINIC_ADMIN` exist today
-(`PROVIDER` / `BILLING_DEPT` are roadmap — see `FUTURE_SCOPE.md`).
+`Role` is a Prisma enum: `SUPER_ADMIN`, `CLINIC_ADMIN`, `PROVIDER`,
+`BILLING_DEPT`, `CALL_AGENT`, `IMPLEMENTOR` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
+`User.implementorId` links an `IMPLEMENTOR` login to its `Implementor`
+(commission) record.
 
 ### Payments (mirrors of LunarPay state)
 
@@ -79,14 +83,65 @@ erDiagram
 
 Full math in [`reporting.md`](./reporting.md).
 
+### Clinical record
+
+| Model | Purpose |
+| --- | --- |
+| `ChartWeek` | One week of the program chart (scheduled / completed / progress notes), keyed by `(customerId, weekNumber)`. Editing a week overwrites its note. |
+| `CustomerNote` | One entry in the profile's **Notes** feed: `body` (encrypted at rest), `authorId` (no FK), `createdAt` — the date the feed shows. Append-only: never edited; removal sets `deletedAt`/`deletedById` and hides it. Merge and move-clinic carry notes along. Logic in `src/lib/customer-notes.ts`. |
+
 ### Audit & integrations
 
 | Model | Purpose |
 | --- | --- |
 | `AuditLog` | Sensitive-action trail: `actorId/Role`, `clinicId?`, `action` (e.g. `clinic.create`, `impersonate.start`, `charge.create`), `targetType/Id`, `metadata` (JSON string). Written by `logAudit()`; never throws. |
-| `InBodyTest` | One body-composition scan from LookinBody. `dedupeKey` unique; identifiers (`account`, `equipSerial`, `phone`, `phoneNormalized`, `testedAt`); 7 core + 10 segmental metric floats; `resultStatus` (`pending`\|`fetched`\|`matched_no_data`\|`unmatched`\|`error`); `matchStatus` (`unmatched`\|`auto`\|`manual`\|`ambiguous`); `rawJson`/`webhookJson`. Auto-pairs to a `Customer` by normalized phone. |
+| `InBodyTest` | One body-composition scan from LookinBody. `dedupeKey` unique; identifiers (`account`, `equipSerial`, `phone`, `phoneNormalized`, `testedAt`); 7 core + 10 segmental metric floats + `visceralFatLevel`; `resultStatus` (`pending`\|`fetched`\|`matched_no_data`\|`unmatched`\|`error`); `matchStatus` (`unmatched`\|`auto`\|`manual`\|`ambiguous`); `rawJson`/`webhookJson`. Auto-pairs to a `Customer` by normalized phone. |
 
 Details in [`inbody.md`](./inbody.md).
+
+### Call center
+
+| Model | Purpose |
+| --- | --- |
+| `Lead` | A person to call for one clinic. `@@unique([clinicId, phone])` (10-digit phone). Dial Desk `stage` (`new`\|`cycle`\|`nurture`\|`booked`\|`resched`\|`handed`\|`showed`\|`lost`\|`dnq`\|`dnc`), try counters, the clinics' sheet detail (`lostReason` for lost and not-qualified reasons, `callbackReason`, `bookedVia`), clinic-local due days (`YYYY-MM-DD`), `callbackAt`, `apptAt`, confirmation touches, encrypted `lastNote`, `consentAt/consentSource` (written consent for auto-dial), import provenance, optional `customerId` once a patient, soft claim (`claimedById/claimedUntil`). |
+| `LeadActivity` | Every result or status change (`kind` = list section or `mark`/`inbound`/`import`, `outcome`, `touch`, `scheduledAt`, encrypted `note`, clinic-local `day`). The day's list and the report are rebuilt from it. |
+| `LeadCall` | One Telnyx call: direction, mode (`manual`\|`auto`), `dialNumber` (2 = the double-dial), status, Telnyx ids, AMD result, hangup cause, timestamps, logged outcome. |
+| `DialerSession` | An agent's live line: mode, status, the parked agent leg (`agentCallControlId`), current call/lead. |
+| `CallRules` | Per-clinic calling rules (hours, days, tries, spacing, 24-hour cap, double-dial, confirmations, auto-dial settings). |
+| `CallDay` | Extra new leads added to one clinic's list for one day. |
+| `ClinicPhoneNumber` | Telnyx numbers per clinic (`e164` unique, `isDefault` = calls go out from it). |
+| `CallCenterAccess` | Which clinics a `CALL_AGENT` works (`@@id([userId, clinicId])`). `User.isCallDirector` marks an agent who also sees the Team report and sets goals. |
+| `CallCenterSettings` | One row (`default`): the Telnyx object ids RevOS created, each caller's daily goals (`repDailyDials`, `repDailyBooked`), and texting settings (`smsEnabled`, `marketingEnabled`, `smsFromNumber`, `telnyxMessagingProfileId`, `smsHelpText`). |
+| `CallGoal` | A clinic's goals for one month (`@@id([clinicId, month])`, `month` = `YYYY-MM`): consults `booked`, `showed`. |
+| `LeadImport`, `ClinicIntegration`, `ClinicConnectLink` | Lead imports, clinic CRM connections (encrypted credentials), and the clinic's one-page connect link. See [`call-center-import.md`](./call-center-import.md). `LeadImport.source`/`via` are `sheet` for leads the Google Sheet sync started. |
+| `ClinicSheetSync` | A clinic's Google Sheet sync, one per clinic (`clinicId` unique): the sync key's sha256 (`tokenHash`, unique) and last 4 characters (`tokenHint`), `style` (`detailed`\|`simple` status words), the sheet's `sheetName`/`sheetUrl`, `revokedAt`, `lastPushAt`/`lastPullAt`, `lastError`, `rowsLinked`. `Lead.sheetStatus` is the status text the sheet shows now and `Lead.sheetSyncedAt` when it last synced that lead (null = never linked). Sheet changes are `LeadActivity` rows with kind `sheet` (outcomes `status`, `note`, `appt`, `callback`). See [`sheet-sync.md`](./sheet-sync.md). |
+
+`User` also gains `telnyxCredentialId` / `telnyxSipUsername` (the agent's
+browser phone). Texting adds `LeadActivity` rows with `kind` `sms` (outcomes
+`sms_out`, `sms_in`, `sms_stop`, `sms_start`, `conf` for a YES) and `mark` /
+`texts_ok` for a spoken yes.
+
+### Texting
+
+| Model | Purpose |
+| --- | --- |
+| `SmsMessage` | One text sent or received: `phone` (10 digits), `direction` (`out`\|`in`), `kind` (`optin_confirm`, `appt_booked`, `appt_d2`/`d1`/`d0`, `appt_missed`, `appt_moved`, `appt_cancelled`, `confirm_reply`, `help`, `stop`, `start`, `offer`, `test`, `inbound`), `purpose` (`appointments`\|`marketing`\|`reply`\|`optin`\|`test`), encrypted `body`, `refAt` (the appointment; reminder dedupe with `leadId` + `kind`), `status` (`queued`\|`sent`\|`delivered`\|`failed`\|`skipped`\|`received`), `skipReason`, `sendAfter` (held until), `telnyxMessageId` (unique), `error`, `sentById`, `sentAt`. Optional `clinicId` / `leadId` (`SetNull`). |
+| `SmsConsent` | Current text consent per phone (`phone` is the id): `appointments`, `marketing`, `source`, `optedOutAt`. The AuditLog `sms_consent.*` rows are the permanent record. |
+
+Details in [`texting.md`](./texting.md).
+
+`LeadActivity.kind` is also `flash` when an implementor's flash report updated
+the lead (outcomes `flash_sold`, `flash_not_sold`, `flash_nq`, `flash_push`).
+
+### Daily flash reports
+
+| Model | Purpose |
+| --- | --- |
+| `FlashAccess` | Which clinics an `IMPLEMENTOR` files reports for (`@@id([userId, clinicId])`). |
+| `FlashReport` | One person's report for one clinic and clinic-local `day` (`@@unique([clinicId, day, userId])`): `implementorId?` (their Implementor record when last saved), `notes` (encrypted), `submittedAt?` (null = draft). `userId` is `onDelete: Restrict`: deactivate users, don't delete them. |
+| `FlashConsult` | One consult row: `firstName` + `lastInitial` only, `time` (`HH:mm`), `status` (`sold`\|`not_sold`\|`nq`\|`push`\|null), and for Sold rows `downPaymentCents`, `downPaymentDay`, `method` (`revos`\|`care_credit`\|`cherry`\|`cash`\|`patientnow`\|`other` + `methodOther`), `rpaFiled`; `position`; `leadId?` (the call-center lead it came from; a plain column, no foreign key), `customerId?` (SetNull), `leadSyncedStatus` (last result sent to the call center). Cascades with its report. |
+
+See [`flash-report.md`](./flash-report.md).
 
 ## Delete semantics
 

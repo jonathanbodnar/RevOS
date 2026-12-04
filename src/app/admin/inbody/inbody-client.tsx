@@ -130,18 +130,27 @@ export function InBodyClient({
     const res = await fetch("/api/admin/inbody/renormalize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      // Every stored scan, not the newest 500, so a new field reaches them all.
+      body: JSON.stringify({ limit: 2000 }),
     });
     const d = (await res.json().catch(() => ({}))) as {
       scanned?: number;
       updated?: number;
       unreadable?: number;
+      withVisceralFat?: number;
+      visceralFields?: string[];
       error?: string;
     };
     setRenormalizing(false);
+    // The visceral part confirms the field mapping: if no scan got a level,
+    // the field names show what the device calls it.
+    const visceral =
+      d.withVisceralFat || !d.updated
+        ? `; visceral fat level on ${d.withVisceralFat ?? 0}`
+        : `; no visceral fat level found${d.visceralFields?.length ? ` (fields: ${d.visceralFields.join(", ")})` : ""}`;
     setRenormalizeResult(
       res.ok
-        ? `Scanned ${d.scanned ?? 0}; updated ${d.updated ?? 0}${d.unreadable ? `; ${d.unreadable} unreadable` : ""}.`
+        ? `Scanned ${d.scanned ?? 0}; updated ${d.updated ?? 0}${visceral}${d.unreadable ? `; ${d.unreadable} unreadable` : ""}.`
         : `Error: ${d.error || "re-map failed"}`,
     );
     startTransition(() => router.refresh());
