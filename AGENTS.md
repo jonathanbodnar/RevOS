@@ -155,3 +155,20 @@ Full env reference and deploy notes: [`docs/operations.md`](./docs/operations.md
   (see `FUTURE_SCOPE.md` §9.5).
 - When unsure how a subsystem works, read the matching file in [`docs/`](./docs)
   before editing — the docs are kept in sync with the code and cite exact paths.
+
+## Telemetry (required on everything that ships)
+
+Every page, card, button, dialog, email and text records what happens to it, in
+`AuditLog`:
+- **Views:** call `logPageView(session, "ui.<page>.view", target, metadata)`
+  (`src/lib/page-view.ts`) from the page's server component; public pages use
+  `logPublicView` (`src/lib/public-view.ts`). One row per page view; prefetches
+  are skipped.
+- **Taps, opens, errors** that no server route sees: `trackEvent()`
+  (`src/components/track.ts`) → `POST /api/events`, whose whitelist must list
+  the action. Public pages use `trackPublic` → `/api/public/events`; the call
+  center uses `trackCallCenter` → `/api/call-center/events`.
+- **Actions** that hit a route are logged by that route (`logAudit`).
+- No patient names, phones, notes or message bodies in metadata.
+- Read `ui.*` rows with SQL on `AuditLog` (filter by `action`).
+
