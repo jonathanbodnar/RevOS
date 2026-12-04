@@ -52,7 +52,12 @@ export async function PUT(
   if (providerId) {
     const provider = await prisma.user.findUnique({
       where: { id: providerId },
-      select: { role: true, isActive: true, clinicId: true },
+      select: {
+        role: true,
+        isActive: true,
+        clinicId: true,
+        clinicMemberships: { where: { clinicId: clinic.id }, select: { clinicId: true, role: true } },
+      },
     });
     if (!provider || !isUsableDefault(provider, clinic.id)) {
       return NextResponse.json(

@@ -9,6 +9,10 @@
  *  - PROVIDER     — their clinic, but ONLY their assigned customers; charting,
  *    InBody, payment links, saving cards. No refunds/deletes (those already
  *    require super admin).
+ *    A clinic admin or provider can also work at other clinics with a role
+ *    per clinic (ClinicMembership; src/lib/clinic-membership.ts). The session
+ *    acts in one clinic at a time and `originalRole` is the role THERE, so
+ *    every check below follows the active clinic.
  *  - CALL_AGENT   — the call center: works leads in /call-center for the
  *    clinics in CallCenterAccess. No patients, billing or settings.
  *  - IMPLEMENTOR  — sales staff who run consults: fills in the daily flash
@@ -54,7 +58,9 @@ export function canAccessAdmin(role: string): boolean {
 /**
  * Prisma `where` fragment limiting which customers a session may see inside a
  * clinic. Providers are restricted to their assignments; everyone else with
- * clinic context sees the whole clinic. Spread into a customer query:
+ * clinic context sees the whole clinic. Pass the session's active clinic
+ * (`effectiveClinicId`): a provider sees only their patients THERE, even if
+ * they are assigned patients at another clinic. Spread into a customer query:
  *
  *   where: { ...customerScopeWhere(user, clinicId) }
  */

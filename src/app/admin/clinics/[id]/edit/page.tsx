@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireSuperAdmin } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
 import { unassignedWhere } from "@/lib/default-provider";
+import { staffAtClinicWhere } from "@/lib/clinic-membership";
 import { EditClinicClient } from "./edit-clinic-client";
 
 export default async function EditClinicPage({
@@ -29,8 +30,9 @@ export default async function EditClinicPage({
   if (!clinic) notFound();
 
   const [providers, patientCount] = await Promise.all([
+    // Providers at this clinic, including those who also work here.
     prisma.user.findMany({
-      where: { clinicId: clinic.id, role: "PROVIDER", isActive: true },
+      where: { ...staffAtClinicWhere(clinic.id, "PROVIDER"), isActive: true },
       select: { id: true, name: true, email: true },
       orderBy: [{ name: "asc" }, { email: "asc" }],
     }),

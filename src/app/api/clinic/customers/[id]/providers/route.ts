@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireClinicApi } from "@/lib/api-guard";
 import { requireStringParams } from "@/lib/route-params";
 import { logAudit } from "@/lib/audit";
+import { staffAtClinicWhere } from "@/lib/clinic-membership";
 
 export const dynamic = "force-dynamic";
 
@@ -43,9 +44,9 @@ export async function PUT(
     return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 
-  // Only accept providers that actually belong to this clinic.
+  // Only accept providers who work at this clinic (at home or as a member).
   const validProviders = await prisma.user.findMany({
-    where: { id: { in: parsed.data.providerIds }, role: "PROVIDER", clinicId },
+    where: { id: { in: parsed.data.providerIds }, ...staffAtClinicWhere(clinicId, "PROVIDER") },
     select: { id: true },
   });
   const validIds = new Set(validProviders.map((p) => p.id));

@@ -1,18 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/session";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 
 const Body = z.object({
   logo: z.string().min(1),
 });
 
+// Clinic admins (and impersonating super admins) only; never providers.
 export async function POST(req: Request) {
-  const session = await getSession();
-  const clinicId = session?.user?.effectiveClinicId;
-  if (!clinicId) {
-    return NextResponse.json({ error: "No clinic context" }, { status: 400 });
-  }
+  const guard = await requireClinicAdminApi();
+  if ("error" in guard) return guard.error;
+  const { clinicId } = guard;
 
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
@@ -29,11 +28,9 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE() {
-  const session = await getSession();
-  const clinicId = session?.user?.effectiveClinicId;
-  if (!clinicId) {
-    return NextResponse.json({ error: "No clinic context" }, { status: 400 });
-  }
+  const guard = await requireClinicAdminApi();
+  if ("error" in guard) return guard.error;
+  const { clinicId } = guard;
 
   const clinic = await prisma.clinic.update({
     where: { id: clinicId },

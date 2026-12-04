@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireClinicContext, isSuperAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { customerScopeWhere } from "@/lib/roles";
+import { staffAtClinicWhere } from "@/lib/clinic-membership";
 import { logAudit } from "@/lib/audit";
 import { decryptField } from "@/lib/encryption";
 import { AssignProviders } from "./assign-providers";
@@ -106,11 +107,12 @@ export default async function CustomerDetailPage({
     targetId: customer.id,
   });
 
-  // Providers available to assign (clinic admins / super admin only).
+  // Providers available to assign (clinic admins / super admin only),
+  // including providers whose home is another clinic but who also work here.
   const clinicProviders = isProviderRole
     ? []
     : await prisma.user.findMany({
-        where: { role: "PROVIDER", clinicId, isActive: true },
+        where: { ...staffAtClinicWhere(clinicId, "PROVIDER"), isActive: true },
         orderBy: { name: "asc" },
         select: { id: true, name: true, email: true },
       });

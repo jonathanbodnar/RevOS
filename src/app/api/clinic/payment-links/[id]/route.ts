@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { requireStringParams } from "@/lib/route-params";
 import { logAudit } from "@/lib/audit";
 
@@ -16,7 +16,8 @@ export async function DELETE(
   _req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  // Clinic-wide links are a clinic admin tool; providers send links from a patient's profile.
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 

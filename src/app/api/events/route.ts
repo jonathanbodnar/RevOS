@@ -12,6 +12,15 @@ const ACTIONS = [
   "ui.assign_clinic.error",
   "ui.customer_profile.tab",
   "ui.customer_notes.error",
+  // The clinic switcher (src/components/clinic-switcher.tsx); the switch
+  // itself is logged by the JWT callback as clinic_membership.switch.
+  "ui.clinic_switcher.open",
+  "ui.clinic_switcher.dismiss",
+  "ui.clinic_switcher.error",
+  // Admin → Users "Also works at" editor; saves are logged by its route.
+  "ui.admin_user_clinics.open",
+  "ui.admin_user_clinics.cancel",
+  "ui.admin_user_clinics.error",
 ] as const;
 
 const Body = z.object({
@@ -34,6 +43,7 @@ export async function POST(req: Request) {
   await logAudit({
     actorId: session.user.id,
     actorRole: session.user.originalRole,
+    clinicId: session.user.effectiveClinicId ?? null,
     action,
     targetType: target ? "Label" : null,
     targetId: target ?? null,

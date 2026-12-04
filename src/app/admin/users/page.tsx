@@ -1,5 +1,6 @@
 import { requireSuperAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
+import { logPageView } from "@/lib/page-view";
 import { UsersClient } from "./users-client";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ const ROLE_LABEL: Record<string, string> = {
 };
 
 export default async function AdminUsersPage() {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
   const [users, clinics, implementors] = await Promise.all([
     prisma.user.findMany({
       orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
@@ -24,7 +25,11 @@ export default async function AdminUsersPage() {
         email: true,
         role: true,
         isActive: true,
+        clinicId: true,
         clinic: { select: { name: true } },
+        clinicMemberships: {
+          select: { clinicId: true, role: true, clinic: { select: { name: true } } },
+        },
         _count: { select: { providerAssignments: true } },
         callCenterAccess: { select: { clinicId: true } },
         isCallDirector: true,
@@ -42,6 +47,10 @@ export default async function AdminUsersPage() {
       select: { id: true, name: true, isActive: true },
     }),
   ]);
+  await logPageView(session, "ui.admin_users.view", null, {
+    users: users.length,
+    multiClinic: users.filter((u) => u.clinicMemberships.length > 0).length,
+  });
 
   return (
     <div className="space-y-6">
@@ -52,7 +61,10 @@ export default async function AdminUsersPage() {
           and implementors. Providers see only the patients assigned to them;
           billing sees cross-clinic reporting; call center users work leads
           for the clinics you pick; implementors fill in the daily flash
-          report for the clinics you pick.
+          report for the clinics you pick. A clinic admin or provider who
+          works at more than one clinic keeps one login: add the other clinics
+          under their clinic, with their role at each, and they switch between
+          them in the sidebar.
         </p>
       </div>
       <UsersClient
@@ -65,7 +77,11 @@ export default async function AdminUsersPage() {
           role: u.role,
           roleLabel: ROLE_LABEL[u.role] ?? u.role,
           isActive: u.isActive,
+          clinicId: u.clinicId,
           clinicName: u.clinic?.name ?? null,
+          memberships: u.clinicMemberships
+            .map((m) => ({ clinicId: m.clinicId, clinicName: m.clinic.name, role: m.role }))
+            .sort((a, b) => a.clinicName.localeCompare(b.clinicName)),
           assignmentCount: u._count.providerAssignments,
           callCenterClinicIds: u.callCenterAccess.map((a) => a.clinicId),
           isCallDirector: u.isCallDirector,

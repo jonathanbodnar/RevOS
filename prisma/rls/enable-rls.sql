@@ -115,3 +115,18 @@ BEGIN
     USING (app_is_superuser())
     WITH CHECK (app_is_superuser());
 END $$;
+
+-- Multi-clinic logins (src/lib/clinic-membership.ts). ClinicMembership carries
+-- clinicId, but it is read ACROSS clinics by design: the NextAuth JWT callback
+-- checks a person's membership on every request before any clinic context
+-- exists, the clinic switcher lists all of a person's clinics, and Admin →
+-- Users edits them. Run those under withSuperuserContext before enabling RLS on
+-- this table.
+DO $$
+BEGIN
+  ALTER TABLE "ClinicMembership" ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE "ClinicMembership" FORCE ROW LEVEL SECURITY;
+  CREATE POLICY tenant_isolation ON "ClinicMembership"
+    USING (app_is_superuser() OR "clinicId" = app_current_clinic())
+    WITH CHECK (app_is_superuser() OR "clinicId" = app_current_clinic());
+END $$;

@@ -5,7 +5,7 @@ Every route in the app, grouped by area. Guards are defined in
 
 Guard legend:
 - **Super admin** = inline `getSession()` + `originalRole === "SUPER_ADMIN"` check.
-- **`requireSuperAdminApi`** / **`requireSuperAdminClinicApi`** / **`requireClinicApi`** = the `api-guard.ts` helpers.
+- **`requireSuperAdminApi`** / **`requireSuperAdminClinicApi`** / **`requireClinicApi`** / **`requireClinicAdminApi`** = the `api-guard.ts` helpers. Clinic guards scope by the session's active clinic and check the role there ([one login across clinics](./auth-and-tenancy.md#one-login-across-clinics)).
 - **Token (public)** = no session; access is gated by an unguessable `[token]` in the URL.
 - **Open** = no session and no token; input is validated and rate-limited per IP.
 - **Secret** = shared-secret / signature check (cron / webhooks).
@@ -49,7 +49,7 @@ Guard legend:
 | `/clinic/installments` | All payment schedules (installment plans). |
 | `/clinic/invoices` | Payment links (invoices) list + create. |
 | `/clinic/invoices/[id]` | Payment link detail. |
-| `/clinic/team` | Clinic team (clinic-admin users) management. |
+| `/clinic/team` | Clinic team (clinic-admin users) management. Lists admins who work here from another clinic too ("Managed by RevOS"; not editable here). Clinic admins only (`requireClinicAdminContext`). |
 | `/clinic/settings` | Clinic settings (logo, contact info). |
 
 ### Public — token-gated (`/pay/*`)
@@ -130,12 +130,12 @@ Guard legend:
 | GET | `/api/clinic/schedules/[id]` | `requireSuperAdminClinicApi` | Get a payment schedule. |
 | POST | `/api/clinic/schedules/[id]/cancel` | `requireSuperAdminClinicApi` | Cancel a schedule. |
 | POST | `/api/clinic/schedules/[id]/reschedule` | `requireSuperAdminClinicApi` | Reschedule a schedule. |
-| POST | `/api/clinic/payment-links` | `requireClinicApi` | Create a reusable payment link. |
-| DELETE | `/api/clinic/payment-links/[id]` | `requireClinicApi` | Disable a payment link. |
-| GET / POST | `/api/clinic/team` | `requireClinicApi` | List / add clinic team members. |
-| PATCH / DELETE | `/api/clinic/team/[id]` | `requireClinicApi` | Update / remove a team member. |
+| POST | `/api/clinic/payment-links` | `requireClinicAdminApi` | Create a reusable payment link. |
+| DELETE | `/api/clinic/payment-links/[id]` | `requireClinicAdminApi` | Disable a payment link. |
+| GET / POST | `/api/clinic/team` | `requireClinicAdminApi` | List / add clinic team members (list includes admins who work here through a membership). |
+| PATCH / DELETE | `/api/clinic/team/[id]` | `requireClinicAdminApi` | Update / remove a team member whose home is this clinic; 403 for a login that also works at other clinics. |
 | PATCH | `/api/clinic/settings` | Clinic-scoped (`getSession`) | Update clinic settings. |
-| POST / DELETE | `/api/clinic/settings/logo` | Clinic-scoped (`getSession`) | Upload / remove clinic logo. |
+| POST / DELETE | `/api/clinic/settings/logo` | `requireClinicAdminApi` | Upload / remove clinic logo. |
 
 ### `call-center/*` — call center (`SUPER_ADMIN` or `CALL_AGENT` with that clinic)
 Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed out,
@@ -163,6 +163,7 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | GET, POST | `/api/call-center/admin/numbers` | Super admin: search numbers / buy or attach one for a clinic. |
 | DELETE | `/api/call-center/admin/numbers/[id]` | Super admin: take a number off a clinic (stays in Telnyx). |
 | PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
+| PUT | `/api/admin/users/[id]/clinics` | Super admin: a clinic admin's or provider's home clinic and role, and the clinics they also work at with a role at each (`ClinicMembership`). Moving the home clinic needs `keepOldHome`. Audit: `clinic_membership.add` / `.remove` / `.role_set`, `user.home_clinic.set`. |
 | GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
 | GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
 | POST | `/api/call-center/events` | Call-center users: record a whitelisted tap or error (copy buttons, desk errors, the sheet sync card, the texting script and consent box, texting page errors). |
@@ -197,7 +198,7 @@ implementor isn't on. Page: `/flash?clinic=<id>&day=YYYY-MM-DD` (guard
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
 | POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row; set `SmsConsent` and send the opt-in confirmation. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
-| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows, `src/components/track.ts`). |
+| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows with the session's active clinic, `src/components/track.ts`), incl. `ui.clinic_switcher.open/dismiss/error` and `ui.admin_user_clinics.open/cancel/error`. |
 
 ### `sheet-sync/v1/*` — the clinic's Google Sheet (`Bearer` sync key)
 See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off key; 120 requests per key per 10 min.
@@ -230,7 +231,7 @@ See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off
 ### `auth/*`, `health/*`, `debug/*`
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
-| GET/POST | `/api/auth/[...nextauth]` | NextAuth | Sign-in / session endpoints. |
+| GET/POST | `/api/auth/[...nextauth]` | NextAuth | Sign-in / session endpoints. `POST /api/auth/session` with `{ data: { clinicId } }` (the clinic switcher's `update()`) switches a clinic admin's or provider's active clinic after the JWT callback checks the membership (`clinic_membership.switch` / `.switch_denied`). |
 | GET | `/api/health` | None | Liveness check. |
 
 ⚠️ The two flagged endpoints are unauthenticated by design for debugging and
