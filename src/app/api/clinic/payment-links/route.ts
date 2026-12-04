@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
 
@@ -52,7 +52,7 @@ const Body = z.object({
 });
 
 export async function POST(req: Request) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 

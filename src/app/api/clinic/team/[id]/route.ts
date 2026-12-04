@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 
@@ -17,7 +17,7 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const { id } = await params;
@@ -101,7 +101,7 @@ export async function DELETE(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 
