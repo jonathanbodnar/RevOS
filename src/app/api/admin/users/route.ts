@@ -27,6 +27,8 @@ export async function GET() {
       isActive: true,
       clinicId: true,
       clinic: { select: { name: true } },
+      // Other clinics a clinic admin or provider also works at.
+      clinicMemberships: { select: { clinicId: true, role: true } },
       _count: { select: { providerAssignments: true } },
       callCenterAccess: { select: { clinicId: true } },
       flashAccess: { select: { clinicId: true } },

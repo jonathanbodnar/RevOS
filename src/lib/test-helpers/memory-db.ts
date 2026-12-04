@@ -66,6 +66,12 @@ const SPECS: Record<string, ModelSpec> = {
   clinic: { defaults: () => ({ isActive: true, address: null, city: null, state: null, zip: null, phone: null }) },
   clinicPhoneNumber: { unique: [["e164"]], defaults: () => ({ isDefault: true }) },
   callRules: { key: "clinicId" },
+  user: {
+    unique: [["email"]],
+    defaults: () => ({ name: null, clinicId: null, isActive: true, lastClinicId: null }),
+  },
+  // @@id([userId, clinicId]); rows also get a generated `id`, which nothing reads.
+  clinicMembership: { unique: [["userId", "clinicId"]], defaults: () => ({ createdById: null }) },
 };
 
 let seq = 0;

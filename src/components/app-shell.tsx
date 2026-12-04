@@ -13,6 +13,7 @@ export function AppShell({
   children,
   session,
   clinicName,
+  clinicSwitcher,
   headerAction,
   hideChat,
 }: {
@@ -29,6 +30,8 @@ export function AppShell({
     };
   };
   clinicName?: string;
+  /** Shown in place of the clinic name for people who work at several clinics. */
+  clinicSwitcher?: React.ReactNode;
   headerAction?: React.ReactNode;
   /** The call desk needs the bottom-right corner; it has no use for the training assistant. */
   hideChat?: boolean;
@@ -53,7 +56,9 @@ export function AppShell({
             className="object-contain h-9 w-auto"
             priority
           />
-          {clinicName ? (
+          {clinicSwitcher ? (
+            clinicSwitcher
+          ) : clinicName ? (
             <div className="text-[11px] text-ink-subtle font-medium tracking-wide text-center mt-0.5">
               {clinicName}
             </div>

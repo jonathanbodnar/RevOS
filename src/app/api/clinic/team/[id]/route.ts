@@ -1,9 +1,23 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
+
+/**
+ * A login that also works at other clinics is changed only by a super admin
+ * (Admin → Users): a clinic admin resetting its password, email or access
+ * here would reach those other clinics too.
+ */
+async function sharedLoginError(userId: string): Promise<NextResponse | null> {
+  const others = await prisma.clinicMembership.count({ where: { userId } });
+  if (others === 0) return null;
+  return NextResponse.json(
+    { error: "This person also works at other clinics, so only RevOS can change their login." },
+    { status: 403 },
+  );
+}
 
 // Edit fields are all individually optional — the UI sends just the
 // fields that changed (e.g. only `password` when resetting a password).
@@ -17,7 +31,7 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const { id } = await params;
@@ -38,6 +52,8 @@ export async function PATCH(
   if (!member) {
     return NextResponse.json({ error: "Team member not found" }, { status: 404 });
   }
+  const shared = await sharedLoginError(id);
+  if (shared) return shared;
 
   const data: {
     name?: string;
@@ -101,7 +117,7 @@ export async function DELETE(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 
@@ -120,6 +136,8 @@ export async function DELETE(
   if (!member) {
     return NextResponse.json({ error: "Team member not found" }, { status: 404 });
   }
+  const shared = await sharedLoginError(id);
+  if (shared) return shared;
 
   await prisma.user.update({
     where: { id },

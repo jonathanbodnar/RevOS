@@ -68,6 +68,14 @@ model User {
   implementorId String?
   implementor   Implementor?  @relation(fields: [implementorId], references: [id], onDelete: SetNull)
 
+  // CLINIC_ADMIN / PROVIDER who also work at other clinics: one row per extra
+  // clinic, with their role there. clinicId + role above stay the HOME clinic
+  // and role, which counts as a membership without a row.
+  clinicMemberships ClinicMembership[]
+  // The clinic they last switched to; sign-in starts there while they still
+  // work there (checked), else at home. A hint only, so no foreign key.
+  lastClinicId      String?
+
   @@index([clinicId])
 }
 
@@ -148,6 +156,9 @@ model Clinic {
   connectLinks     ClinicConnectLink[]
   sheetSync        ClinicSheetSync?
   callGoals        CallGoal[]
+
+  // Staff whose home is another clinic but who also work here.
+  memberships      ClinicMembership[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -1336,4 +1347,28 @@ model SmsConsent {
   /// Replied STOP. The flags are kept; START clears this.
   optedOutAt   DateTime?
   updatedAt    DateTime  @updatedAt
+}
+
+// ============================================================================
+// One login across clinics. A CLINIC_ADMIN or PROVIDER who works at several
+// clinics signs in once and switches clinic; their role can differ per clinic.
+// See docs/auth-and-tenancy.md and src/lib/clinic-membership.ts.
+// ============================================================================
+
+/// A clinic a CLINIC_ADMIN or PROVIDER works at besides their home clinic
+/// (User.clinicId), with their role there. Super admins, billing, the call
+/// center and implementors never have rows here.
+model ClinicMembership {
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId    String
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// CLINIC_ADMIN or PROVIDER only (the admin route and a CHECK constraint enforce it).
+  role        Role
+  createdAt   DateTime @default(now())
+  /// The super admin who added it.
+  createdById String?
+
+  @@id([userId, clinicId])
+  @@index([clinicId])
 }

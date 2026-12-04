@@ -28,8 +28,10 @@ export async function requireAdmin() {
 }
 
 /**
- * Require a session with clinic context — either a clinic-admin, or a
- * super-admin who is currently impersonating a clinic.
+ * Require a session with clinic context — a clinic admin or provider (in
+ * their active clinic, which the JWT callback re-checks against their
+ * memberships on every request), or a super-admin who is currently
+ * impersonating a clinic.
  */
 export async function requireClinicContext() {
   const session = await requireSession();
@@ -54,7 +56,9 @@ export function isSuperAdmin(
 /**
  * Clinic context that EXCLUDES providers — for billing/admin surfaces inside a
  * clinic (transactions, subscriptions, team, settings) that providers must not
- * see. Providers are bounced to their overview.
+ * see. Providers are bounced to their overview. `originalRole` is the role at
+ * the ACTIVE clinic, so someone who is an admin at one clinic and a provider
+ * at another gets these pages only at the first.
  */
 export async function requireClinicAdminContext() {
   const ctx = await requireClinicContext();

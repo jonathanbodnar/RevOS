@@ -6,7 +6,13 @@ export type AppEvent =
   | "ui.assign_clinic.select"
   | "ui.assign_clinic.error"
   | "ui.customer_profile.tab"
-  | "ui.customer_notes.error";
+  | "ui.customer_notes.error"
+  | "ui.clinic_switcher.open"
+  | "ui.clinic_switcher.dismiss"
+  | "ui.clinic_switcher.error"
+  | "ui.admin_user_clinics.open"
+  | "ui.admin_user_clinics.cancel"
+  | "ui.admin_user_clinics.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

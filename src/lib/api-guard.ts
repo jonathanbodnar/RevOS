@@ -21,6 +21,8 @@ export function denyProvider(session: {
 /**
  * Require an authenticated session with clinic context. Returns a tuple of
  * `[session, clinicId]` on success, or a NextResponse to short-circuit.
+ * `clinicId` is the active clinic (or the impersonated one); the session's
+ * `originalRole` is the role there.
  */
 export async function requireClinicApi() {
   const session = await getSession();
@@ -37,6 +39,25 @@ export async function requireClinicApi() {
     };
   }
   return { session, clinicId };
+}
+
+/**
+ * Clinic context that EXCLUDES providers — the route twin of
+ * `requireClinicAdminContext`, for clinic-wide admin actions (team, settings,
+ * clinic payment links). Uses the role at the ACTIVE clinic.
+ */
+export async function requireClinicAdminApi() {
+  const guard = await requireClinicApi();
+  if ("error" in guard) return guard;
+  if (guard.session.user.originalRole === "PROVIDER") {
+    return {
+      error: NextResponse.json(
+        { error: "Only clinic admins can do this." },
+        { status: 403 },
+      ),
+    };
+  }
+  return guard;
 }
 
 /** Require a logged-in super admin (clinic impersonation not required). */
