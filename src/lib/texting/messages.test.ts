@@ -67,9 +67,9 @@ test("every kind of text follows the house rules, even for a long clinic name an
 test("the approved wording is used exactly", () => {
   assert.equal(
     OPT_IN_CONFIRMATION,
-    "Premier Wellness: You're signed up for texts from us. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.",
+    "Premier Wellness: You're now subscribed to our texts. Msg frequency varies. Msg & data rates may apply. Reply HELP for help. Reply STOP to opt out.",
   );
-  assert.equal(OPT_OUT_CONFIRMATION, "Premier Wellness: You're unsubscribed and will receive no more texts from us. Reply START to resubscribe.");
+  assert.equal(OPT_OUT_CONFIRMATION, "Premier Wellness: You have been unsubscribed and will receive no further messages. Reply START to resubscribe.");
   assert.equal(
     appointmentText("appt_booked", SHORT, APPT),
     "Premier Wellness: Your appointment at Oak Clinic is booked for Tuesday, Dec 8 at 2:30 PM. Address: 100 Main St, Dallas, TX 75201. Questions? Call (214) 555-0100. Reply STOP to opt out.",
