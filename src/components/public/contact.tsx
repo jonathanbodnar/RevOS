@@ -10,7 +10,7 @@ export function ContactOptions({ page, className }: { page: PublicPage; classNam
   const phone = SUPPORT_PHONE && (
     <>
       call{" "}
-      <TrackedLink href={`tel:${SUPPORT_PHONE}`} from={page} to="phone" className={className}>
+      <TrackedLink href={`tel:+1${SUPPORT_PHONE.replace(/\D/g, "")}`} from={page} to="phone" className={className}>
         {SUPPORT_PHONE}
       </TrackedLink>
     </>
