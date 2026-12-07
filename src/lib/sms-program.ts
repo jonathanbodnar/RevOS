@@ -12,11 +12,11 @@ export const OPT_IN_PATH = "/text-reminders";
 export const PRIVACY_PATH = "/privacy";
 export const TERMS_PATH = "/terms";
 
-// The support phone and email that HELP replies and the policies point to.
-// Until they're set, the pages tell people to reply HELP instead. Set both
-// before the Telnyx campaign is submitted: its HELP message quotes them.
-export const SUPPORT_PHONE: string | null = null;
-export const SUPPORT_EMAIL: string | null = null;
+// The support phone and email that HELP replies and the policies point to
+// (JB, 2026-12-07). The Telnyx campaign's HELP message quotes them, so change
+// both places together.
+export const SUPPORT_PHONE: string | null = "(951) 392-7402";
+export const SUPPORT_EMAIL: string | null = "lisa@revosplatform.com";
 
 export const APPOINTMENT_FREQUENCY = "usually 2 to 5 texts per appointment";
 export const MARKETING_FREQUENCY = "up to 4 texts a month";
