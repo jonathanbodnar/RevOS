@@ -12,6 +12,8 @@ type Result = {
   clinic: string | null;
   clinicId: string | null;
   isActive: boolean;
+  /** "Card •••• 9492, exp 04/28" when a saved card matched the search. */
+  card?: string | null;
 };
 
 export function GlobalCustomerSearch() {
@@ -73,7 +75,7 @@ export function GlobalCustomerSearch() {
     <div className="space-y-3">
       <input
         className="input max-w-xl"
-        placeholder="Search all clinics by name, email, or phone…"
+        placeholder="Search all clinics by name, email, phone, or card last 4…"
         value={q}
         onChange={(e) => setQ(e.target.value)}
         autoFocus
@@ -119,7 +121,10 @@ export function GlobalCustomerSearch() {
             )}
             {results.map((r) => (
               <tr key={r.id} className={r.isActive ? undefined : "opacity-60"}>
-                <td className="font-medium text-slate-900">{r.label}</td>
+                <td className="font-medium text-slate-900">
+                  {r.label}
+                  {r.card && <div className="text-xs font-normal text-slate-500 mt-0.5">{r.card}</div>}
+                </td>
                 <td className="text-slate-600">{r.clinic ?? "—"}</td>
                 <td className="text-slate-600">{r.email ?? "—"}</td>
                 <td className="text-slate-600">{r.phone ?? "—"}</td>

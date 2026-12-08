@@ -5,6 +5,9 @@ import { formatDate } from "@/lib/format";
 import { toCsv } from "@/lib/csv";
 import { DownloadCsvButton } from "@/components/download-csv-button";
 import { customerScopeWhere } from "@/lib/roles";
+import { cardLastFour, cardMatchLabel, customersByCard, type CardMatch } from "@/lib/card-search";
+import { logAudit } from "@/lib/audit";
+import { logPageView } from "@/lib/page-view";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +24,13 @@ export default async function CustomersPage({
   const digits = q.replace(/\D+/g, "");
   // Providers only see their assigned patients; clinic admins see the clinic.
   const scope = customerScopeWhere(session.user, clinicId);
-  const customers = await prisma.customer.findMany({
+  // "9492", "x9492", "card ending 9492": also match saved cards (current or
+  // removed) in the same scope.
+  const last4 = q ? cardLastFour(q) : null;
+  const cardMatches = last4
+    ? await customersByCard(last4, { customerWhere: scope, take: 200 })
+    : new Map<string, CardMatch>();
+  const found = await prisma.customer.findMany({
     where: {
       ...scope,
       ...(showInactive ? {} : { isActive: true }),
@@ -32,6 +41,7 @@ export default async function CustomersPage({
               { lastName: { contains: q, mode: "insensitive" } },
               { email: { contains: q, mode: "insensitive" } },
               ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : []),
+              ...(cardMatches.size ? [{ id: { in: [...cardMatches.keys()] } }] : []),
             ],
           }
         : {}),
@@ -39,6 +49,28 @@ export default async function CustomersPage({
     orderBy: { createdAt: "desc" },
     include: { _count: { select: { charges: true, paymentMethods: true } } },
   });
+  // Card matches first: a four-digit search is usually a card off a statement.
+  const customers = [...found.filter((c) => cardMatches.has(c.id)), ...found.filter((c) => !cardMatches.has(c.id))];
+
+  await logPageView(session, "ui.clinic_customers.view", { targetType: "Clinic", targetId: clinicId, clinicId }, {
+    searched: !!q,
+    byCard: !!last4,
+    cardMatches: cardMatches.size,
+    showInactive,
+    rows: customers.length,
+  });
+  if (q) {
+    // A patient search is a PHI access: log it (the query's length, never the text).
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: "customer.search",
+      targetType: "Customer",
+      targetId: null,
+      metadata: { queryLength: q.length, byCard: !!last4 },
+    });
+  }
 
   const csv = toCsv(
     [
@@ -73,8 +105,8 @@ export default async function CustomersPage({
             <input
               name="q"
               defaultValue={q}
-              className="input w-56"
-              placeholder="Search name, email, phone"
+              className="input w-64"
+              placeholder="Search name, email, phone, card last 4"
             />
             {showInactive && <input type="hidden" name="showInactive" value="1" />}
             <button type="submit" className="btn-secondary text-sm">
@@ -130,6 +162,9 @@ export default async function CustomersPage({
                     {[c.firstName, c.lastName].filter(Boolean).join(" ") ||
                       "Unnamed"}
                   </Link>
+                  {cardMatches.has(c.id) && (
+                    <div className="text-xs text-slate-500 mt-0.5">{cardMatchLabel(cardMatches.get(c.id)!)}</div>
+                  )}
                 </td>
                 <td className="text-slate-600">{c.email || "—"}</td>
                 <td className="text-slate-600">{c.phone || "—"}</td>
