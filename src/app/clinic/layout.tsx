@@ -1,6 +1,8 @@
 import { requireClinicContext } from "@/lib/session";
 import { AppShell } from "@/components/app-shell";
+import { ClinicSwitcher } from "@/components/clinic-switcher";
 import { prisma } from "@/lib/prisma";
+import { isMembershipRole, userClinics } from "@/lib/clinic-membership";
 import { ImpersonationBanner } from "../admin/impersonation-banner";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +14,15 @@ export default async function ClinicLayout({
 }) {
   const { session, clinicId } = await requireClinicContext();
   const clinic = await prisma.clinic.findUnique({ where: { id: clinicId } });
+  // `originalRole` is the role at the ACTIVE clinic: someone who is an admin
+  // at one clinic and a provider at another gets the provider workspace here.
   const isProvider = session.user.originalRole === "PROVIDER";
+  // Clinic admins and providers who work at more than one clinic get a
+  // switcher (super admins switch by impersonating instead).
+  const clinics =
+    !session.user.impersonating && isMembershipRole(session.user.homeRole)
+      ? await userClinics(session.user.id)
+      : [];
 
   // Providers get a clinical-only workspace: their assigned patients and
   // training. No billing tables, clinic-wide payment links, team, or settings.
@@ -50,6 +60,11 @@ export default async function ClinicLayout({
       nav={nav}
       session={session}
       clinicName={clinic?.name}
+      clinicSwitcher={
+        clinics.length > 1 ? (
+          <ClinicSwitcher clinics={clinics} activeClinicId={clinicId} />
+        ) : undefined
+      }
       banner={<ImpersonationBanner impersonating={session.user.impersonating} />}
     >
       {children}

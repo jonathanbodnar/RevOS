@@ -37,6 +37,31 @@ see [HHS cloud guidance](https://www.hhs.gov/hipaa/for-professionals/special-top
 Full note history/signing should also be evaluated for the intended clinical
 record workflow and applicable recordkeeping requirements.
 
+## Access control: one login across clinics
+
+A clinic admin or provider who works at several clinics has one login and
+acts in ONE clinic at a time, with their role at that clinic
+([`auth-and-tenancy.md`](./auth-and-tenancy.md#one-login-across-clinics)).
+What keeps each clinic's patients to its own staff:
+
+- Every clinic-scoped query and guard uses the active clinic
+  (`effectiveClinicId`) and the role there (`originalRole`), so a provider at
+  Beta sees only their assigned patients **at Beta**, even if they are an
+  admin at Alpha. `customerScopeWhere` adds the clinic to every customer read.
+- The active clinic is chosen by the person but set only by the server: the
+  JWT callback checks the `ClinicMembership` row on every request. A clinic
+  they don't work at is refused (`clinic_membership.switch_denied`), and a
+  removed membership ends on their next request.
+- Only super admins grant or remove clinics (Admin → Users), and each change
+  is audit-logged under the clinic it affects (`clinic_membership.add` /
+  `.remove` / `.role_set`, `user.home_clinic.set`), so a clinic's audit log
+  shows who gained or lost access there. A clinic admin can't reset the
+  password of, or remove, a login shared with other clinics.
+- Read logging is unchanged: `customer.view` rows carry the clinic the
+  patient was opened in (the active clinic), and each switch is logged
+  (`clinic_membership.switch`, from → to).
+- Tests: `src/lib/clinic-membership.test.ts`.
+
 ## 1. Configuration (env vars)
 
 Set these in the Railway environment. All are optional — each feature is a
@@ -159,7 +184,8 @@ never names or notes.
 
 ## 8. Audit (built)
 
-Writes and now **reads** are logged: patient-profile views (`customer.view`),
-cross-clinic search (`customer.search`), login/logout (`auth.login`/`auth.logout`),
-plus all mutations. Clinic admins see their own clinic's log at
+Writes and now **reads** are logged: patient-profile views (`customer.view`,
+with the active clinic's id), cross-clinic search (`customer.search`),
+login/logout (`auth.login`/`auth.logout`), clinic switches
+(`clinic_membership.switch`), plus all mutations. Clinic admins see their own clinic's log at
 `/clinic/audit`; super admins see everything at `/admin/audit`.

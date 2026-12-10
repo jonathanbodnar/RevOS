@@ -62,8 +62,11 @@ RevOS/
 
 ## 4. Mental model (the four subsystems)
 
-1. **Tenancy & auth** — `SUPER_ADMIN` vs `CLINIC_ADMIN`. Super admins can
-   *impersonate* a clinic (audit-logged) to operate inside its workspace. See
+1. **Tenancy & auth** — `SUPER_ADMIN` vs `CLINIC_ADMIN` / `PROVIDER`. Super
+   admins can *impersonate* a clinic (audit-logged) to operate inside its
+   workspace. A clinic admin or provider who works at several clinics has one
+   login with a role per clinic (`ClinicMembership`); the session acts in one
+   active clinic at a time and every guard uses the role there. See
    [`docs/auth-and-tenancy.md`](./docs/auth-and-tenancy.md).
 2. **Payments** — a thin REST client (`src/lib/lunarpay.ts`) over the single
    LunarPay merchant; Fortis Elements tokenizes cards client-side. Concepts:
@@ -92,9 +95,10 @@ RevOS/
 | File | Responsibility |
 | --- | --- |
 | `prisma.ts` | Prisma client singleton. |
-| `auth.ts` | NextAuth config; JWT ↔ session shape; impersonation encoding. |
-| `session.ts` | Server-component guards: `requireSession` / `requireSuperAdmin` / `requireClinicContext`. |
-| `api-guard.ts` | Route-handler guards: `requireClinicApi` / `requireSuperAdminApi` / `requireSuperAdminClinicApi`. |
+| `auth.ts` | NextAuth config; JWT ↔ session shape; impersonation encoding; active clinic + role. |
+| `clinic-membership.ts` | One login across clinics: re-checks the active clinic on every request (`refreshClinicScope`), the switcher's clinic list, providers/admins at a clinic (`staffAtClinicWhere`). |
+| `session.ts` | Server-component guards: `requireSession` / `requireSuperAdmin` / `requireClinicContext` / `requireClinicAdminContext`. |
+| `api-guard.ts` | Route-handler guards: `requireClinicApi` / `requireClinicAdminApi` / `requireSuperAdminApi` / `requireSuperAdminClinicApi`. |
 | `route-params.ts` | `requireStringParams` — validates `[id]` path params before Prisma queries. |
 | `validators.ts` | Zod email validators. |
 | `lunarpay.ts` | LunarPay REST client (all payment endpoints). |

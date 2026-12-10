@@ -9,6 +9,8 @@ type Member = {
   email: string;
   isActive: boolean;
   createdAt: string;
+  /** Set when this login is shared with other clinics; RevOS manages it. */
+  elsewhere: string | null;
 };
 
 export function TeamClient({
@@ -176,6 +178,11 @@ export function TeamClient({
                   {m.id === currentUserId && (
                     <span className="ml-2 badge-indigo text-xs">You</span>
                   )}
+                  {m.elsewhere && (
+                    <span className="block text-xs font-normal text-slate-400 mt-0.5">
+                      {m.elsewhere}
+                    </span>
+                  )}
                 </td>
                 <td className="text-slate-600">{m.email}</td>
                 <td>
@@ -185,25 +192,29 @@ export function TeamClient({
                 </td>
                 <td className="text-slate-500 text-xs">{m.createdAt}</td>
                 <td className="text-right pr-4">
-                  <div className="inline-flex gap-1 items-center">
-                    {m.isActive && (
-                      <button
-                        className="btn-ghost text-xs"
-                        onClick={() => setEditingMember(m)}
-                      >
-                        Edit
-                      </button>
-                    )}
-                    {m.id !== currentUserId && m.isActive && (
-                      <button
-                        className="btn-ghost text-red-600 hover:bg-red-50 text-xs disabled:opacity-40"
-                        disabled={removingId === m.id}
-                        onClick={() => handleRemove(m.id, m.email)}
-                      >
-                        {removingId === m.id ? "Removing…" : "Remove"}
-                      </button>
-                    )}
-                  </div>
+                  {m.elsewhere ? (
+                    <span className="text-xs text-slate-400">Managed by RevOS</span>
+                  ) : (
+                    <div className="inline-flex gap-1 items-center">
+                      {m.isActive && (
+                        <button
+                          className="btn-ghost text-xs"
+                          onClick={() => setEditingMember(m)}
+                        >
+                          Edit
+                        </button>
+                      )}
+                      {m.id !== currentUserId && m.isActive && (
+                        <button
+                          className="btn-ghost text-red-600 hover:bg-red-50 text-xs disabled:opacity-40"
+                          disabled={removingId === m.id}
+                          onClick={() => handleRemove(m.id, m.email)}
+                        >
+                          {removingId === m.id ? "Removing…" : "Remove"}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </td>
               </tr>
             ))}

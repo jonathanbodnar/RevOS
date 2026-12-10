@@ -21,6 +21,8 @@ export function denyProvider(session: {
 /**
  * Require an authenticated session with clinic context. Returns a tuple of
  * `[session, clinicId]` on success, or a NextResponse to short-circuit.
+ * `clinicId` is the active clinic (or the impersonated one); the session's
+ * `originalRole` is the role there.
  */
 export async function requireClinicApi() {
   const session = await getSession();

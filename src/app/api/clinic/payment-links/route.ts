@@ -52,6 +52,7 @@ const Body = z.object({
 });
 
 export async function POST(req: Request) {
+  // Clinic-wide links are a clinic admin tool; providers send links from a patient's profile.
   const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;

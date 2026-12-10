@@ -52,3 +52,21 @@ test("one user is limited to 120 events a minute", async () => {
   assert.equal(codes.filter((c) => c === 204).length, 120);
   assert.equal(codes.at(-1), 429);
 });
+
+test("clinic switcher and Admin → Users clinic editor events are recorded with the active clinic", async () => {
+  mock.method(nextAuth, "getServerSession", async () => ({
+    user: { id: "u-events-switch", originalRole: "PROVIDER", effectiveClinicId: "clinic-b" },
+  }));
+  for (const action of [
+    "ui.clinic_switcher.open",
+    "ui.clinic_switcher.dismiss",
+    "ui.clinic_switcher.error",
+    "ui.admin_user_clinics.open",
+    "ui.admin_user_clinics.cancel",
+    "ui.admin_user_clinics.error",
+  ]) {
+    assert.equal((await event(request({ action, target: "clinic-b" }))).status, 204, action);
+  }
+  assert.equal(rows.length, 6);
+  assert.ok(rows.every((r) => r.clinicId === "clinic-b"));
+});

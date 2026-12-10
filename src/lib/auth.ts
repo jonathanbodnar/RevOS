@@ -7,6 +7,7 @@ import { securityAlert } from "./security-alert";
 import { decryptSecret } from "./encryption";
 import { verifyTotp } from "./totp";
 import type { AppRole } from "./roles";
+import { isMembershipRole, refreshClinicScope } from "./clinic-membership";
 
 // In-process failed-login counter, used only to ALERT on likely brute force —
 // NOT to hard-lock the account. A hard per-email lock would let anyone who
@@ -34,6 +35,10 @@ function recordLoginFail(email: string): number {
  * A super-admin can "impersonate" a clinic. We store the clinicId they're
  * currently scoped to in the JWT so their view behaves like a clinic-admin
  * of that clinic, without losing the ability to step back out.
+ *
+ * A clinic admin or provider who works at several clinics acts in one at a
+ * time (the active clinic, picked in the clinic switcher), with their role
+ * THERE as `role`/`originalRole` — see src/lib/clinic-membership.ts.
  */
 declare module "next-auth" {
   interface Session {
@@ -41,10 +46,14 @@ declare module "next-auth" {
       id: string;
       email: string;
       name?: string | null;
+      // The role every guard checks: the role at the active clinic for a
+      // clinic admin or provider; the stored role for everyone else.
       role: AppRole;
+      // The HOME clinic and role (User.clinicId / User.role).
       clinicId: string | null;
-      // When a super-admin is impersonating, effectiveClinicId is set and
-      // originalRole === "SUPER_ADMIN".
+      homeRole: AppRole;
+      // The clinic in scope: the active clinic, or the impersonated clinic
+      // for a super admin (then originalRole === "SUPER_ADMIN").
       effectiveClinicId: string | null;
       impersonating: boolean;
       originalRole: AppRole;
@@ -55,9 +64,14 @@ declare module "next-auth" {
 declare module "next-auth/jwt" {
   interface JWT {
     uid?: string;
+    // Home role and clinic.
     role?: AppRole;
     clinicId?: string | null;
     impersonatingClinicId?: string | null;
+    // Clinic admins and providers: the clinic they act in and their role
+    // there. Re-checked against the database on every request.
+    activeClinicId?: string | null;
+    activeRole?: AppRole | null;
   }
 }
 
@@ -124,47 +138,72 @@ export const authOptions: NextAuthOptions = {
           name: user.name ?? undefined,
           role: user.role as AppRole,
           clinicId: user.clinicId,
+          lastClinicId: user.lastClinicId,
         } as never;
       },
     }),
   ],
   callbacks: {
     async jwt({ token, user, trigger, session }) {
+      // Where a clinic admin or provider starts: their last clinic, if they
+      // still work there (checked in refreshClinicScope).
+      let startAt: string | null | undefined;
       if (user) {
         const u = user as unknown as {
           id: string;
           role: AppRole;
           clinicId: string | null;
+          lastClinicId?: string | null;
         };
         token.uid = u.id;
         token.role = u.role;
         token.clinicId = u.clinicId;
         token.impersonatingClinicId = null;
+        token.activeClinicId = null;
+        token.activeRole = null;
+        startAt = u.lastClinicId ?? null;
       }
-      // Allow the client to call `update({ impersonatingClinicId })`.
-      if (trigger === "update" && session) {
-        if ("impersonatingClinicId" in session) {
+      let switchTo: unknown;
+      if (trigger === "update" && session && typeof session === "object") {
+        // Super admins: `update({ impersonatingClinicId })` starts or stops
+        // impersonating (the start route checked and logged it).
+        if ("impersonatingClinicId" in session && token.role === "SUPER_ADMIN") {
           token.impersonatingClinicId =
             (session as { impersonatingClinicId?: string | null })
               .impersonatingClinicId ?? null;
         }
+        // Clinic admins and providers: `update({ clinicId })` from the clinic
+        // switcher. Only a request; refreshClinicScope decides.
+        if ("clinicId" in session) {
+          switchTo = (session as { clinicId?: unknown }).clinicId;
+        }
       }
+      // Every request: re-check the active clinic against the database.
+      await refreshClinicScope(token, { switchTo, startAt });
       return token;
     },
     async session({ session, token }): Promise<Session> {
-      const role = (token.role as AppRole) || "CLINIC_ADMIN";
+      const homeRole = (token.role as AppRole) || "CLINIC_ADMIN";
       const ownClinicId = (token.clinicId as string | null) ?? null;
+      // Clinic admins and providers act in their active clinic with their
+      // role there; the jwt callback just checked both against the database.
+      const clinicUser = isMembershipRole(homeRole);
+      const role: AppRole =
+        clinicUser && isMembershipRole(token.activeRole) ? token.activeRole : homeRole;
+      const activeClinicId =
+        clinicUser && token.activeClinicId ? token.activeClinicId : ownClinicId;
       const impersonating =
-        role === "SUPER_ADMIN" && !!token.impersonatingClinicId;
+        homeRole === "SUPER_ADMIN" && !!token.impersonatingClinicId;
       session.user = {
         id: (token.uid as string) || "",
         email: session.user?.email || "",
         name: session.user?.name,
         role,
         clinicId: ownClinicId,
+        homeRole,
         effectiveClinicId: impersonating
           ? (token.impersonatingClinicId as string)
-          : ownClinicId,
+          : activeClinicId,
         impersonating,
         originalRole: role,
       };

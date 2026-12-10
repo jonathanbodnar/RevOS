@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicAdminApi } from "@/lib/api-guard";
+import { staffAtClinicWhere } from "@/lib/clinic-membership";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 
@@ -11,13 +12,14 @@ const Body = z.object({
   password: z.string().min(8).max(128),
 });
 
+// Providers never manage the team (requireClinicAdminApi), at any clinic.
 export async function GET() {
   const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { clinicId } = guard;
 
   const members = await prisma.user.findMany({
-    where: { clinicId, role: "CLINIC_ADMIN" },
+    where: staffAtClinicWhere(clinicId, "CLINIC_ADMIN"),
     orderBy: { createdAt: "asc" },
     select: {
       id: true,

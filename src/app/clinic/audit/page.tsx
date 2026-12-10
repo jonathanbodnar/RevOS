@@ -14,7 +14,9 @@ export default async function ClinicAuditPage() {
   if (session.user.originalRole === "PROVIDER") redirect("/clinic");
 
   const logs = await prisma.auditLog.findMany({
-    where: { clinicId },
+    // "ui.*" rows are page views and taps recorded for telemetry (stamped with
+    // the active clinic). They'd push real activity off this page.
+    where: { clinicId, action: { not: { startsWith: "ui." } } },
     orderBy: { createdAt: "desc" },
     take: 200,
   });

@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { roleAtClinic } from "./clinic-membership";
 
 /**
  * A clinic's default provider (`Clinic.defaultProviderId`).
@@ -15,8 +16,9 @@ import { prisma } from "./prisma";
 
 /**
  * The clinic's default provider, if it is still an active PROVIDER at that
- * clinic. A provider who was deactivated or moved keeps the setting until
- * someone changes it, but stops receiving patients.
+ * clinic (their home clinic, or a clinic they also work at as a provider). A
+ * provider who was deactivated, moved or removed from the clinic keeps the
+ * setting until someone changes it, but stops receiving patients.
  */
 export async function activeDefaultProvider(
   clinicId: string,
@@ -25,7 +27,15 @@ export async function activeDefaultProvider(
     where: { id: clinicId },
     select: {
       defaultProvider: {
-        select: { id: true, name: true, email: true, role: true, isActive: true, clinicId: true },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          isActive: true,
+          clinicId: true,
+          clinicMemberships: { where: { clinicId }, select: { clinicId: true, role: true } },
+        },
       },
     },
   });
@@ -34,12 +44,20 @@ export async function activeDefaultProvider(
   return { id: p.id, name: p.name, email: p.email };
 }
 
-/** Whether a user can be (or still is) a clinic's default provider. */
+/**
+ * Whether a user can be (or still is) a clinic's default provider: active,
+ * and a provider at that clinic (pass their memberships there, if any).
+ */
 export function isUsableDefault(
-  user: { role: string; isActive: boolean; clinicId: string | null },
+  user: {
+    role: string;
+    isActive: boolean;
+    clinicId: string | null;
+    clinicMemberships?: { clinicId: string; role: string }[];
+  },
   clinicId: string,
 ): boolean {
-  return user.role === "PROVIDER" && user.isActive && user.clinicId === clinicId;
+  return user.isActive && roleAtClinic(user, clinicId) === "PROVIDER";
 }
 
 /**

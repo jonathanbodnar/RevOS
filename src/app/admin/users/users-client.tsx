@@ -2,6 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { trackEvent } from "@/components/track";
+
+type ClinicRole = "CLINIC_ADMIN" | "PROVIDER";
+type Membership = { clinicId: string; clinicName: string; role: string };
 
 type UserRow = {
   id: string;
@@ -10,13 +14,23 @@ type UserRow = {
   role: string;
   roleLabel: string;
   isActive: boolean;
+  clinicId: string | null;
   clinicName: string | null;
+  /** Other clinics a clinic admin or provider also works at. */
+  memberships: Membership[];
   assignmentCount: number;
   callCenterClinicIds: string[];
   isCallDirector: boolean;
   flashClinicIds: string[];
   implementorId: string | null;
 };
+
+const CLINIC_ROLES: { value: ClinicRole; label: string }[] = [
+  { value: "CLINIC_ADMIN", label: "Clinic admin" },
+  { value: "PROVIDER", label: "Provider" },
+];
+const clinicRoleLabel = (role: string) => CLINIC_ROLES.find((r) => r.value === role)?.label ?? role;
+const isClinicRole = (role: string): role is ClinicRole => role === "CLINIC_ADMIN" || role === "PROVIDER";
 
 const ROLES = [
   { value: "CLINIC_ADMIN", label: "Clinic admin" },
@@ -51,6 +65,7 @@ export function UsersClient({
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; clinicIds: string[]; isCallDirector: boolean } | null>(null);
   const [editingFlash, setEditingFlash] = useState<{ id: string; clinicIds: string[]; implementorId: string } | null>(null);
+  const [editingClinics, setEditingClinics] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const needsClinic = form.role === "CLINIC_ADMIN" || form.role === "PROVIDER";
   const isAgent = form.role === "CALL_AGENT";
@@ -348,6 +363,38 @@ export function UsersClient({
                           <span className="text-xs text-slate-400 ml-1">Edit</span>
                         </button>
                       )
+                    ) : isClinicRole(u.role) && u.clinicId ? (
+                      editingClinics === u.id ? (
+                        <ClinicsEditor
+                          user={u}
+                          clinics={clinics}
+                          onCancel={() => {
+                            trackEvent("ui.admin_user_clinics.cancel", { target: u.id });
+                            setEditingClinics(null);
+                          }}
+                          onSaved={() => {
+                            setEditingClinics(null);
+                            startTransition(() => router.refresh());
+                          }}
+                        />
+                      ) : (
+                        <button
+                          className="text-left hover:underline"
+                          onClick={() => {
+                            trackEvent("ui.admin_user_clinics.open", { target: u.id });
+                            setEditingClinics(u.id);
+                          }}
+                        >
+                          {u.clinicName || "—"}
+                          {u.memberships.length > 0 && <span className="text-xs text-slate-400 ml-1">(home)</span>}
+                          {u.memberships.map((m) => (
+                            <span key={m.clinicId} className="block text-xs text-slate-500 mt-0.5">
+                              Also {m.clinicName} · {clinicRoleLabel(m.role)}
+                            </span>
+                          ))}
+                          <span className="block text-xs text-slate-400 mt-0.5">Edit clinics</span>
+                        </button>
+                      )
                     ) : (
                       u.clinicName || "—"
                     )}
@@ -372,6 +419,197 @@ export function UsersClient({
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A clinic admin's or provider's clinics: the home clinic and role, and the
+ * clinics they also work at with a role at each. Saving replaces the list
+ * (PUT /api/admin/users/[id]/clinics); the person sees the change on their
+ * next page load and switches clinics in their sidebar.
+ */
+function ClinicsEditor({
+  user,
+  clinics,
+  onCancel,
+  onSaved,
+}: {
+  user: UserRow;
+  clinics: { id: string; name: string }[];
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const oldHome = user.clinicId ?? "";
+  const [homeClinicId, setHomeClinicId] = useState(oldHome);
+  const [homeRole, setHomeRole] = useState<ClinicRole>(isClinicRole(user.role) ? user.role : "PROVIDER");
+  const [keepOldHome, setKeepOldHome] = useState(false);
+  const [list, setList] = useState<{ clinicId: string; role: ClinicRole }[]>(
+    user.memberships.map((m) => ({ clinicId: m.clinicId, role: isClinicRole(m.role) ? m.role : "PROVIDER" })),
+  );
+  const [addId, setAddId] = useState("");
+  const [addRole, setAddRole] = useState<ClinicRole>("PROVIDER");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Names for every clinic shown, including inactive ones they still work at.
+  const names = new Map(clinics.map((c) => [c.id, c.name]));
+  if (user.clinicId && user.clinicName) names.set(user.clinicId, user.clinicName);
+  for (const m of user.memberships) names.set(m.clinicId, m.clinicName);
+  const nameOf = (id: string) => names.get(id) ?? "Unknown clinic";
+  const homeOptions = clinics.some((c) => c.id === oldHome) ? clinics : [{ id: oldHome, name: nameOf(oldHome) }, ...clinics];
+
+  const homeMoved = homeClinicId !== oldHome;
+  // The new home counts on its own, and the old one follows the checkbox.
+  const others = list.filter((m) => m.clinicId !== homeClinicId && !(homeMoved && m.clinicId === oldHome));
+  const addable = clinics.filter((c) => c.id !== homeClinicId && c.id !== oldHome && !others.some((m) => m.clinicId === c.id));
+
+  function pickHome(id: string) {
+    setHomeClinicId(id);
+    // Moving home to a clinic they already work at keeps their role there.
+    const there = list.find((m) => m.clinicId === id);
+    if (there) setHomeRole(there.role);
+    else if (id === oldHome && isClinicRole(user.role)) setHomeRole(user.role);
+  }
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    const res = await fetch(`/api/admin/users/${user.id}/clinics`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        homeClinicId,
+        homeRole,
+        keepOldHome: homeMoved ? keepOldHome : undefined,
+        clinics: others,
+      }),
+    }).catch(() => null);
+    setBusy(false);
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Could not save clinics.";
+      setError(message);
+      trackEvent("ui.admin_user_clinics.error", { target: user.id, detail: message });
+      return;
+    }
+    onSaved();
+  }
+
+  const roleSelect = (value: ClinicRole, onChange: (r: ClinicRole) => void, label: string) => (
+    <select
+      aria-label={label}
+      className="input !w-auto !py-1 !px-2 text-xs"
+      value={value}
+      onChange={(e) => onChange(e.target.value as ClinicRole)}
+    >
+      {CLINIC_ROLES.map((r) => (
+        <option key={r.value} value={r.value}>
+          {r.label}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <div className="space-y-3 min-w-[300px]">
+      <div>
+        <label className="label">Home clinic</label>
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Home clinic"
+            className="input !py-1 !px-2 text-xs"
+            value={homeClinicId}
+            onChange={(e) => pickHome(e.target.value)}
+          >
+            {homeOptions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {roleSelect(homeRole, setHomeRole, "Role at home clinic")}
+        </div>
+        {homeMoved && (
+          <label className="flex items-start gap-2 text-xs text-ink mt-2">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={keepOldHome}
+              onChange={(e) => setKeepOldHome(e.target.checked)}
+            />
+            <span>
+              Keep {nameOf(oldHome)} as a clinic they also work at ({clinicRoleLabel(user.role)})
+              <span className="block text-slate-500">
+                Unticked, they lose access to {nameOf(oldHome)} on their next page load.
+              </span>
+            </span>
+          </label>
+        )}
+      </div>
+
+      <div>
+        <label className="label">Also works at</label>
+        {others.length === 0 && <p className="text-xs text-slate-400">No other clinics.</p>}
+        <div className="space-y-1">
+          {others.map((m) => (
+            <div key={m.clinicId} className="flex items-center gap-2">
+              <span className="flex-1 min-w-0 truncate text-sm">{nameOf(m.clinicId)}</span>
+              {roleSelect(
+                m.role,
+                (r) => setList(list.map((x) => (x.clinicId === m.clinicId ? { ...x, role: r } : x))),
+                `Role at ${nameOf(m.clinicId)}`,
+              )}
+              <button
+                type="button"
+                className="text-xs text-red-600 hover:underline"
+                onClick={() => setList(list.filter((x) => x.clinicId !== m.clinicId))}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+        {addable.length > 0 && (
+          <div className="flex items-center gap-2 mt-2">
+            <select
+              aria-label="Add a clinic"
+              className="input !py-1 !px-2 text-xs"
+              value={addId}
+              onChange={(e) => setAddId(e.target.value)}
+            >
+              <option value="">Add a clinic…</option>
+              {addable.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {roleSelect(addRole, setAddRole, "Role at the added clinic")}
+            <button
+              type="button"
+              className="btn-secondary !py-1 !px-3 text-xs"
+              disabled={!addId}
+              onClick={() => {
+                setList([...list.filter((x) => x.clinicId !== addId), { clinicId: addId, role: addRole }]);
+                setAddId("");
+              }}
+            >
+              Add
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <p className="text-xs text-red-600">{error}</p>}
+      <div className="flex gap-2">
+        <button className="btn-primary !py-1 !px-3 text-xs" onClick={save} disabled={busy}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+        <button className="btn-ghost !py-1 !px-3 text-xs" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
       </div>
     </div>
   );

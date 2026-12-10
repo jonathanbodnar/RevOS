@@ -16,6 +16,7 @@ export async function DELETE(
   _req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
+  // Clinic-wide links are a clinic admin tool; providers send links from a patient's profile.
   const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
