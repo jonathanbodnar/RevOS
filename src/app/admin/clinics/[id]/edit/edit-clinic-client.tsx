@@ -3,9 +3,15 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 
+type Provider = { id: string; name: string | null; email: string };
+
 export function EditClinicClient({
   clinic,
+  providers,
+  defaultProvider,
 }: {
+  providers: Provider[];
+  defaultProvider: { providerId: string | null; unassignedCount: number; patientCount: number };
   clinic: {
     id: string;
     name: string;
@@ -204,6 +210,13 @@ export function EditClinicClient({
         </div>
       </div>
 
+      <DefaultProviderCard
+        clinicId={clinic.id}
+        providers={providers}
+        initial={defaultProvider}
+        onMessage={setMsg}
+      />
+
       {/* Clinic name */}
       <div className="card-pad space-y-3">
         <label className="label">Clinic name</label>
@@ -281,6 +294,144 @@ export function EditClinicClient({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function providerLabel(p: Provider): string {
+  return p.name ? `${p.name} (${p.email})` : p.email;
+}
+
+/**
+ * The provider every new patient at this clinic is assigned to, plus a one-step
+ * catch-up for the patients already here. See src/lib/default-provider.ts.
+ */
+function DefaultProviderCard({
+  clinicId,
+  providers,
+  initial,
+  onMessage,
+}: {
+  clinicId: string;
+  providers: Provider[];
+  initial: { providerId: string | null; unassignedCount: number; patientCount: number };
+  onMessage: (m: { type: "ok" | "err"; text: string } | null) => void;
+}) {
+  const [saved, setSaved] = useState(initial.providerId);
+  const [choice, setChoice] = useState(initial.providerId ?? "");
+  const [assignExisting, setAssignExisting] = useState(true);
+  const [unassigned, setUnassigned] = useState(initial.unassignedCount);
+  const [busy, setBusy] = useState(false);
+
+  const changed = (choice || null) !== saved;
+  const chosen = providers.find((p) => p.id === choice) ?? null;
+  const savedProvider = providers.find((p) => p.id === saved) ?? null;
+  // Before saving a new choice, every patient may still need assigning; the
+  // server counts exactly once the choice is saved.
+  const toAssign = changed ? initial.patientCount : unassigned;
+
+  async function save(opts: { assign: boolean }) {
+    onMessage(null);
+    setBusy(true);
+    const res = await fetch(`/api/admin/clinics/${clinicId}/default-provider`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerId: choice || null, assignExisting: opts.assign }),
+    });
+    setBusy(false);
+    const d = (await res.json().catch(() => ({}))) as {
+      data?: { providerId: string | null; assigned: number; remaining: number };
+      error?: string;
+    };
+    if (!res.ok || !d.data) {
+      onMessage({ type: "err", text: d.error || "Failed to save the default provider." });
+      return;
+    }
+    setSaved(d.data.providerId);
+    setUnassigned(d.data.remaining);
+    const name = chosen ? chosen.name || chosen.email : null;
+    onMessage({
+      type: "ok",
+      text: !name
+        ? "Default provider cleared. Patients keep the providers they have."
+        : d.data.assigned > 0
+          ? `${name} is the default provider and now sees ${d.data.assigned.toLocaleString()} more patient${d.data.assigned === 1 ? "" : "s"}.`
+          : `${name} is the default provider.`,
+    });
+  }
+
+  return (
+    <div className="card-pad space-y-4">
+      <div>
+        <label className="label">Default provider</label>
+        <p className="text-xs text-slate-500 mt-0.5">
+          New patients at this clinic are assigned to this provider
+          automatically, so they can see them without anyone ticking a box.
+          Any patient&apos;s providers can still be changed on their profile.
+        </p>
+      </div>
+
+      {providers.length === 0 ? (
+        <p className="text-sm text-slate-500">
+          This clinic has no active providers yet. Add one under Users, then
+          come back to set the default.
+        </p>
+      ) : (
+        <>
+          <select
+            className="input"
+            value={choice}
+            onChange={(e) => setChoice(e.target.value)}
+            disabled={busy}
+          >
+            <option value="">No default provider</option>
+            {providers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {providerLabel(p)}
+              </option>
+            ))}
+          </select>
+
+          {changed && chosen && initial.patientCount > 0 && (
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={assignExisting}
+                onChange={(e) => setAssignExisting(e.target.checked)}
+                disabled={busy}
+              />
+              Also assign the clinic&apos;s current patients to{" "}
+              {chosen.name || chosen.email}
+            </label>
+          )}
+
+          {!changed && savedProvider && toAssign > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <span>
+                {toAssign.toLocaleString()} patient{toAssign === 1 ? " isn't" : "s aren't"}{" "}
+                assigned to {savedProvider.name || savedProvider.email} yet.
+              </span>
+              <button
+                className="btn-secondary !py-1 text-xs"
+                onClick={() => save({ assign: true })}
+                disabled={busy}
+              >
+                {busy ? "Assigning…" : toAssign === 1 ? "Assign now" : `Assign all ${toAssign.toLocaleString()}`}
+              </button>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              className="btn-primary"
+              onClick={() => save({ assign: !!chosen && assignExisting })}
+              disabled={busy || !changed}
+            >
+              {busy ? "Saving…" : "Save default provider"}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

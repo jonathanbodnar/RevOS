@@ -17,8 +17,15 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`payments.md`](./payments.md) — LunarPay + Fortis, all payment concepts.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
    - [`inbody.md`](./inbody.md) — InBody ingestion + phone auto-pairing.
+   - [`call-center.md`](./call-center.md) — the call desk, call rules, Telnyx dialer.
+   - [`call-center-import.md`](./call-center-import.md) — lead import, clinic connect link, CRM connectors.
+   - [`flash-report.md`](./flash-report.md) — the implementors' daily flash
+     report (`/flash`), what it updates in the call center, Slack, and the admin view.
+   - [`sheet-sync.md`](./sheet-sync.md) — two-way sync with each clinic's Google Sheet (Apps Script + sync key).
    - [`text-reminders.md`](./text-reminders.md) — the public text opt-in page,
      privacy and terms pages, and how consent is recorded.
+   - [`texting.md`](./texting.md) — appointment texts, replies (STOP, HELP,
+     YES), the desk's spoken opt-in, reminders cron, offers, Telnyx setup.
 6. [`operations.md`](./operations.md) — env, commands, cron, deploy, security.
 7. [`glossary.md`](./glossary.md) — domain vocabulary.
 8. [`security-review-2026-09.md`](./security-review-2026-09.md) — September
@@ -38,6 +45,14 @@ graph TD
     ARCH --> PAY[payments.md]
     ARCH --> REP[reporting.md]
     ARCH --> IB[inbody.md]
+    ARCH --> CC[call-center.md]
+    CC --> CCI[call-center-import.md]
+    CC --> FR[flash-report.md]
+    REP --> FR
+    CCI --> SS[sheet-sync.md]
+    CC --> TX[texting.md]
+    TX --> TR[text-reminders.md]
+    DM --> CC
     AUTH --> API
     DM --> PAY
     DM --> REP

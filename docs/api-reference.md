@@ -24,7 +24,7 @@ Guard legend:
 | Path | Purpose |
 | --- | --- |
 | `/admin` | Global overview / dashboard. |
-| `/admin/customers` | Cross-clinic patient search. |
+| `/admin/customers` | Cross-clinic patient search; unassigned patients get an Assign clinic picker instead of Open. |
 | `/admin/reports` | Revenue-share reporting center (filters, per-patient, clinic balances). |
 | `/admin/clinics` | List clinics (with impersonate / delete). |
 | `/admin/clinics/new` | Create a clinic + initial clinic admin. |
@@ -33,6 +33,8 @@ Guard legend:
 | `/admin/inbody` | InBody test inbox: webhook URL, connection test, sync, map/refetch. |
 | `/admin/payment-links` | Global (super-admin-owned) reusable payment/master links. |
 | `/admin/audit` | Audit log viewer. |
+| `/admin/flash-reports` | Implementors' daily flash reports: list, monthly summaries, outside payments, CSV (super admin and billing; guard `requireFlashReportsPage`). |
+| `/admin/flash-reports/[id]` | One flash report, read-only. |
 
 ### Clinic workspace — layout guard `requireClinicContext` (`/clinic/*`)
 | Path | Purpose |
@@ -40,7 +42,8 @@ Guard legend:
 | `/clinic` | Clinic overview. |
 | `/clinic/customers` | Customer list. |
 | `/clinic/customers/new` | Create a customer. |
-| `/clinic/customers/[id]` | Customer detail: payment methods, charges, subs, schedules, holds, InBody, care credits, merge, edit. |
+| `/clinic/customers/[id]` | Customer detail: payment methods, charges, subs, schedules, holds, InBody, care credits, merge, edit. Tabs: Overview, Notes (dated feed), Program chart, InBody; `?tab=notes\|chart\|inbody` opens one directly. |
+| `/clinic/leaderboard` | Patients ranked by InBody improvement, first scan to latest (`?metric=`, `?showInactive=1`). Clinic admins + impersonating super admins; providers are redirected. See [`inbody.md`](./inbody.md#leaderboard). |
 | `/clinic/charges` | All transactions for the clinic. |
 | `/clinic/subscriptions` | All subscriptions. |
 | `/clinic/installments` | All payment schedules (installment plans). |
@@ -74,7 +77,9 @@ Guard legend:
 | POST | `/api/admin/clinics` | Super admin | Create clinic + initial clinic admin. |
 | PATCH / DELETE | `/api/admin/clinics/[id]` | Super admin | Update / delete a clinic. |
 | POST / DELETE | `/api/admin/clinics/[id]/logo` | Super admin | Upload / remove clinic logo. |
+| PUT | `/api/admin/clinics/[id]/default-provider` | Super admin | Set or clear the clinic's default provider; `assignExisting` also assigns every current patient. |
 | GET | `/api/admin/customers/search` | `requireSuperAdminApi` | Cross-clinic customer search. |
+| POST | `/api/admin/customers/[id]/move-clinic` | Super admin | Move a patient and their billing history to another clinic. Given the clinic the patient is already in, attaches their unassigned charges/subscriptions/schedules instead (audit `customer.attach_unassigned`). |
 | POST | `/api/admin/impersonate/start` | Super admin | Begin impersonating a clinic (audit). |
 | POST | `/api/admin/impersonate/stop` | Super admin | Stop impersonating (audit). |
 | GET / POST | `/api/admin/implementors` | Super admin | List / create implementors. |
@@ -114,6 +119,8 @@ Guard legend:
 | POST | `/api/clinic/customers/[id]/holds/[holdId]/void` | `requireClinicApi` | Void a hold. |
 | POST | `/api/clinic/customers/[id]/invoices` | `requireClinicApi` | Generate a payment link for the customer. |
 | POST / DELETE | `/api/clinic/customers/[id]/save-card-link` | `requireClinicApi` | Create / disable a save-card link. |
+| POST | `/api/clinic/customers/[id]/notes` | `requireClinicApi` + `customerScopeWhere` | Add a note to the patient's Notes feed (encrypted; audit logs no text). |
+| DELETE | `/api/clinic/customers/[id]/notes/[noteId]` | `requireClinicApi` + `customerScopeWhere`; author or super admin | Remove a note from the feed (soft delete). |
 | POST | `/api/clinic/customers/[id]/care-credits` | `requireSuperAdminClinicApi` | Log a care-credit payment. |
 | DELETE | `/api/clinic/customers/[id]/care-credits/[ccId]` | `requireSuperAdminClinicApi` | Delete a care-credit entry. |
 | POST | `/api/clinic/charges/[id]/refund` | `requireSuperAdminClinicApi` | Refund a charge (full/partial). |
@@ -130,6 +137,57 @@ Guard legend:
 | PATCH | `/api/clinic/settings` | Clinic-scoped (`getSession`) | Update clinic settings. |
 | POST / DELETE | `/api/clinic/settings/logo` | Clinic-scoped (`getSession`) | Upload / remove clinic logo. |
 
+### `call-center/*` — call center (`SUPER_ADMIN` or `CALL_AGENT` with that clinic)
+Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed out,
+403 other roles, 404 for a clinic the agent can't work. Pages live under
+`/call-center` (clinic picker), `/call-center/[clinicId]` (Today),
+`/leads`, `/report`, `/import`, `/rules`, and `/call-center/phone-setup`,
+`/call-center/texting`, `/call-center/texting/offers` (super admin; see
+[`texting.md`](./texting.md)).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/call-center/[clinicId]/desk` | The day's list, current lead (claimed), tally, rules. `?focus=<leadId>` opens a lead. |
+| GET, POST | `/api/call-center/[clinicId]/leads` | List/search leads; add one. |
+| GET | `/api/call-center/[clinicId]/leads/[leadId]` | Lead detail and history. |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/outcome` | Log a call result (frees the agent's line; continues auto-dial). `textsOk: true` records a spoken yes to texts. Sends the booked / moved / cancelled / not-reached text. |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/update` | Showed / clinic cancelled / no-show / recycle, status, priority, appointment time (cancel and a new time text the patient). |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/texts` | "They agreed to texts (read script)": records the spoken yes (`scriptVersion` must be current) and sends the opt-in confirmation. |
+| POST | `/api/call-center/[clinicId]/leads/[leadId]/skip` | Skip for now. |
+| POST | `/api/call-center/[clinicId]/more` | Add 25 new leads to today's list. |
+| GET, PUT | `/api/call-center/[clinicId]/rules` | Read / save the clinic's call rules (audited). |
+| GET | `/api/call-center/[clinicId]/report` | Day tally, booked list, week. |
+| GET, POST | `/api/call-center/[clinicId]/dialer` | Line state (polled; heartbeat) / `start`, `end`, `dial`, `hangup`, `auto`, `pause`. |
+| POST | `/api/call-center/phone/token` | 24-hour Telnyx JWT for the agent's browser phone. |
+| GET, POST | `/api/call-center/admin/telnyx` | Super admin: setup status / create Telnyx objects. |
+| GET, POST | `/api/call-center/admin/numbers` | Super admin: search numbers / buy or attach one for a clinic. |
+| DELETE | `/api/call-center/admin/numbers/[id]` | Super admin: take a number off a clinic (stays in Telnyx). |
+| PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
+| GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
+| GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
+| POST | `/api/call-center/events` | Call-center users: record a whitelisted tap or error (copy buttons, desk errors, the sheet sync card, the texting script and consent box, texting page errors). |
+| GET, POST, PATCH, DELETE | `/api/call-center/[clinicId]/sheet-sync` | Google Sheet sync: status (never the key) / make a key (shown once; replaces the old one) / set the status words / turn the key off. Audited. |
+| GET, PUT | `/api/call-center/admin/texting` | Super admin: texting settings / save them (switches, number, HELP reply; audited). |
+| POST | `/api/call-center/admin/texting/connect` | Super admin: point the texting number's Telnyx messaging profile at our webhook (creates one if needed). |
+| POST | `/api/call-center/admin/texting/test` | Super admin: send the test text to a typed number. |
+| GET, POST | `/api/call-center/admin/texting/offers` | Super admin: offer recipient count / queue an offer (`confirm: "SEND"`). |
+
+Import, integration and connect-link routes: [`call-center-import.md`](./call-center-import.md).
+
+### `flash/*` — daily flash report (`SUPER_ADMIN` or `IMPLEMENTOR` with that clinic)
+Guard: `flashRoute()` (`src/lib/flash/route-helpers.ts`) → 400 bad path param,
+401 signed out, 403 other roles or a deactivated user, 404 for a clinic the
+implementor isn't on. Page: `/flash?clinic=<id>&day=YYYY-MM-DD` (guard
+`requireFlashPage`). See [`flash-report.md`](./flash-report.md).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| PUT | `/api/flash/[clinicId]/report` | Autosave the whole report (`day`, `rows`, `notes`). 409 once a report submitted on an earlier day is locked. Logged at most every 10 minutes per report (`flash_report.save`). |
+| POST | `/api/flash/[clinicId]/report/submit` | Save, stamp `submittedAt`, update the call center's leads, post to Slack (`flash_report.submit`, `flash_report.slack`). 400 with `problems` when a Sold row lacks its down payment or method. |
+| POST | `/api/flash/events` | Flash users: record a tap or error (`ui.flash.*`, whitelisted). |
+| GET | `/api/admin/flash-reports/export` | Super admin and billing: CSV of consult rows on submitted reports (`from`, `to`, `clinicId`, `implementorId`); logged as `flash_report.export`. |
+| PUT | `/api/admin/users/[id]/flash` | Super admin: set an implementor's clinics and Implementor record (`user.flash_access`). |
+
 ### `public/*` — token-gated (no session)
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
@@ -137,14 +195,26 @@ Guard legend:
 | POST | `/api/public/payment-link/[token]/intention` | Token | Mint a Fortis tokenization intention for the link. |
 | POST | `/api/public/save-card/[token]` | Token | Save a card via a save-card link. |
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
-| POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row. |
+| POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row; set `SmsConsent` and send the opt-in confirmation. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
+| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows, `src/components/track.ts`). |
+
+### `sheet-sync/v1/*` — the clinic's Google Sheet (`Bearer` sync key)
+See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off key; 120 requests per key per 10 min.
+
+| Method | Path | Guard | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/sheet-sync/v1/config` | Sync key | Clinic name, status words for the dropdown, time zone. |
+| POST | `/api/sheet-sync/v1/push` | Sync key, 3 MB, ≤ 500 rows | Rows the sheet added or a person edited; answers each row's RevOS lead id. |
+| GET | `/api/sheet-sync/v1/pull` | Sync key | Leads the desk changed since `?since=` (cursor), ≤ 1,000 a page, in the sheet's words. |
+| POST | `/api/sheet-sync/v1/event` | Sync key | The sheet's RevOS menu items and failures (`ui.sheet_sync.script_*` AuditLog rows). |
 
 ### `webhooks/*` — external senders (`Secret`)
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | POST | `/api/webhooks/lunarpay` | HMAC (`LUNARPAY_WEBHOOK_SECRET`) | Handle payment/charge/subscription/checkout events. |
 | POST | `/api/webhooks/inbody` | Secret header + `Account` match | Ingest a LookinBody scan notification. |
+| POST | `/api/webhooks/telnyx` | Ed25519 signature (`TELNYX_PUBLIC_KEY`, 503 if unset) | Call events for the dialer and the agents' browser phones; texting delivery reports and replies (`message.*`). |
 
 > `/webhooks/lunarpay` and `/webhooks/inbody` (no `/api` prefix) are **aliases**
 > that re-export `POST` from the `/api/webhooks/*` handlers — same behavior. They
@@ -154,6 +224,8 @@ Guard legend:
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/cron/reconcile-subscriptions` | `Bearer CRON_SECRET` (503 if unset) | Nightly backfill of recurring charges. Scheduled by `vercel.json`. |
+| GET | `/api/cron/call-center-morning-report` | `Bearer CRON_SECRET` (503 if unset) | The call center's morning report to Slack ([`call-center.md`](./call-center.md#morning-report)). `?force=1` resends. 502 if Slack rejects it. |
+| GET | `/api/cron/sms-reminders` | `Bearer CRON_SECRET` (503 if unset) | Appointment reminder texts and the text queue, every 15 minutes ([`texting.md`](./texting.md#reminders-cron)). Nothing while texting is off. |
 
 ### `auth/*`, `health/*`, `debug/*`
 | Method | Path | Guard | Purpose |

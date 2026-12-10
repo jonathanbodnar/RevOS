@@ -24,6 +24,7 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { assignDefaultProvider } from "@/lib/default-provider";
 import { recordFailedCharge } from "@/lib/failed-charge";
 import { isUniqueViolation } from "@/lib/charge-record";
 import { reconChargeId } from "@/lib/subscription-reconcile";
@@ -780,6 +781,7 @@ async function handleSessionCompleted(p: CheckoutSessionCompletedPayload) {
       targetId: customer.id,
       metadata: { lunarpayCustomerId: lpCustomer.id, email: lpCustomer.email },
     });
+    await assignDefaultProvider(customer.id, cs.clinicId);
 
     // Link the session to the newly created customer
     await prisma.checkoutSession.update({

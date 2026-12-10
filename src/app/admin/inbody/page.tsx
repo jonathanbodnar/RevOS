@@ -180,6 +180,7 @@ export default async function InBodyAdminPage({
           segLeanTrunkPct: t.segLeanTrunkPct,
           segLeanRightLegPct: t.segLeanRightLegPct,
           segLeanLeftLegPct: t.segLeanLeftLegPct,
+          visceralFatLevel: t.visceralFatLevel,
         }))}
       />
     </div>

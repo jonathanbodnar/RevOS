@@ -30,3 +30,10 @@ test("impossible metrics are rejected to null", () => {
   assert.equal(cols.percentBodyFat, null);
   assert.equal(cols.segLeanRightArmPct, null);
 });
+
+test("visceral fat level keeps real scores and drops impossible ones", () => {
+  assert.equal(metricColumns({ ...EMPTY_METRICS, visceralFatLevel: 9 }).visceralFatLevel, 9);
+  assert.equal(metricColumns({ ...EMPTY_METRICS, visceralFatLevel: 1 }).visceralFatLevel, 1);
+  assert.equal(metricColumns({ ...EMPTY_METRICS, visceralFatLevel: -2 }).visceralFatLevel, null);
+  assert.equal(metricColumns({ ...EMPTY_METRICS, visceralFatLevel: 450 }).visceralFatLevel, null);
+});

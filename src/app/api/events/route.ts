@@ -1,0 +1,43 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { logAudit } from "@/lib/audit";
+import { createRateLimiter } from "@/lib/rate-limit";
+import { getSession } from "@/lib/session";
+
+export const dynamic = "force-dynamic";
+
+/** Signed-in taps, opens and errors (see `src/components/track.ts`). */
+const ACTIONS = [
+  "ui.assign_clinic.select",
+  "ui.assign_clinic.error",
+  "ui.customer_profile.tab",
+  "ui.customer_notes.error",
+] as const;
+
+const Body = z.object({
+  action: z.enum(ACTIONS),
+  /** An id the event is about (a customer, clinic or tab). Not checked: a label only. */
+  target: z.string().max(60).optional(),
+  /** Short context, such as the error message shown. Never patient data. */
+  detail: z.string().max(120).optional(),
+});
+
+const perUser = createRateLimiter(120, 60_000);
+
+export async function POST(req: Request) {
+  const session = await getSession();
+  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (perUser.hit(session.user.id) > perUser.limit) return new NextResponse(null, { status: 429 });
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "Unknown event." }, { status: 400 });
+  const { action, target, detail } = parsed.data;
+  await logAudit({
+    actorId: session.user.id,
+    actorRole: session.user.originalRole,
+    action,
+    targetType: target ? "Label" : null,
+    targetId: target ?? null,
+    metadata: detail ? { detail } : {},
+  });
+  return new NextResponse(null, { status: 204 });
+}

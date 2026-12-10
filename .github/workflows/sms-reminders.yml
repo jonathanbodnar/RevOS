@@ -1,0 +1,25 @@
+# Appointment reminder texts and the text queue, every 15 minutes.
+#
+# The endpoint decides what's due (clinic time zones, quiet hours, caps) and
+# does nothing while texting is switched off, so running it often is safe.
+# GitHub may start scheduled runs a few minutes late; reminders have hours of
+# room. Uses the same CRON_SECRET as the nightly jobs.
+name: Text reminders
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  sms-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send due texts
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS --max-time 120 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/sms-reminders")
+          echo "$resp"
+          echo "$resp" | grep -q '"ok":true'

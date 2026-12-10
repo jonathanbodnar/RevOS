@@ -5,6 +5,9 @@ import { formatDate } from "@/lib/format";
 export default async function AuditPage() {
   await requireSuperAdmin();
   const logs = await prisma.auditLog.findMany({
+    // "ui.*" rows are page views and taps recorded for telemetry. They're
+    // queryable in the table but would push real activity off this page.
+    where: { action: { not: { startsWith: "ui." } } },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: { clinic: { select: { name: true } } },

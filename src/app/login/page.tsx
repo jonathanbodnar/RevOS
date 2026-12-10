@@ -4,14 +4,14 @@ import { redirect } from "next/navigation";
 import { TrackedLink } from "@/components/public/tracked-link";
 import { OPT_IN_PATH, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
 import { LoginForm } from "./login-form";
+import { homePathFor } from "@/lib/roles";
 
 const footerLink = "hover:text-ink underline-offset-4 hover:underline";
 
 export default async function LoginPage() {
   const session = await getSession();
   if (session?.user) {
-    if (session.user.originalRole === "SUPER_ADMIN") redirect("/admin");
-    redirect("/clinic");
+    redirect(homePathFor(session.user.originalRole));
   }
   return (
     <div className="min-h-screen flex items-center justify-center p-6 bg-surface-base">
