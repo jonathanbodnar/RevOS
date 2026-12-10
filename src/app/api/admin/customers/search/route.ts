@@ -3,16 +3,18 @@ import { Prisma } from "@prisma/client";
 import { requireSuperAdminApi } from "@/lib/api-guard";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
+import { cardLastFour, cardMatchLabel, customersByCard, type CardMatch } from "@/lib/card-search";
 
 export const dynamic = "force-dynamic";
 
-/** Lightweight customer search (name / email / phone) across all clinics. */
+/** Lightweight customer search (name / email / phone / card last 4) across all clinics. */
 export async function GET(req: NextRequest) {
   const guard = await requireSuperAdminApi();
   if ("error" in guard) return guard.error;
 
   const q = (req.nextUrl.searchParams.get("q") || "").trim();
   if (q.length < 2) return NextResponse.json({ results: [] });
+  const last4 = cardLastFour(q);
 
   // Cross-clinic PII search is a PHI access — log it (query term, not results).
   await logAudit({
@@ -22,7 +24,7 @@ export async function GET(req: NextRequest) {
     action: "customer.search",
     targetType: "Customer",
     targetId: null,
-    metadata: { queryLength: q.length },
+    metadata: { queryLength: q.length, byCard: !!last4 },
   });
 
   const includeInactive =
@@ -38,8 +40,21 @@ export async function GET(req: NextRequest) {
         `)
       : [];
   const phoneMatchIds = phoneMatches.map((customer) => customer.id);
+  // Saved cards (current or removed) ending in those four digits.
+  const cardMatches = last4 ? await customersByCard(last4) : new Map<string, CardMatch>();
+  const cardMatchIds = [...cardMatches.keys()];
 
-  const customers = await prisma.customer.findMany({
+  const select = {
+    id: true,
+    firstName: true,
+    lastName: true,
+    email: true,
+    phone: true,
+    isActive: true,
+    clinicId: true,
+    clinic: { select: { name: true } },
+  } satisfies Prisma.CustomerSelect;
+  const byText = await prisma.customer.findMany({
     where: {
       ...(includeInactive ? {} : { isActive: true }),
       OR: [
@@ -50,18 +65,19 @@ export async function GET(req: NextRequest) {
       ],
     },
     orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-    select: {
-      id: true,
-      firstName: true,
-      lastName: true,
-      email: true,
-      phone: true,
-      isActive: true,
-      clinicId: true,
-      clinic: { select: { name: true } },
-    },
+    select,
     take: 40,
   });
+  // Card matches are looked up on their own and listed first, so phone numbers
+  // that happen to contain the same four digits can't push them off the list.
+  const byCard = cardMatchIds.length
+    ? await prisma.customer.findMany({
+        where: { id: { in: cardMatchIds }, ...(includeInactive ? {} : { isActive: true }) },
+        orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
+        select,
+      })
+    : [];
+  const customers = [...byCard, ...byText.filter((c) => !cardMatches.has(c.id))].slice(0, 40);
 
   return NextResponse.json({
     results: customers.map((c) => ({
@@ -75,6 +91,7 @@ export async function GET(req: NextRequest) {
       clinic: c.clinic?.name ?? null,
       clinicId: c.clinicId,
       isActive: c.isActive,
+      card: cardMatches.has(c.id) ? cardMatchLabel(cardMatches.get(c.id)!) : null,
     })),
   });
 }
