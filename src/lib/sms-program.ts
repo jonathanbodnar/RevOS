@@ -12,11 +12,11 @@ export const OPT_IN_PATH = "/text-reminders";
 export const PRIVACY_PATH = "/privacy";
 export const TERMS_PATH = "/terms";
 
-// The support phone and email that HELP replies and the policies point to.
-// Until they're set, the pages tell people to reply HELP instead. Set both
-// before the Telnyx campaign is submitted: its HELP message quotes them.
-export const SUPPORT_PHONE: string | null = null;
-export const SUPPORT_EMAIL: string | null = null;
+// The support phone and email that HELP replies and the policies point to
+// (JB, 2026-12-07). The Telnyx campaign's HELP message quotes them, so change
+// both places together.
+export const SUPPORT_PHONE: string | null = "(951) 392-7402";
+export const SUPPORT_EMAIL: string | null = "lisa@revosplatform.com";
 
 export const APPOINTMENT_FREQUENCY = "usually 2 to 5 texts per appointment";
 export const MARKETING_FREQUENCY = "up to 4 texts a month";
@@ -63,11 +63,14 @@ export const VERBAL_OPT_IN_SCRIPT =
   "We will not sell or share your mobile information with third parties for marketing or promotional purposes. " +
   "Consent is not a condition of purchase. Do you agree?";
 
-// The keyword replies the campaign registration quotes. Use exactly.
+// The keyword replies the campaign registration quotes. Use exactly. Carriers
+// check them (Telnyx rejection 611, 2026-12-07): the opt-in confirmation needs
+// the brand, HELP, opt-out, frequency and fees; the opt-out reply the brand and
+// "no further messages"; the HELP reply the brand and a support contact.
 export const OPT_IN_CONFIRMATION =
-  `${BRAND}: You're signed up for texts from us. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.`;
+  `${BRAND}: You're now subscribed to our texts. Msg frequency varies. Msg & data rates may apply. Reply HELP for help. Reply STOP to opt out.`;
 export const OPT_OUT_CONFIRMATION =
-  `${BRAND}: You're unsubscribed and will receive no more texts from us. Reply START to resubscribe.`;
+  `${BRAND}: You have been unsubscribed and will receive no further messages. Reply START to resubscribe.`;
 
 /**
  * The HELP reply when the texting page hasn't set its own (`smsHelpText`):
@@ -76,5 +79,5 @@ export const OPT_OUT_CONFIRMATION =
 export function defaultHelpText(): string {
   const contact = [SUPPORT_PHONE && `call ${SUPPORT_PHONE}`, SUPPORT_EMAIL && `email ${SUPPORT_EMAIL}`].filter(Boolean).join(" or ");
   const how = contact || `visit ${SITE_ORIGIN}${OPT_IN_PATH}`;
-  return `${BRAND}: For help with our texts, ${how}. Msg & data rates may apply. Reply STOP to opt out.`;
+  return `${BRAND}: For help, ${how}. Msg & data rates may apply. Reply STOP to opt out.`;
 }
