@@ -39,6 +39,25 @@ export async function requireClinicApi() {
   return { session, clinicId };
 }
 
+/**
+ * Clinic context that EXCLUDES providers — the route twin of
+ * `requireClinicAdminContext`, for clinic-wide admin actions (team, settings,
+ * clinic payment links). Uses the role at the ACTIVE clinic.
+ */
+export async function requireClinicAdminApi() {
+  const guard = await requireClinicApi();
+  if ("error" in guard) return guard;
+  if (guard.session.user.originalRole === "PROVIDER") {
+    return {
+      error: NextResponse.json(
+        { error: "Only clinic admins can do this." },
+        { status: 403 },
+      ),
+    };
+  }
+  return guard;
+}
+
 /** Require a logged-in super admin (clinic impersonation not required). */
 export async function requireSuperAdminApi() {
   const session = await getSession();

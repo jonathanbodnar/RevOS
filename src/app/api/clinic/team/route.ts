@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 
@@ -12,7 +12,7 @@ const Body = z.object({
 });
 
 export async function GET() {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { clinicId } = guard;
 
@@ -32,7 +32,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const guard = await requireClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 
