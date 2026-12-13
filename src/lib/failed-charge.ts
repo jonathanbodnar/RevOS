@@ -2,6 +2,10 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { formatMoneyCents } from "@/lib/format";
 import { notifyFailedPayment } from "@/lib/notify";
+import { logAudit } from "@/lib/audit";
+
+/** One row per failed-payment alert: whether it went out and was accepted. */
+export const FAILED_PAYMENT_ALERT_ACTION = "alert.payment_failed.send";
 
 /**
  * Persist a FAILED payment attempt as a Charge row so declines show up in the
@@ -26,7 +30,7 @@ export async function recordFailedCharge(opts: {
   // When provided, the row gets a stable `failed:<externalId>` id and is
   // skipped if one already exists (idempotent webhook retries).
   externalId?: string | null;
-  // Fire the outbound (Zapier) alert when a new failure row is recorded.
+  // Fire the outbound alert (Slack or Zapier) when a new failure row is recorded.
   // Defaults to true. Set false when backfilling historical declines so a
   // reconciler sweep doesn't blast stale alerts.
   notify?: boolean;
@@ -48,7 +52,7 @@ export async function recordFailedCharge(opts: {
     }
 
     const amountCents = Math.max(0, Math.round(opts.amountCents));
-    await prisma.charge.create({
+    const charge = await prisma.charge.create({
       data: {
         clinicId: opts.clinicId,
         customerId: opts.customerId,
@@ -62,7 +66,7 @@ export async function recordFailedCharge(opts: {
       },
     });
 
-    // Outbound alert (Zapier, etc.) — only when a new failure was recorded.
+    // Outbound alert (Slack, Zapier) — only when a new failure was recorded.
     if (opts.notify === false) return;
     const [customer, clinic] = await Promise.all([
       prisma.customer.findUnique({
@@ -82,7 +86,7 @@ export async function recordFailedCharge(opts: {
         [customer.firstName, customer.lastName].filter(Boolean).join(" ") ||
         customer.email ||
         "Customer";
-      await notifyFailedPayment({
+      const delivery = await notifyFailedPayment({
         customer: {
           id: customer.id,
           name,
@@ -95,6 +99,16 @@ export async function recordFailedCharge(opts: {
         error: opts.reason,
         description: opts.description ?? null,
         source: opts.description ?? "Payment",
+      });
+      await logAudit({
+        actorRole: "SYSTEM",
+        clinicId: opts.clinicId,
+        action: FAILED_PAYMENT_ALERT_ACTION,
+        targetType: "Charge",
+        targetId: charge.id,
+        metadata: delivery
+          ? { sent: delivery.accepted, ...delivery }
+          : { sent: false, skipped: "no_channel" },
       });
     }
   } catch (e) {

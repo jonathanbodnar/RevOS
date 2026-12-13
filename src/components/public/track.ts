@@ -1,5 +1,9 @@
 "use client";
 
+import type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
+
+export type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
+
 export type PublicPage = "text_reminders" | "privacy" | "terms" | "login";
 export type PublicLinkTarget = PublicPage | "email" | "phone" | "sign_in";
 
@@ -9,7 +13,11 @@ export type PublicEvent =
       action: "ui.text_reminders.error";
       reason: "missing_name" | "invalid_phone" | "rate_limited" | "stale_page" | "server" | "network";
     }
-  | { action: "ui.public_page.link_open"; from: PublicPage; to: PublicLinkTarget };
+  | { action: "ui.public_page.link_open"; from: PublicPage; to: PublicLinkTarget }
+  // The pay page (/pay/<token>). `session` is the checkout session's id, never the token.
+  | { action: "ui.pay.submit"; session: string; mode: PayMode }
+  | { action: "ui.pay.result"; session: string; mode: PayMode; ok: boolean; reason?: PayFailReason; status?: number }
+  | { action: "ui.pay_master.toggle"; session: string; control: MasterToggle; on: boolean };
 
 /** Fire-and-forget telemetry that survives the page navigating away. */
 export function trackPublic(event: PublicEvent) {

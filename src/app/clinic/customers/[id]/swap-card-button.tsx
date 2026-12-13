@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { trackEvent } from "@/components/track";
 
 export function SwapCardButton({
   subscriptionId,
@@ -17,12 +18,22 @@ export function SwapCardButton({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   const others = methods.filter((m) => m.id !== currentPaymentMethodId);
   const [selected, setSelected] = useState(others[0]?.id ?? "");
 
   // Nothing to swap to.
   if (others.length === 0) return null;
+
+  function dismiss() {
+    setOpen(false);
+    trackEvent("ui.swap_card.cancel", { target: subscriptionId });
+    if (failed) {
+      setFailed(false);
+      startTransition(() => router.refresh());
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -40,6 +51,10 @@ export function SwapCardButton({
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
       setError(d.error || "Failed to swap card.");
+      trackEvent("ui.swap_card.error", { target: subscriptionId, detail: `${res.status}` });
+      // A failed swap can stop the subscription. Refresh when the dialog
+      // closes, so the message stays readable until then.
+      setFailed(true);
       return;
     }
     setOpen(false);
@@ -54,6 +69,7 @@ export function SwapCardButton({
           setError(null);
           setSelected(others[0]?.id ?? "");
           setOpen(true);
+          trackEvent("ui.swap_card.open", { target: subscriptionId });
         }}
         disabled={busy || pending}
       >
@@ -64,7 +80,7 @@ export function SwapCardButton({
         <div
           className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !busy) setOpen(false);
+            if (e.target === e.currentTarget && !busy) dismiss();
           }}
         >
           <div className="card-pad max-w-sm w-full text-left">
@@ -74,7 +90,7 @@ export function SwapCardButton({
               </h2>
               <button
                 className="btn-ghost p-1 text-slate-400 hover:text-slate-600"
-                onClick={() => !busy && setOpen(false)}
+                onClick={() => !busy && dismiss()}
                 aria-label="Close"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -114,7 +130,7 @@ export function SwapCardButton({
                 <button
                   type="button"
                   className="btn-secondary flex-1"
-                  onClick={() => !busy && setOpen(false)}
+                  onClick={() => !busy && dismiss()}
                   disabled={busy}
                 >
                   Cancel

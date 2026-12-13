@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { clientIp, createRateLimiter } from "@/lib/rate-limit";
+import { MASTER_TOGGLES, PAY_FAIL_REASONS, PAY_MODES } from "@/lib/pay-events";
 
 const PAGE = z.enum(["text_reminders", "privacy", "terms", "login"]);
+// A checkout session id (a cuid): stored as the event's target.
+const SESSION = z.string().regex(/^[a-z0-9]{10,40}$/i);
+const PAY_MODE = z.enum(PAY_MODES);
 
 // Taps and errors on the public pages. Only these shapes are accepted, so the
 // open endpoint can't be used to write anything else into the audit log.
@@ -22,6 +26,22 @@ const Event = z.discriminatedUnion("action", [
     from: PAGE,
     to: z.enum(["text_reminders", "privacy", "terms", "email", "phone", "sign_in"]),
   }),
+  // The pay page: card submitted, the outcome, and master-link switches.
+  z.object({ action: z.literal("ui.pay.submit"), session: SESSION, mode: PAY_MODE }),
+  z.object({
+    action: z.literal("ui.pay.result"),
+    session: SESSION,
+    mode: PAY_MODE,
+    ok: z.boolean(),
+    reason: z.enum(PAY_FAIL_REASONS).optional(),
+    status: z.number().int().min(100).max(599).optional(),
+  }),
+  z.object({
+    action: z.literal("ui.pay_master.toggle"),
+    session: SESSION,
+    control: z.enum(MASTER_TOGGLES),
+    on: z.boolean(),
+  }),
 ]);
 
 const limiter = createRateLimiter(60, 60_000);
@@ -37,7 +57,15 @@ export async function POST(req: Request) {
   }
   const parsed = Event.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "Invalid event" }, { status: 400 });
-  const { action, ...metadata } = parsed.data;
-  await logAudit({ actorRole: "PUBLIC", action, metadata });
+  const { action, ...rest } = parsed.data;
+  // Pay-page events are about one checkout session; keep it as the target.
+  const { session, ...metadata } = rest as typeof rest & { session?: string };
+  await logAudit({
+    actorRole: "PUBLIC",
+    action,
+    targetType: session ? "CheckoutSession" : null,
+    targetId: session ?? null,
+    metadata,
+  });
   return new NextResponse(null, { status: 204 });
 }

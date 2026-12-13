@@ -21,6 +21,11 @@ const ACTIONS = [
   "ui.admin_user_clinics.open",
   "ui.admin_user_clinics.cancel",
   "ui.admin_user_clinics.error",
+  // Patient profile → subscription "Swap card"; the swap itself is logged by
+  // its route as subscription.swap_card (or .failed).
+  "ui.swap_card.open",
+  "ui.swap_card.cancel",
+  "ui.swap_card.error",
 ] as const;
 
 const Body = z.object({

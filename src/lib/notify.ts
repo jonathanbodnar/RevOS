@@ -1,9 +1,15 @@
 /**
- * Outbound notifications (e.g. Zapier) for operational events.
+ * Outbound notifications (Slack, or Zapier and the like) for operational events.
  *
  * Fire-and-forget with a short timeout so a slow/down receiver never blocks or
  * breaks the payment flow. The destination is configured via
  * FAILED_PAYMENT_WEBHOOK_URL; if unset, notifications are skipped.
+ *
+ * A Slack incoming-webhook URL (hooks.slack.com) gets a Slack message; any
+ * other URL gets the JSON event below. Either way the receiver's answer is
+ * returned, so the caller can record whether the alert was accepted: the
+ * #revos-support alert stopped in October 2026 and nothing showed it, because
+ * the reply was never looked at.
  */
 
 export type FailedPaymentNotification = {
@@ -21,11 +27,49 @@ export type FailedPaymentNotification = {
   source: string;
 };
 
+/** What happened to one alert. Null when no destination is configured. */
+export type AlertDelivery = {
+  channel: "slack" | "webhook";
+  /** The receiver's HTTP status; 0 when it couldn't be reached in time. */
+  status: number;
+  accepted: boolean;
+} | null;
+
+/** A Slack incoming-webhook URL, which takes a Slack message instead of our JSON. */
+export function isSlackWebhook(url: string): boolean {
+  try {
+    return new URL(url).hostname === "hooks.slack.com";
+  } catch {
+    return false;
+  }
+}
+
+// Slack treats &, < and > as control characters in message text.
+const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * The Slack message for a failed payment. The patient's name is included only
+ * when FAILED_PAYMENT_WEBHOOK_INCLUDE_PII is on; never their email or phone.
+ */
+export function failedPaymentSlackText(
+  payload: FailedPaymentNotification,
+  opts: { includePii: boolean; profileUrl: string | null },
+): string {
+  const who = opts.includePii ? ` · ${slackEscape(payload.customer.name)}` : "";
+  const lines = [
+    `:warning: *Payment failed* · ${slackEscape(payload.clinic.name ?? "No clinic")}`,
+    `${slackEscape(payload.amount)} · ${slackEscape(payload.source)}${who}`,
+    `Reason: ${slackEscape(payload.error)}`,
+  ];
+  if (opts.profileUrl) lines.push(`<${opts.profileUrl}|Open the patient in RevOS>`);
+  return lines.join("\n");
+}
+
 export async function notifyFailedPayment(
   payload: FailedPaymentNotification,
-): Promise<void> {
+): Promise<AlertDelivery> {
   const url = process.env.FAILED_PAYMENT_WEBHOOK_URL;
-  if (!url) return;
+  if (!url) return null;
 
   // The receiver (e.g. Zapier) is generally NOT HIPAA-eligible, so no PHI
   // leaves by default: we send ids + a deep link to the patient's RevOS
@@ -38,39 +82,49 @@ export async function notifyFailedPayment(
     ? `${appUrl.replace(/\/$/, "")}/clinic/customers/${payload.customer.id}`
     : null;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const channel = isSlackWebhook(url) ? "slack" : "webhook";
+  const body =
+    channel === "slack"
+      ? { text: failedPaymentSlackText(payload, { includePii, profileUrl }) }
+      : {
+          event: "payment.failed",
+          timestamp: new Date().toISOString(),
+          customer_id: payload.customer.id,
+          customer_profile_url: profileUrl,
+          clinic_id: payload.clinic.id,
+          clinic_name: payload.clinic.name,
+          amount_cents: payload.amountCents,
+          amount: payload.amount,
+          error: payload.error,
+          description: payload.description,
+          source: payload.source,
+          ...(includePii
+            ? {
+                customer_name: payload.customer.name,
+                customer_email: payload.customer.email,
+                customer_phone: payload.customer.phone,
+              }
+            : {}),
+        };
+
+  let status = 0;
   try {
-    await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        event: "payment.failed",
-        timestamp: new Date().toISOString(),
-        customer_id: payload.customer.id,
-        customer_profile_url: profileUrl,
-        clinic_id: payload.clinic.id,
-        clinic_name: payload.clinic.name,
-        amount_cents: payload.amountCents,
-        amount: payload.amount,
-        error: payload.error,
-        description: payload.description,
-        source: payload.source,
-        ...(includePii
-          ? {
-              customer_name: payload.customer.name,
-              customer_email: payload.customer.email,
-              customer_phone: payload.customer.phone,
-            }
-          : {}),
-      }),
-      signal: controller.signal,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     });
+    status = res.status;
   } catch (e) {
     // eslint-disable-next-line no-console
-    console.error("[notifyFailedPayment] delivery failed", e);
-  } finally {
-    clearTimeout(timeout);
+    console.error("[notifyFailedPayment] delivery failed", e instanceof Error ? e.message : e);
   }
+  const accepted = status >= 200 && status < 300;
+  if (!accepted && status !== 0) {
+    // eslint-disable-next-line no-console
+    console.error(`[notifyFailedPayment] ${channel} refused the alert: HTTP ${status}`);
+  }
+  return { channel, status, accepted };
 }
