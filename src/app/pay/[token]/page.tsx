@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { PayClient } from "./client";
 import { calcFee, FEE_LABEL } from "@/lib/fees";
+import { logPublicView } from "@/lib/public-view";
 
 export const dynamic = "force-dynamic";
 
@@ -103,6 +104,18 @@ export default async function PayPage({
       select: { id: true, name: true, logoUrl: true },
     });
   }
+
+  // One row per page view: which link, its kind, and whether it opened for a clinic.
+  await logPublicView("ui.pay.view", {
+    targetType: "CheckoutSession",
+    targetId: session.id,
+    metadata: {
+      mode: session.mode,
+      status: session.status,
+      global: !session.clinicId,
+      clinicId: displayClinic?.id ?? null,
+    },
+  });
 
   const meta = (session.metadataJson ? safeJson(session.metadataJson) : {}) as Meta;
   const frequency = meta.frequency ?? null;
@@ -266,6 +279,7 @@ export default async function PayPage({
 
               <PayClient
                 token={token}
+                sessionId={session.id}
                 mode={session.mode as "payment" | "subscription" | "combined" | "installments" | "master"}
                 clinicId={displayClinic?.id}
                 implementor={implementorParam}

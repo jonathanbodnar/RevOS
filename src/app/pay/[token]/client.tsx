@@ -5,7 +5,10 @@ import { calcFee, FEE_LABEL } from "@/lib/fees";
 import {
   MASTER_SUBSCRIPTION_CENTS,
   MASTER_SUBSCRIPTION_DEFAULT_DAYS,
+  MASTER_SUBSCRIPTION_OPTIONS_CENTS,
+  type MasterSubscriptionCents,
 } from "@/lib/master-link";
+import { trackPublic, type MasterToggle, type PayFailReason, type PayMode } from "@/components/public/track";
 
 /**
  * Public payment-link page client.
@@ -94,13 +97,16 @@ function fmtMoney(cents: number): string {
 
 export function PayClient({
   token,
+  sessionId,
   mode,
   clinicId,
   implementor,
   implementorOptions = [],
 }: {
   token: string;
-  mode: "payment" | "subscription" | "combined" | "installments" | "master";
+  /** The checkout session's id, for telemetry only (the token stays private). */
+  sessionId: string;
+  mode: PayMode;
   clinicId?: string;
   implementor?: string;
   implementorOptions?: string[];
@@ -127,6 +133,8 @@ export function PayClient({
   const [firstCareCredit, setFirstCareCredit] = useState(false);
   const [secondCareCredit, setSecondCareCredit] = useState(false);
   const [enableSub, setEnableSub] = useState(false);
+  // Which monthly amount the subscription is for ($250 or $350, pre-fee).
+  const [subCents, setSubCents] = useState<MasterSubscriptionCents>(MASTER_SUBSCRIPTION_CENTS);
   const [subDate, setSubDate] = useState(defaultSubDateStr());
   // Selected implementor (master link dropdown). Defaults to the ?implementor= tag.
   const [selectedImplementor, setSelectedImplementor] = useState(implementor ?? "");
@@ -137,8 +145,16 @@ export function PayClient({
   const implementorRef = useRef(selectedImplementor);
   implementorRef.current = selectedImplementor;
 
-  const masterRef = useRef({ downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subDate });
-  masterRef.current = { downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subDate };
+  const masterRef = useRef({ downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subCents, subDate });
+  masterRef.current = { downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subCents, subDate };
+
+  // A failed step: show the message and record why (a code, never the text,
+  // which can carry what the payer typed).
+  const fail = (reason: PayFailReason, message: string, status?: number) => {
+    setStatus("error");
+    setError(message);
+    trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: false, reason, ...(status ? { status } : {}) });
+  };
 
   const mountRef = useRef<HTMLDivElement | null>(null);
   const elementsRef = useRef<FortisElementsInstance | null>(null);
@@ -205,14 +221,12 @@ export function PayClient({
 
           const { email, firstName, lastName, phone } = formRef.current;
           if (!email || !firstName || !lastName) {
-            setStatus("error");
-            setError("Please fill in your name and email above.");
+            fail("missing_fields", "Please fill in your name and email above.");
             p.submitted = false;
             return;
           }
           if (isMaster && !phone.trim()) {
-            setStatus("error");
-            setError("Please fill in your phone number above.");
+            fail("missing_fields", "Please fill in your phone number above.");
             p.submitted = false;
             return;
           }
@@ -229,6 +243,7 @@ export function PayClient({
                 secondIsCareCredit?: boolean;
                 subscription: boolean;
                 subscriptionDate?: string;
+                subscriptionCents?: MasterSubscriptionCents;
               }
             | undefined;
           if (isMaster) {
@@ -239,14 +254,12 @@ export function PayClient({
             const downCents =
               m.downPayment.trim() === "" ? 0 : toCents(m.downPayment) ?? -1;
             if (downCents < 0 || (downCents > 0 && downCents < 50)) {
-              setStatus("error");
-              setError("Down payment must be $0 or at least $0.50.");
+              fail("invalid_plan", "Down payment must be $0 or at least $0.50.");
               p.submitted = false;
               return;
             }
             if (downCents === 0 && !m.enableSub) {
-              setStatus("error");
-              setError("Enter a down payment or turn on the subscription.");
+              fail("invalid_plan", "Enter a down payment or turn on a subscription.");
               p.submitted = false;
               return;
             }
@@ -256,8 +269,7 @@ export function PayClient({
             let firstCents: number | undefined;
             if (useSplit) {
               if (downCents < 100) {
-                setStatus("error");
-                setError("A split down payment must be at least $1.00 total.");
+                fail("invalid_plan", "A split down payment must be at least $1.00 total.");
                 p.submitted = false;
                 return;
               }
@@ -267,8 +279,8 @@ export function PayClient({
                   ? Math.floor(downCents / 2)
                   : toCents(m.firstAmount) ?? -1;
               if (firstCents < 50 || downCents - firstCents < 50) {
-                setStatus("error");
-                setError(
+                fail(
+                  "invalid_plan",
                   "Each payment must be at least $0.50, and the first payment must be less than the total.",
                 );
                 p.submitted = false;
@@ -277,8 +289,7 @@ export function PayClient({
               // A second-payment date is only needed if it's actually charged
               // (not care credit).
               if (!secondCC && !m.secondDate) {
-                setStatus("error");
-                setError("Please choose a date for the second payment.");
+                fail("invalid_plan", "Please choose a date for the second payment.");
                 p.submitted = false;
                 return;
               }
@@ -287,8 +298,7 @@ export function PayClient({
             // applicable when the first payment is care credit (never charged).
             const deferFirst = m.scheduleFirst && downCents > 0 && !firstCC;
             if (deferFirst && !m.firstDate) {
-              setStatus("error");
-              setError("Please choose a date for the first payment.");
+              fail("invalid_plan", "Please choose a date for the first payment.");
               p.submitted = false;
               return;
             }
@@ -302,10 +312,12 @@ export function PayClient({
               secondIsCareCredit: secondCC,
               subscription: m.enableSub,
               subscriptionDate: m.enableSub ? m.subDate : undefined,
+              subscriptionCents: m.enableSub ? m.subCents : undefined,
             };
           }
 
           setStatus("submitting");
+          trackPublic({ action: "ui.pay.submit", session: sessionId, mode });
           try {
             const submit = await fetch(`/api/public/payment-link/${token}`, {
               method: "POST",
@@ -331,20 +343,20 @@ export function PayClient({
             const body = (await submit.json().catch(() => ({}))) as {
               ok?: boolean;
               error?: string;
+              charged?: boolean;
             };
             if (!submit.ok || !body.ok) {
-              setStatus("error");
-              setError(body.error || "Payment failed. Please try again.");
+              fail(body.charged ? "incomplete" : "server", body.error || "Payment failed. Please try again.", submit.status);
               p.submitted = false;
               return;
             }
           } catch {
-            setStatus("error");
-            setError("Network error. Please check your connection and try again.");
+            fail("network", "Network error. Please check your connection and try again.");
             p.submitted = false;
             return;
           }
           setStatus("done");
+          trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: true });
         };
 
         // Fortis fires `done` for BOTH intention types — interpret data.id
@@ -355,8 +367,8 @@ export function PayClient({
           const p = payload as FortisDonePayload;
           const id = p.data?.id;
           if (!id) {
-            setStatus("error");
-            setError(
+            fail(
+              "card_entry",
               intentionTypeRef.current === "tokenization"
                 ? "Card could not be saved. Please try again."
                 : "Payment could not be processed. Please try again.",
@@ -397,8 +409,7 @@ export function PayClient({
           // eslint-disable-next-line no-console
           console.error("[fortis] error", payload);
           const p = (payload ?? {}) as { message?: string };
-          setStatus("error");
-          setError(p.message || "Card entry failed. Please try again.");
+          fail("card_entry", p.message || "Card entry failed. Please try again.");
         });
 
         ["submit", "ready", "validation_error"].forEach((evt) => {
@@ -428,11 +439,10 @@ export function PayClient({
       } catch (e) {
         if (cancelled) return;
         const msg = e instanceof Error ? e.message : "Error";
-        if (msg === "load failed") setStatus("sdk-missing");
-        else {
-          setStatus("error");
-          setError(msg);
-        }
+        if (msg === "load failed") {
+          setStatus("sdk-missing");
+          trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: false, reason: "sdk_missing" });
+        } else fail("init", msg);
       }
     })();
     return () => {
@@ -495,7 +505,23 @@ export function PayClient({
     !secondCC && secondBaseCents >= 50 ? calcFee(secondBaseCents).totalCents : 0;
   // Care-credit amounts are logged at their base value (no processing fee).
   const careCreditCents = (firstCC ? firstBaseCents : 0) + (secondCC ? secondBaseCents : 0);
-  const subTotalCents = calcFee(MASTER_SUBSCRIPTION_CENTS).totalCents;
+  const subTotalCents = calcFee(subCents).totalCents;
+
+  // A master-link switch: flip it and record which one, on or off.
+  const flip = (control: MasterToggle, on: boolean, set: (v: boolean) => void) => {
+    if (fieldsDisabled) return;
+    set(!on);
+    trackPublic({ action: "ui.pay_master.toggle", session: sessionId, control, on: !on });
+  };
+  // The two subscription switches work as one choice: turning one on turns the
+  // other off; turning the lit one off means no subscription.
+  const pickSubscription = (cents: MasterSubscriptionCents) => {
+    if (fieldsDisabled) return;
+    const on = !(enableSub && subCents === cents);
+    setEnableSub(on);
+    if (on) setSubCents(cents);
+    trackPublic({ action: "ui.pay_master.toggle", session: sessionId, control: `subscription_${cents / 100}` as MasterToggle, on });
+  };
 
   return (
     <div className="space-y-4">
@@ -546,7 +572,7 @@ export function PayClient({
           {downCents > 0 && !splitDown && (
             <button
               type="button"
-              onClick={() => !fieldsDisabled && setFirstCareCredit((v) => !v)}
+              onClick={() => flip("care_credit_first", firstCareCredit, setFirstCareCredit)}
               className="flex w-full items-center justify-between gap-3 text-left"
             >
               <span className="text-sm text-slate-700">
@@ -560,7 +586,7 @@ export function PayClient({
           {downCents > 0 && (
           <button
             type="button"
-            onClick={() => !fieldsDisabled && setSplitDown((v) => !v)}
+            onClick={() => flip("split", splitDown, setSplitDown)}
             className="flex w-full items-center justify-between gap-3 text-left"
           >
             <span className="text-sm text-slate-700">
@@ -608,7 +634,7 @@ export function PayClient({
               </div>
               <button
                 type="button"
-                onClick={() => !fieldsDisabled && setFirstCareCredit((v) => !v)}
+                onClick={() => flip("care_credit_first", firstCareCredit, setFirstCareCredit)}
                 className="flex w-full items-center justify-between gap-3 text-left"
               >
                 <span className="text-sm text-slate-700">First payment is care credit</span>
@@ -616,7 +642,7 @@ export function PayClient({
               </button>
               <button
                 type="button"
-                onClick={() => !fieldsDisabled && setSecondCareCredit((v) => !v)}
+                onClick={() => flip("care_credit_second", secondCareCredit, setSecondCareCredit)}
                 className="flex w-full items-center justify-between gap-3 text-left"
               >
                 <span className="text-sm text-slate-700">Second payment is care credit</span>
@@ -630,7 +656,7 @@ export function PayClient({
             <>
               <button
                 type="button"
-                onClick={() => !fieldsDisabled && setScheduleFirst((v) => !v)}
+                onClick={() => flip("schedule_first", scheduleFirst, setScheduleFirst)}
                 className="flex w-full items-center justify-between gap-3 text-left"
               >
                 <span className="text-sm text-slate-700">
@@ -660,17 +686,22 @@ export function PayClient({
             </>
           )}
 
-          {/* Subscription toggle */}
-          <button
-            type="button"
-            onClick={() => !fieldsDisabled && setEnableSub((v) => !v)}
-            className="flex w-full items-center justify-between gap-3 text-left border-t border-slate-200 pt-3"
-          >
-            <span className="text-sm text-slate-700">
-              Add {fmtMoney(MASTER_SUBSCRIPTION_CENTS)}/month subscription
-            </span>
-            <Switch on={enableSub} />
-          </button>
+          {/* Subscription toggles: $250 or $350 a month, at most one on */}
+          <div className="space-y-3 border-t border-slate-200 pt-3">
+            {MASTER_SUBSCRIPTION_OPTIONS_CENTS.map((cents) => (
+              <button
+                key={cents}
+                type="button"
+                onClick={() => pickSubscription(cents)}
+                className="flex w-full items-center justify-between gap-3 text-left"
+              >
+                <span className="text-sm text-slate-700">
+                  Add {fmtMoney(cents)}/month subscription
+                </span>
+                <Switch on={enableSub && subCents === cents} />
+              </button>
+            ))}
+          </div>
           {enableSub && (
             <div>
               <label className="label">First subscription charge</label>

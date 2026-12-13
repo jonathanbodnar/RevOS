@@ -13,6 +13,7 @@ import { recordLunarPayCharge } from "@/lib/charge-record";
 import { formatMoneyCents } from "@/lib/format";
 import {
   MASTER_SUBSCRIPTION_CENTS,
+  MASTER_SUBSCRIPTION_OPTIONS_CENTS,
   MASTER_SUBSCRIPTION_FREQUENCY,
   MASTER_SUBSCRIPTION_DEFAULT_DAYS,
 } from "@/lib/master-link";
@@ -76,6 +77,11 @@ const Body = z.object({
       secondIsCareCredit: z.boolean().optional(),
       subscription: z.boolean(),
       subscriptionDate: z.string().optional(), // "YYYY-MM-DD"; defaults to +30 days
+      // Which monthly amount (pre-fee): only the master link's options.
+      // Missing = $250, for pages loaded before the $350 option.
+      subscriptionCents: z
+        .union([z.literal(MASTER_SUBSCRIPTION_OPTIONS_CENTS[0]), z.literal(MASTER_SUBSCRIPTION_OPTIONS_CENTS[1])])
+        .optional(),
     })
     .optional(),
 }).refine(
@@ -342,7 +348,7 @@ export async function POST(
     // ─── MASTER (configurable) FLOW ───────────────────────────────────────
     // The payer chose the amounts at checkout. Charge the down payment now
     // (full, or first half when split), schedule the second half if split,
-    // and start the fixed $250/mo subscription if enabled. Processing fee is
+    // and start the $250 or $350/mo subscription if enabled. Processing fee is
     // applied to every payment.
     if (sess.mode === "master") {
       if (!masterCfg) {
@@ -351,6 +357,7 @@ export async function POST(
           { status: 400 },
         );
       }
+      const subscriptionBaseCents = masterCfg.subscriptionCents ?? MASTER_SUBSCRIPTION_CENTS;
 
       const downCents = masterCfg.downPaymentCents;
       // Down payment of $0 is allowed only when a subscription is enabled
@@ -516,13 +523,13 @@ export async function POST(
         });
       }
 
-      // 3) Fixed $250/mo subscription starting on the chosen date (default +30d).
+      // 3) $250 or $350/mo subscription starting on the chosen date (default +30d).
       if (masterCfg.subscription) {
         const subDate =
           masterCfg.subscriptionDate ||
           addDaysIso(todayIso(), MASTER_SUBSCRIPTION_DEFAULT_DAYS);
         const lpStartOn = subtractOneFrequency(subDate, MASTER_SUBSCRIPTION_FREQUENCY);
-        const { totalCents: subTotal } = calcFee(MASTER_SUBSCRIPTION_CENTS);
+        const { totalCents: subTotal } = calcFee(subscriptionBaseCents);
 
         stage = "createSubscription.master";
         const lpSub = await lunarpay.createSubscription({
@@ -565,6 +572,7 @@ export async function POST(
           downPaymentCents: downCents,
           split: masterCfg.split,
           subscription: masterCfg.subscription,
+          subscriptionCents: masterCfg.subscription ? subscriptionBaseCents : null,
           careCreditCents: careCreditLogs.reduce((s, l) => s + l.amountCents, 0),
           customerId: customer.id,
         },

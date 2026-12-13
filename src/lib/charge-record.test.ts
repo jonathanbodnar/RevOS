@@ -6,6 +6,7 @@ import { prisma } from "./prisma";
 import { lunarpay, LunarPayError } from "./lunarpay";
 import { isolatePrisma } from "./test-helpers/prisma";
 import { recordLunarPayCharge } from "./charge-record";
+import { calcFee } from "./fees";
 import { POST as payLink } from "../app/api/public/payment-link/[token]/route";
 import { POST as lunarpayWebhook } from "../app/api/webhooks/lunarpay/route";
 
@@ -186,6 +187,75 @@ test("a decline is still a plain error (nothing was charged)", async () => {
   assert.equal(body.charged, undefined);
   assert.match(body.error, /Card declined/);
   assert.equal(create.mock.calls[0].arguments[0]?.data.status, "failed");
+});
+
+// ── Master link subscription amount: $250 or $350 (Lisa, Dec 2026) ─────────
+
+const checkoutWith = (master: Record<string, unknown>) =>
+  payLink(
+    new Request("http://localhost/api/public/payment-link/tok", {
+      method: "POST",
+      body: JSON.stringify({
+        tokenizeId: "vault-1",
+        paymentMethod: "cc",
+        lastFour: "2317",
+        email: "pat@example.com",
+        firstName: "Pat",
+        lastName: "Doe",
+        phone: "5555555555",
+        master,
+      }),
+    }),
+    { params: Promise.resolve({ token: "tok" }) },
+  );
+
+function mockSubscriptionStart() {
+  mock.method(prisma.charge, "create", async () => ({ id: "row-1" }));
+  const createSub = mock.method(lunarpay, "createSubscription", async () => ({
+    data: { id: 700, status: "active", startOn: "2026-12-22T00:00:00Z", nextPaymentOn: "2027-01-22T00:00:00Z" },
+  }));
+  const subCreate = mock.method(prisma.subscription, "create", async () => ({}));
+  return { createSub, subCreate };
+}
+
+test("a master link subscription bills the amount the payer picked: $350 plus the fee", async () => {
+  mockCheckoutUpToCharge();
+  const { createSub, subCreate } = mockSubscriptionStart();
+  const audit = mock.method(prisma.auditLog, "create", async () => ({}));
+
+  const res = await checkoutWith({
+    downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: "2027-01-22", subscriptionCents: 35000,
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(createSub.mock.calls[0].arguments[0]?.amount, calcFee(35000).totalCents);
+  assert.equal(subCreate.mock.calls[0].arguments[0]?.data.amountCents, calcFee(35000).totalCents);
+  const done = audit.mock.calls.map((c) => c.arguments[0]?.data).find((d) => d?.action === "master.complete.payment_link");
+  assert.equal(JSON.parse(String(done?.metadata)).subscriptionCents, 35000);
+});
+
+test("with no choice sent (a page loaded before the $350 option) it stays $250", async () => {
+  mockCheckoutUpToCharge();
+  const { createSub } = mockSubscriptionStart();
+
+  const res = await checkoutWith({ downPaymentCents: 0, split: false, subscription: true, subscriptionDate: "2027-01-22" });
+
+  assert.equal(res.status, 200);
+  assert.equal(createSub.mock.calls[0].arguments[0]?.amount, calcFee(25000).totalCents);
+});
+
+test("any other subscription amount is refused before the card is touched", async () => {
+  const createCharge = mockCheckoutUpToCharge();
+  const { createSub } = mockSubscriptionStart();
+
+  for (const subscriptionCents of [99900, 100, 35001, "35000"]) {
+    const res = await checkoutWith({
+      downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: "2027-01-22", subscriptionCents,
+    });
+    assert.equal(res.status, 400, String(subscriptionCents));
+  }
+  assert.equal(createCharge.mock.callCount(), 0);
+  assert.equal(createSub.mock.callCount(), 0);
 });
 
 // ── The mirror race inside the webhook handler ─────────────────────────────
