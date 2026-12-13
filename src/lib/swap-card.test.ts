@@ -100,10 +100,54 @@ test("if the new subscription can't start after the old one stopped, it's marked
 
   assert.equal(res.status, 422);
   assert.match(body.error, /old subscription was stopped/);
-  assert.match(body.error, /Start a new subscription/);
-  assert.deepEqual((update.mock.calls[0].arguments[0] as { data: unknown }).data, { status: "cancelled" });
-  const failed = auditRow("subscription.swap_card.failed");
-  assert.equal(JSON.parse(String(failed?.metadata)).oldCancelled, true);
+  assert.match(body.error, /Start a new subscription on the new card, with its first charge on \d{4}-\d{2}-\d{2}/);
+  const data = (update.mock.calls[0].arguments[0] as { data: Record<string, unknown> }).data;
+  assert.equal(data.status, "cancelled");
+  assert.equal(data.cancelReason, "manual");
+  assert.ok(data.cancelledAt instanceof Date);
+  const failed = JSON.parse(String(auditRow("subscription.swap_card.failed")?.metadata));
+  assert.equal(failed.stage, "create");
+  assert.equal(failed.oldCancelled, true);
+});
+
+test("if LunarPay swapped it but RevOS can't save that, it's never marked cancelled or restarted", async () => {
+  mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
+  mockSubAndCard();
+  mock.method(lunarpay, "cancelSubscription", async () => ({}));
+  mock.method(lunarpay, "createSubscription", async () => ({
+    data: { id: 901, status: "active", startOn: null, nextPaymentOn: activeSub.nextPaymentOn.toISOString() },
+  }));
+  const update = mock.method(prisma.subscription, "update", async () => {
+    throw new Error("connection reset");
+  });
+
+  const res = (await swap())!;
+  const body = await res.json();
+
+  assert.equal(res.status, 500);
+  assert.match(body.error, /#901 now bills the new card/);
+  assert.match(body.error, /Don't start another subscription/);
+  assert.equal(update.mock.callCount(), 2, "the save is tried twice, and nothing marks it cancelled");
+  const failed = JSON.parse(String(auditRow("subscription.swap_card.failed")?.metadata));
+  assert.equal(failed.stage, "save");
+  assert.equal(failed.newLunarpaySubscriptionId, 901);
+});
+
+test("one failed save is retried", async () => {
+  mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
+  mockSubAndCard();
+  mock.method(lunarpay, "cancelSubscription", async () => ({}));
+  mock.method(lunarpay, "createSubscription", async () => ({
+    data: { id: 902, status: "active", startOn: null, nextPaymentOn: activeSub.nextPaymentOn.toISOString() },
+  }));
+  let calls = 0;
+  mock.method(prisma.subscription, "update", async () => {
+    if (calls++ === 0) throw new Error("connection reset");
+    return { id: "sub-1" };
+  });
+
+  assert.equal((await swap())!.status, 200);
+  assert.ok(auditRow("subscription.swap_card"));
 });
 
 test("if the old subscription can't be stopped, nothing changes", async () => {
@@ -120,5 +164,7 @@ test("if the old subscription can't be stopped, nothing changes", async () => {
   assert.equal(res.status, 503);
   assert.equal(create.mock.callCount(), 0);
   assert.equal(update.mock.callCount(), 0);
-  assert.equal(JSON.parse(String(auditRow("subscription.swap_card.failed")?.metadata)).oldCancelled, false);
+  const failed = JSON.parse(String(auditRow("subscription.swap_card.failed")?.metadata));
+  assert.equal(failed.oldCancelled, false);
+  assert.equal(failed.stage, "cancel");
 });

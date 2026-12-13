@@ -18,6 +18,7 @@ export function SwapCardButton({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   const others = methods.filter((m) => m.id !== currentPaymentMethodId);
   const [selected, setSelected] = useState(others[0]?.id ?? "");
@@ -28,6 +29,10 @@ export function SwapCardButton({
   function dismiss() {
     setOpen(false);
     trackEvent("ui.swap_card.cancel", { target: subscriptionId });
+    if (failed) {
+      setFailed(false);
+      startTransition(() => router.refresh());
+    }
   }
 
   async function submit(e: React.FormEvent) {
@@ -47,8 +52,9 @@ export function SwapCardButton({
       const d = (await res.json().catch(() => ({}))) as { error?: string };
       setError(d.error || "Failed to swap card.");
       trackEvent("ui.swap_card.error", { target: subscriptionId, detail: `${res.status}` });
-      // A failed swap can stop the subscription; show that on the page.
-      startTransition(() => router.refresh());
+      // A failed swap can stop the subscription. Refresh when the dialog
+      // closes, so the message stays readable until then.
+      setFailed(true);
       return;
     }
     setOpen(false);

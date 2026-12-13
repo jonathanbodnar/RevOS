@@ -204,6 +204,7 @@ export function PayClient({
         const Commerce = (window as WindowWithCommerce).Commerce;
         if (!Commerce?.elements) {
           setStatus("sdk-missing");
+          trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: false, reason: "sdk_missing" });
           return;
         }
 
