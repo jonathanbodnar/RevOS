@@ -98,6 +98,10 @@ export default async function CustomerDetailPage({
   // HIPAA read-access logging: record who opened this patient's chart. Never
   // throws (logAudit swallows errors).
   const isProviderRole = session.user.originalRole === "PROVIDER";
+  // Clinic admins can move a subscription to a new card (after a decline);
+  // rescheduling and cancelling stay with super admins.
+  const canSwapCard =
+    canPerformSensitiveActions || session.user.originalRole === "CLINIC_ADMIN";
   await logAudit({
     actorId: session.user.id,
     actorRole: session.user.originalRole,
@@ -547,16 +551,18 @@ export default async function CustomerDetailPage({
                         : "—"}
                     </td>
                     <td className="text-right pr-3">
-                      {s.status === "active" && canPerformSensitiveActions && (
+                      {s.status === "active" && canSwapCard && (
                         <div className="flex items-center justify-end gap-1">
-                          <RescheduleSubscriptionButton
-                            subscriptionId={s.id}
-                            currentNextPaymentOn={
-                              s.nextPaymentOn
-                                ? s.nextPaymentOn.toISOString()
-                                : null
-                            }
-                          />
+                          {canPerformSensitiveActions && (
+                            <RescheduleSubscriptionButton
+                              subscriptionId={s.id}
+                              currentNextPaymentOn={
+                                s.nextPaymentOn
+                                  ? s.nextPaymentOn.toISOString()
+                                  : null
+                              }
+                            />
+                          )}
                           <SwapCardButton
                             subscriptionId={s.id}
                             currentPaymentMethodId={s.paymentMethodId}
@@ -565,7 +571,9 @@ export default async function CustomerDetailPage({
                               label: formatMethodLabel(m),
                             }))}
                           />
-                          <CancelSubscriptionButton subscriptionId={s.id} />
+                          {canPerformSensitiveActions && (
+                            <CancelSubscriptionButton subscriptionId={s.id} />
+                          )}
                         </div>
                       )}
                     </td>

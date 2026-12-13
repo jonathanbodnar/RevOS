@@ -12,7 +12,10 @@ export type AppEvent =
   | "ui.clinic_switcher.error"
   | "ui.admin_user_clinics.open"
   | "ui.admin_user_clinics.cancel"
-  | "ui.admin_user_clinics.error";
+  | "ui.admin_user_clinics.error"
+  | "ui.swap_card.open"
+  | "ui.swap_card.cancel"
+  | "ui.swap_card.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

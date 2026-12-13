@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireSuperAdminClinicApi } from "@/lib/api-guard";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
 
@@ -18,6 +18,11 @@ import { logAudit } from "@/lib/audit";
  *
  * (LunarPay's first cron charge lands at startOn + 1 cycle — the same
  * convention used everywhere else in this codebase.)
+ *
+ * Clinic admins can do this as well as super admins: when a patient's card is
+ * declined, the clinic adds the new card, charges what was missed, and moves
+ * the subscription to it (JB's rule: clinic admins take money, never refund).
+ * Providers can't. Rescheduling and cancelling stay with super admins.
  */
 const Body = z.object({
   paymentMethodId: z.string().min(1),
@@ -29,7 +34,7 @@ export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireSuperAdminClinicApi();
+  const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const { id } = await ctx.params;
@@ -84,9 +89,11 @@ export async function POST(
       ? subtractOneFrequencyIso(sub.nextPaymentOn, frequency)
       : todayIso();
 
+  let oldCancelled = false;
   try {
     // 1) Cancel the old LunarPay subscription so it stops charging the old card.
     await lunarpay.cancelSubscription(sub.lunarpaySubscriptionId);
+    oldCancelled = true;
 
     // 2) Recreate it on the new card, preserving the schedule (no immediate
     //    charge — first cron charge is startOn + 1 cycle).
@@ -132,6 +139,30 @@ export async function POST(
   } catch (e) {
     const status = e instanceof LunarPayError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Failed to swap card.";
+    // The old subscription is already stopped at LunarPay but the new one
+    // didn't start: say so here too, so nobody thinks it's still billing.
+    if (oldCancelled) {
+      await prisma.subscription
+        .update({ where: { id: sub.id }, data: { status: "cancelled" } })
+        .catch(() => {});
+    }
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: "subscription.swap_card.failed",
+      targetType: "Subscription",
+      targetId: sub.id,
+      metadata: { oldCancelled, newPaymentMethodId: pm.id, error: msg.slice(0, 200) },
+    });
+    if (oldCancelled) {
+      return NextResponse.json(
+        {
+          error: `The old subscription was stopped, but the new one couldn't start (${msg}). Start a new subscription on the new card.`,
+        },
+        { status },
+      );
+    }
     return NextResponse.json({ error: msg }, { status });
   }
 }
