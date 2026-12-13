@@ -4,7 +4,7 @@ import { logAudit } from "@/lib/audit";
 import { clientIp, createRateLimiter } from "@/lib/rate-limit";
 import { MASTER_TOGGLES, PAY_FAIL_REASONS, PAY_MODES } from "@/lib/pay-events";
 
-const PAGE = z.enum(["text_reminders", "privacy", "terms", "login"]);
+const PAGE = z.enum(["home", "text_reminders", "privacy", "terms", "login"]);
 // A checkout session id (a cuid): stored as the event's target.
 const SESSION = z.string().regex(/^[a-z0-9]{10,40}$/i);
 const PAY_MODE = z.enum(PAY_MODES);
@@ -24,7 +24,7 @@ const Event = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ui.public_page.link_open"),
     from: PAGE,
-    to: z.enum(["text_reminders", "privacy", "terms", "email", "phone", "sign_in"]),
+    to: z.enum(["home", "text_reminders", "privacy", "terms", "email", "phone", "sign_in", "revos_platform"]),
   }),
   // The pay page: card submitted, the outcome, and master-link switches.
   z.object({ action: z.literal("ui.pay.submit"), session: SESSION, mode: PAY_MODE }),

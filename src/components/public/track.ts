@@ -4,8 +4,8 @@ import type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
 
 export type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
 
-export type PublicPage = "text_reminders" | "privacy" | "terms" | "login";
-export type PublicLinkTarget = PublicPage | "email" | "phone" | "sign_in";
+export type PublicPage = "home" | "text_reminders" | "privacy" | "terms" | "login";
+export type PublicLinkTarget = PublicPage | "email" | "phone" | "sign_in" | "revos_platform";
 
 export type PublicEvent =
   | { action: "ui.text_reminders.consent_toggle"; box: "appointments" | "marketing"; checked: boolean }

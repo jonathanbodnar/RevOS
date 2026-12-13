@@ -11,7 +11,9 @@ export function PublicShell({ page, children }: { page: PublicPage; children: Re
     <div className="min-h-screen flex flex-col bg-surface-base text-ink">
       <header className="border-b border-line bg-white">
         <div className="mx-auto max-w-2xl px-4 sm:px-6 py-4">
-          <span className="text-base font-semibold tracking-tight">{BRAND}</span>
+          <TrackedLink href="/" from={page} to="home" className="text-base font-semibold tracking-tight text-ink">
+            {BRAND}
+          </TrackedLink>
         </div>
       </header>
       <main className="flex-1 mx-auto w-full max-w-2xl px-4 sm:px-6 py-8 sm:py-12">{children}</main>

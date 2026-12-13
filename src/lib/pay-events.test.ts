@@ -64,3 +64,12 @@ test("the existing public-page events still have no target", async () => {
   assert.equal(rows[0].targetType, null);
   assert.equal(rows[0].targetId, null);
 });
+
+test("the home page's links are recorded like the other public pages'", async () => {
+  for (const to of ["text_reminders", "sign_in", "revos_platform", "phone", "email"]) {
+    assert.equal((await event({ action: "ui.public_page.link_open", from: "home", to })).status, 204, to);
+  }
+  assert.equal((await event({ action: "ui.public_page.link_open", from: "privacy", to: "home" })).status, 204);
+  assert.equal((await event({ action: "ui.public_page.link_open", from: "home", to: "elsewhere" })).status, 400);
+  assert.equal(rows.length, 6);
+});
