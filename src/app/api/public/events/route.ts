@@ -24,7 +24,10 @@ const Event = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ui.public_page.link_open"),
     from: PAGE,
-    to: z.enum(["home", "text_reminders", "privacy", "terms", "email", "phone", "sign_in", "revos_platform"]),
+    to: z.enum([
+      "home", "text_reminders", "privacy", "terms", "email", "phone", "sign_in", "revos_platform",
+      "services", "how_it_works", "clinics", "contact",
+    ]),
   }),
   // The pay page: card submitted, the outcome, and master-link switches.
   z.object({ action: z.literal("ui.pay.submit"), session: SESSION, mode: PAY_MODE }),
