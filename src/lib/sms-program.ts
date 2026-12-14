@@ -13,10 +13,10 @@ export const PRIVACY_PATH = "/privacy";
 export const TERMS_PATH = "/terms";
 
 // The support phone and email that HELP replies and the policies point to
-// (JB, 2026-12-07). The Telnyx campaign's HELP message quotes them, so change
+// (JB, 2026-12-14). The Telnyx campaign's HELP message quotes them, so change
 // both places together.
-export const SUPPORT_PHONE: string | null = "(951) 392-7402";
-export const SUPPORT_EMAIL: string | null = "lisa@revosplatform.com";
+export const SUPPORT_PHONE: string | null = "(214) 905-5080";
+export const SUPPORT_EMAIL: string | null = "support@premierwellnesspartner.com";
 
 export const APPOINTMENT_FREQUENCY = "usually 2 to 5 texts per appointment";
 export const MARKETING_FREQUENCY = "up to 4 texts a month";
