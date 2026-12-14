@@ -103,7 +103,7 @@ function PhoneMock() {
             </Bubble>
             <Bubble mine>YES</Bubble>
             <Bubble>
-              {BRAND}: Thanks, you&apos;re confirmed for Thu, Jan 8 at 10:30 AM at your clinic. Reply STOP to opt out.
+              {BRAND}: Thanks, you&apos;re confirmed for Fri, Jan 8 at 10:30 AM at your clinic. Reply STOP to opt out.
             </Bubble>
           </div>
           <p className="mt-4 text-center text-[11px] text-ink-subtle">Sample messages</p>
