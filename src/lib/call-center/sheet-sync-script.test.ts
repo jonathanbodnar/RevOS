@@ -348,7 +348,7 @@ test("the contacts tab is found below title rows, with headers like Phone # and 
 test("no contacts tab: the error says what each tab's top looks like, never a row of contact details", () => {
   const sheets = [
     new FakeSheet("Status ", 1, [["Status"], ["Attempt 1"]]),
-    new FakeSheet("MASTER", 2, [["Name", "Number", "Result"]]),
+    new FakeSheet("MASTER", 2, [["Visit date", "Provider", "Result"]]),
     new FakeSheet("Data", 3, [["Ana Test", "ana@example.com", "555-010-0101"]]),
     new FakeSheet("Blank", 4),
   ];
@@ -357,13 +357,66 @@ test("no contacts tab: the error says what each tab's top looks like, never a ro
   e.fns.revosConnect();
   const msg = e.alerts[0];
   assert.match(msg, /couldn't find the contacts tab/);
-  assert.match(msg, /"MASTER": row 1 has Name \| Number \| Result \(no phone column, no Status column\)/);
+  assert.match(msg, /"MASTER": row 1 has Visit date \| Provider \| Result \(no phone column, no Status column\)/);
   assert.match(msg, /"Data": row 1 looks like contact details/);
   assert.match(msg, /"Blank": empty/);
   assert.match(msg, /"Status ": skipped/);
   assert.ok(!msg.includes("ana@example.com") && !msg.includes("555-010-0101") && !msg.includes("Ana Test"), "no contact details in the message");
   assert.equal(e.props.get("REVOS_KEY"), undefined, "the key isn't kept when connecting fails");
   assert.deepEqual(revos.events, ["error:no_tab"], "the failure is reported (a code only)");
+});
+
+test("a sheet pasted from a CRM export: Firstname / Lastname / Phone / Lead Status / Comments are read", () => {
+  const crm = new FakeSheet("Clients", 3, [
+    ["Client ID", "Firstname", "Lastname", "Email", "Phone", "Lead Status", "Comments", "Last Call Date"],
+    ["C-1", "Ana", "Test", "ana@example.com", "555-010-0101", "Attempt 1", "left a message", "2026-12-01"],
+  ]);
+  const revos = fakeRevos();
+  const e = env([crm], revos.api);
+  e.fns.revosConnect();
+  e.fns.revosSyncNow();
+  const sent = revos.pushes.at(-1)!.rows[0];
+  assert.deepEqual(
+    [sent.externalId, sent.firstName, sent.lastName, sent.email, sent.phones, sent.status, sent.notes, sent.lastCalled],
+    ["C-1", "Ana", "Test", "ana@example.com", ["555-010-0101"], "Attempt 1", "left a message", "2026-12-01"],
+  );
+});
+
+test("one name column (Client Name) is split into first and last name", () => {
+  const sheet = new FakeSheet("Leads", 3, [
+    ["Client Name", "Phone Number", "Status"],
+    ["Test, Ana", "555-010-0101", ""],
+    ["Ben Example Jr", "555-010-0102", ""],
+  ]);
+  const revos = fakeRevos();
+  const e = env([sheet], revos.api);
+  e.fns.revosConnect();
+  e.fns.revosSyncNow();
+  const rows = revos.pushes.at(-1)!.rows;
+  assert.deepEqual([rows[0].firstName, rows[0].lastName], ["Ana", "Test"]);
+  assert.deepEqual([rows[1].firstName, rows[1].lastName], ["Ben", "Example Jr"]);
+});
+
+test("when the script reads more fill-in columns than before, linked rows go once more (names, notes), then not again", () => {
+  const sheets = stMarys([["Test", "Ana", "", "", "", 5550100101, "", "", "Attempt 1", "", "", "spoke 12/1"]]);
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api);
+  e.fns.revosConnect();
+  e.fns.revosSyncNow();
+  assert.equal(sheets[2].get(2, sheets[2].col("RevOS ID")), "L5550100101");
+  // A sheet synced by an older script that didn't read names or notes.
+  e.props.set("REVOS_FILL", "email,externalId");
+  const before = revos.pushes.length;
+  e.fns.revosSyncNow();
+  const again = revos.pushes.slice(before).flatMap((p) => p.rows);
+  assert.equal(again.length, 1, "the linked row is sent once more");
+  assert.deepEqual([again[0].leadId, again[0].firstName, again[0].lastName], ["L5550100101", "Ana", "Test"]);
+  assert.equal(again[0].notesEdited, true, "its notes come in once (RevOS keeps only lines it doesn't have)");
+  assert.equal(again[0].statusEdited, false, "the desk's status is left alone");
+  assert.equal(e.props.get("REVOS_FILL"), "firstName,lastName,email,externalId,notes");
+  const after = revos.pushes.length;
+  e.fns.revosSyncNow();
+  assert.equal(revos.pushes.slice(after).flatMap((p) => p.rows).length, 0, "not again");
 });
 
 test("a bad key is refused before anything is saved", () => {
