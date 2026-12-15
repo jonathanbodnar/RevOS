@@ -58,7 +58,13 @@ const MONTHS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const isDayString = (v: string | null | undefined): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+/** A real YYYY-MM-DD day between 2000 and 2100 (a crafted range can't break the time-zone math). */
+const isDayString = (v: string | null | undefined): v is string => {
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const year = Number(v.slice(0, 4));
+  const d = new Date(`${v}T00:00:00Z`);
+  return year >= 2000 && year <= 2100 && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
 
 export function resolvePeriod(
   preset: PeriodPreset,

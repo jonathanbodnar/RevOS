@@ -20,8 +20,8 @@ import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { NOT_RENEWAL } from "./anchors";
 import { commissionStates } from "./commission";
-import { chunks, clinicMoves, lateForWorkbook, loggedAfterWorkbook, workbookCoverage, type WorkbookCoverage } from "./sources";
-import { centralDay, clinicAt, dayOf, dayToDate, periodBounds } from "./rules";
+import { chunks, clinicMoves, lateForWorkbook, loggedAfterWorkbook, paidAt, PATIENT_CLINIC, workbookCoverage, type WorkbookCoverage } from "./sources";
+import { centralDay, dayOf, dayToDate, periodBounds } from "./rules";
 
 export type CommissionDraft = {
   lineKey: string;
@@ -62,16 +62,25 @@ export async function commissionLines(first: Day, last: Day, excludeRunId: strin
 
   // Names, and the clinic the patient was at when they paid.
   const idsOf = (source: "charge" | "carecredit" | "outside") => due.flatMap((s) => (s.anchor!.source === source ? [s.anchor!.id] : []));
-  const rowOf = new Map<string, { clinicId: string | null; createdAt: Date | null }>();
+  const rowOf = new Map<string, { customerId: string; clinicId: string | null; createdAt: Date | null; customer?: { clinicId: string | null } | null }>();
   const names = new Map<string, string>();
-  for (const part of chunks(idsOf("charge"))) for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true } })) rowOf.set(c.id, { clinicId: c.clinicId, createdAt: null });
-  for (const part of chunks(idsOf("carecredit"))) for (const c of await prisma.careCredit.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true, createdAt: true } })) rowOf.set(c.id, c);
-  for (const part of chunks(idsOf("outside"))) for (const o of await prisma.outsidePayment.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true, createdAt: true } })) rowOf.set(o.id, o);
+  for (const part of chunks(idsOf("charge"))) {
+    for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, customerId: true, clinicId: true, ...PATIENT_CLINIC } })) rowOf.set(c.id, { ...c, createdAt: null });
+  }
+  for (const part of chunks(idsOf("carecredit"))) {
+    for (const c of await prisma.careCredit.findMany({ where: { id: { in: part } }, select: { id: true, customerId: true, clinicId: true, createdAt: true, ...PATIENT_CLINIC } })) rowOf.set(c.id, c);
+  }
+  for (const part of chunks(idsOf("outside"))) {
+    for (const o of await prisma.outsidePayment.findMany({ where: { id: { in: part } }, select: { id: true, customerId: true, clinicId: true, createdAt: true } })) rowOf.set(o.id, o);
+  }
   for (const part of chunks([...new Set(due.map((s) => s.owed!.implementorId))])) {
     for (const i of await prisma.implementor.findMany({ where: { id: { in: part } }, select: { id: true, name: true } })) names.set(i.id, i.name);
   }
   const moves = await clinicMoves();
-  const clinicOf = (s: (typeof due)[number]) => clinicAt(moves.get(s.customerId), s.anchor!.at, rowOf.get(s.anchor!.id)?.clinicId ?? null);
+  const clinicOf = (s: (typeof due)[number]) => {
+    const row = rowOf.get(s.anchor!.id);
+    return row ? paidAt(moves, row, s.anchor!.at) : null;
+  };
   // A sale the revenue workbook covered had its commission paid there.
   const coverage = new Map<string, WorkbookCoverage>();
   for (const c of await prisma.clinic.findMany({ where: { payoutsPaidThrough: { not: null } }, select: { id: true } })) coverage.set(c.id, await workbookCoverage(c.id));

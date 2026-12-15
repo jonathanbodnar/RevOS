@@ -6,6 +6,7 @@ import { formatMoneyCents } from "@/lib/format";
 import { addDays } from "@/lib/call-center/time";
 import { addMonthsToDay, centralDay, dayOf, periodBounds } from "@/lib/payouts/rules";
 import { clinicLedger } from "@/lib/payouts/ledger";
+import { clinicMoves } from "@/lib/payouts/sources";
 import { nextRunStart } from "@/lib/payouts/runs";
 import { NewInvoiceForm, NewRunForm } from "./payouts-client";
 
@@ -43,8 +44,17 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
   const clinics = await prisma.clinic.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, payoutsPaidThrough: true } });
   const shown = clinicFilter ? clinics.filter((c) => c.id === clinicFilter) : clinics;
   const where = clinicFilter ? { clinicId: clinicFilter } : {};
+  // Each clinic's ledger, 4 at a time, with patients' moves read once for all of them.
+  const ledgers = async () => {
+    const moves = await clinicMoves();
+    const out: { clinic: (typeof shown)[number]; ledger: Awaited<ReturnType<typeof clinicLedger>> }[] = [];
+    for (let i = 0; i < shown.length; i += 4) {
+      out.push(...(await Promise.all(shown.slice(i, i + 4).map(async (c) => ({ clinic: c, ledger: await clinicLedger(c.id, window, now, { moves }) })))));
+    }
+    return out;
+  };
   const [balances, runs, runCount, invoices, invoiceCount, lastRuns, openInvoices] = await Promise.all([
-    Promise.all(shown.map(async (c) => ({ clinic: c, ledger: await clinicLedger(c.id, window, now) }))),
+    ledgers(),
     prisma.payoutRun.findMany({
       where,
       orderBy: [{ periodEnd: "desc" }, { createdAt: "desc" }],

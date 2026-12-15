@@ -50,8 +50,9 @@ const outsideNotInvoiced: AnomalyCheck = {
         select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, createdAt: true, method: true },
       }),
       prisma.careCredit.findMany({
-        where: { collectedOn: { lt: before, gte: lookback }, clinicId: { not: null }, importBatchId: null },
-        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, createdAt: true },
+        // Saved with no clinic: the patient's (as payout runs count it).
+        where: { collectedOn: { lt: before, gte: lookback }, importBatchId: null },
+        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, createdAt: true, customer: { select: { clinicId: true } } },
       }),
       prisma.payoutLine.findMany({
         where: { ...settled, OR: [{ outsidePaymentId: { not: null } }, { careCreditId: { not: null } }], occurredOn: { gte: lookback } },
@@ -69,7 +70,10 @@ const outsideNotInvoiced: AnomalyCheck = {
       byPatient.set(customerId, p);
     };
     for (const op of outside) add(op.id, op.clinicId, op.customerId, op.amountCents, op.collectedOn, isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method, op.createdAt);
-    for (const cc of careCredits) if (cc.clinicId) add(cc.id, cc.clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit, cc.createdAt);
+    for (const cc of careCredits) {
+      const clinicId = cc.clinicId ?? cc.customer.clinicId;
+      if (clinicId) add(cc.id, clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit, cc.createdAt);
+    }
     const items: AnomalyItem[] = [];
     for (const [customerId, p] of byPatient) {
       const payments = p.payments.sort((a, b) => a.on.getTime() - b.on.getTime());

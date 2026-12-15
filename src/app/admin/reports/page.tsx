@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/session";
+import { logPageView } from "@/lib/page-view";
 import { formatMoneyCents, formatDate } from "@/lib/format";
 import {
   resolvePeriod,
@@ -62,12 +64,21 @@ export default async function ReportsPage({
     implementorId?: string;
   }>;
 }) {
+  const session = await requireAdmin();
   const sp = await searchParams;
   const now = new Date();
   const preset = (VALID_PRESETS.includes(sp.preset ?? "") ? sp.preset : "mtd") as PeriodPreset;
   const clinicId = sp.clinicId || "";
   const implementorId = sp.implementorId || "";
   const period = resolvePeriod(preset, sp.from, sp.to);
+  // One view per page load, with the filters it was opened with.
+  await logPageView(session, "ui.admin_reports.view", clinicId ? { targetType: "Clinic", targetId: clinicId, clinicId } : null, {
+    preset,
+    from: preset === "range" ? sp.from ?? null : null,
+    to: preset === "range" ? sp.to ?? null : null,
+    clinicId: clinicId || null,
+    implementorId: implementorId || null,
+  });
 
   // Date window for charges / advanced costs.
   const dateRange =
@@ -351,10 +362,12 @@ export default async function ReportsPage({
   //           − payouts already remitted + invoice payments received.
   const ledgerWindow = { from: period.start, to: period.end ? new Date(period.end.getTime() + 1) : null };
   const ledgerClinics = clinicId ? clinics.filter((c) => c.id === clinicId) : clinics;
+  // Patients' moves between clinics: read once for every clinic's ledger.
+  const moves = await clinicMoves();
   const ledgers: { id: string; name: string; ledger: ClinicLedger }[] = [];
   for (let i = 0; i < ledgerClinics.length; i += 4) {
     const batch = ledgerClinics.slice(i, i + 4);
-    ledgers.push(...(await Promise.all(batch.map(async (c) => ({ id: c.id, name: c.name, ledger: await clinicLedger(c.id, ledgerWindow, now) })))));
+    ledgers.push(...(await Promise.all(batch.map(async (c) => ({ id: c.id, name: c.name, ledger: await clinicLedger(c.id, ledgerWindow, now, { moves }) })))));
   }
   // An implementor filter keeps that implementor's patients' lines (and leaves the Automations fee out).
   const scopedIds = implementorId
@@ -371,7 +384,6 @@ export default async function ReportsPage({
   }
   // True down payments only (not installments/renewals), for each clinic's
   // average down payment: at the clinic the patient paid at.
-  const moves = await clinicMoves();
   const downsByClinic = new Map<string, { gross: number; count: number }>();
   // When each refund was made, so a refund counts in its own month.
   const periodEndX = period.end ? new Date(period.end.getTime() + 1) : null;
@@ -498,12 +510,12 @@ export default async function ReportsPage({
       custClinic += eco.clinicProfitCents;
       if (netAmountCents > 0) {
         const kind = chargeKind(ch.description);
-        const paidAt = clinicAt(moves.get(cust.id), ch.createdAt, ch.clinicId);
-        if (paidAt && kind === "down") {
-          const d = downsByClinic.get(paidAt) ?? { gross: 0, count: 0 };
+        const at = clinicAt(moves.get(cust.id), ch.createdAt, ch.clinicId ?? cust.clinicId);
+        if (at && kind === "down") {
+          const d = downsByClinic.get(at) ?? { gross: 0, count: 0 };
           d.gross += netAmountCents;
           d.count += 1;
-          downsByClinic.set(paidAt, d);
+          downsByClinic.set(at, d);
         }
         downPayments.push({
           amount: netAmountCents,
@@ -655,7 +667,7 @@ export default async function ReportsPage({
   if (period.start) {
     const earlier = await prisma.charge.findMany({
       where: { status: { in: ["paid", "refunded"] }, refundedCents: { gt: 0 }, createdAt: { lt: period.start }, customer: scopeCustomerWhere },
-      select: { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true },
+      select: { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { clinicId: true } } },
     });
     const steps = await refundTimelines(earlier);
     for (const ch of earlier) {
@@ -663,8 +675,8 @@ export default async function ReportsPage({
       const before = refundedBefore(s, period.start);
       const after = periodEndX ? refundedBefore(s, periodEndX) : ch.refundedCents;
       if (after <= before) continue;
-      const paidAt = clinicAt(moves.get(ch.customerId), ch.createdAt, ch.clinicId);
-      const cfg = (paidAt && clinicCfg.get(paidAt)) || { revosDownPaymentSharePct: 50, implementorFeeCents: 14000, revosRecurringShareCents: 7500 };
+      const at = clinicAt(moves.get(ch.customerId), ch.createdAt, ch.clinicId ?? ch.customer.clinicId);
+      const cfg = (at && clinicCfg.get(at)) || { revosDownPaymentSharePct: 50, implementorFeeCents: 14000, revosRecurringShareCents: 7500 };
       const was = netChargeAmountCents(ch.amountCents, before);
       const now_ = netChargeAmountCents(ch.amountCents, after);
       t.refunds += after - before;

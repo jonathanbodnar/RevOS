@@ -97,7 +97,9 @@ Refund dates come from the `charge.refund` and `charge.refunded.webhook`
 audit rows; a refund nothing explains is dated at the charge. A payment
 belongs to the clinic the patient was at when they paid (`customer.move_clinic`
 audit rows; moving a patient re-points their charges), or the clinic whose run
-paid it.
+paid it. A patient who had no clinic and was assigned one paid for that
+clinic, and a charge or Care Credit saved with no clinic counts for the
+patient's clinic (`sources.ts` `paidAt`).
 
 ## Payout runs (`runs.ts`, Admin → Payouts)
 
@@ -244,7 +246,8 @@ and sends only the Members, Payout and Invoices tabs (at most 8 MB).
 
 ## Telemetry
 
-Views: `ui.admin_payouts.view`, `ui.admin_payout_run.view`,
+Views: `ui.admin_reports.view` (Reports, with its preset, dates, clinic and
+implementor filters), `ui.admin_payouts.view`, `ui.admin_payout_run.view`,
 `ui.admin_invoice.view`, `ui.admin_payroll.view`, `ui.admin_payroll_run.view`,
 `ui.admin_payout_import.view`, `ui.admin_payout_import_report.view`,
 `ui.clinic_earnings.view`, `ui.clinic_api.view`.

@@ -203,6 +203,41 @@ test("8b. paid at A, moved to B before A's run: A's run pays it, B's doesn't, an
   assert.equal(db.payrollLines[0].clinicId, "A", "payroll credits the clinic the patient paid at");
 });
 
+test("8c. a patient with no clinic, assigned one later: earlier payments are that clinic's in runs, payroll and the ledger", async () => {
+  db.customers[0].clinicId = null;
+  const c = charge(150_000, "2026-12-03T18:00:00Z", { clinicId: null });
+  // "Assign clinic" (the move route): the patient and their charges go to A; the audit row says from none.
+  db.customers[0].clinicId = "A";
+  c.clinicId = "A";
+  db.audit.push({ action: "customer.move_clinic", targetType: "Customer", targetId: "p", createdAt: new Date("2026-12-10T18:00:00Z"), metadata: JSON.stringify({ fromClinicId: null, toClinicId: "A" }) });
+  assert.deepEqual([(await ledger("A", "2026-12-01", "2026-12-31")).net, (await ledger("A", "2026-12-01", "2026-12-31")).fee], [61_000, 14_000], "earnings, the API and Reports before the run");
+  const r = await run("A", "2026-12-01", "2026-12-14");
+  assert.deepEqual([r.net, r.fee], [61_000, 14_000]);
+  assert.equal(await payroll("2026-12-01", "2026-12-14"), 14_000);
+  assert.equal(db.payrollLines[0].clinicId, "A");
+  assert.deepEqual([(await ledger("A")).net, (await ledger("B")).net], [61_000, 0]);
+});
+
+test("8d. a charge saved with no clinic for a patient at a clinic: paid and docked by that clinic", async () => {
+  const c = charge(150_000, "2026-12-03T18:00:00Z", { clinicId: null });
+  db.careCredits.push({ id: "cc-none", customerId: "p", clinicId: null, amountCents: 20_000, collectedOn: new Date("2026-12-05T12:00:00Z") });
+  assert.equal((await ledger("A", "2026-12-01", "2026-12-31")).lines.filter((l) => l.chargeId === c.id || l.careCreditId === "cc-none").length, 2);
+  const r = await run("A", "2026-12-01", "2026-12-14");
+  assert.deepEqual(r.lines.map((l) => [l.chargeId ?? l.careCreditId, l.implementorFeeCents]), [[c.id, 14_000], ["cc-none", 0]]);
+  assert.equal((await run("B", "2026-12-01", "2026-12-14")).lines.length, 0);
+  assert.equal(await payroll("2026-12-01", "2026-12-14"), 14_000);
+  assert.equal(db.payrollLines[0].clinicId, "A");
+  assert.equal((await ledger("A")).net, r.net);
+});
+
+test("a sale paid at the clinic logged with no implementor earns the patient's", async () => {
+  db.outside.push({ id: "op-none", customerId: "p", clinicId: "A", amountCents: 150_000, collectedOn: new Date("2026-12-03T12:00:00Z"), method: "cash", implementorId: null });
+  const r = await run("A", "2026-12-01", "2026-12-14");
+  assert.deepEqual([r.net, r.fee], [-89_000, 14_000], "the clinic owes $750 + $140");
+  const p = await commissionLines("2026-12-01", "2026-12-14");
+  assert.deepEqual(p.map((l) => [l.outsidePaymentId, l.implementorId, l.amountCents]), [["op-none", "imp", 14_000]]);
+});
+
 test("9. an ACH payment pending at month end: the next run pays it, and November's earnings don't change", async () => {
   const c = charge(150_000, "2026-11-28T18:00:00Z", { status: "pending" });
   const a = await run("A", "2026-11-01", "2026-11-30");

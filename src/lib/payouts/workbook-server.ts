@@ -18,8 +18,8 @@ import { reverseFee } from "../reporting";
 import { diffDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { saleAnchorsFor } from "./anchors";
-import { clinicMoves, movedAwayFrom } from "./sources";
-import { centralDay, clinicAt, dayOf, dayToDate, METHOD_LABEL, periodBounds, RENEWAL_RE } from "./rules";
+import { clinicMoves, nullableRowsMaybeAt, paidAt, PATIENT_CLINIC } from "./sources";
+import { centralDay, dayOf, dayToDate, METHOD_LABEL, periodBounds, RENEWAL_RE } from "./rules";
 import { matchImplementor, matchPatients, parseWorkbook, type ParsedWorkbook, type WorkbookSale, type WorkbookSheet } from "./workbook";
 
 export type ReportRow = {
@@ -231,16 +231,11 @@ export type ImportChanges = {
 /** The clinic's charges paid on or before `through` right now (where the patient was when they paid). */
 async function chargesPaidThrough(tx: Prisma.TransactionClient, clinicId: string, through: Day): Promise<string[]> {
   const moves = await clinicMoves();
-  const movedAway = movedAwayFrom(moves, clinicId);
   const rows = await tx.charge.findMany({
-    where: {
-      status: { in: ["paid", "refunded"] },
-      createdAt: { lt: periodBounds(through, through).to },
-      ...(movedAway.length ? { OR: [{ clinicId }, { customerId: { in: movedAway } }] } : { clinicId }),
-    },
-    select: { id: true, customerId: true, clinicId: true, createdAt: true },
+    where: { status: { in: ["paid", "refunded"] }, createdAt: { lt: periodBounds(through, through).to }, AND: [nullableRowsMaybeAt(clinicId, moves)] },
+    select: { id: true, customerId: true, clinicId: true, createdAt: true, ...PATIENT_CLINIC },
   });
-  return rows.filter((c) => clinicAt(moves.get(c.customerId), c.createdAt, c.clinicId) === clinicId).map((c) => c.id);
+  return rows.filter((c) => paidAt(moves, c, c.createdAt) === clinicId).map((c) => c.id);
 }
 
 /** Apply a plan (recomputed now, so it's exactly what the data says). */

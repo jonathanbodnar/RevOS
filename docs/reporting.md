@@ -118,7 +118,9 @@ never counted as revenue.
 
 `mtd`, `last_month`, `ytd`, `range` (custom, day-bounded), `all` (unbounded),
 in **Central** days and months whatever the server's time zone (9 PM Central
-on Nov 30 is still November). Revenue counts each charge as it stood at the
+on Nov 30 is still November). A custom range takes real days from 2000 to
+2100; anything else is ignored. Each view logs `ui.admin_reports.view` with
+the filters. Revenue counts each charge as it stood at the
 period's end, and a refund made later counts in the month it was made (from
 the refund audit rows), so a closed month's numbers don't change after the
 fact.

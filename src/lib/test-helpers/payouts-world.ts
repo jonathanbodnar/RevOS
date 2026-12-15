@@ -53,22 +53,27 @@ export function payoutsDb(): PayoutsDb {
 
 type Rels = Record<string, (r: Row) => Row | null | undefined>;
 
-/** Rows matching `where`; top-level relation filters (`run: {...}`) are checked on the related row. */
-function filter(rows: Row[], where: Row | undefined, rels: Rels = {}): Row[] {
-  return rows.filter((r) => {
-    if (!where) return true;
-    const plain: Row = {};
-    for (const [k, c] of Object.entries(where)) {
-      if (!rels[k]) {
-        plain[k] = c;
-        continue;
-      }
-      const related = rels[k](r);
-      if (!related || !matches(related, c)) return false;
-    }
-    return matches(r, plain);
-  });
+/** `where` on a row; relation filters (`run: {...}`, `customer: {...}`, also inside OR/AND/NOT) are checked on the related row. */
+function matchRow(row: Row, where: Row | undefined, rels: Rels): boolean {
+  if (!where) return true;
+  const all = (c: unknown) => (Array.isArray(c) ? c : [c]) as Row[];
+  for (const [k, c] of Object.entries(where)) {
+    if (c === undefined) continue;
+    if (k === "OR") {
+      if (!all(c).some((w) => matchRow(row, w, rels))) return false;
+    } else if (k === "AND") {
+      if (!all(c).every((w) => matchRow(row, w, rels))) return false;
+    } else if (k === "NOT") {
+      if (all(c).some((w) => matchRow(row, w, rels))) return false;
+    } else if (rels[k]) {
+      const related = rels[k](row);
+      if (!related || !matches(related, c as Row)) return false;
+    } else if (!matches(row, { [k]: c })) return false;
+  }
+  return true;
 }
+
+const filter = (rows: Row[], where: Row | undefined, rels: Rels = {}): Row[] => rows.filter((r) => matchRow(r, where, rels));
 
 function shape(rows: Row[], a: { distinct?: string[]; orderBy?: Row }): Row[] {
   let out = rows;
@@ -110,8 +115,10 @@ export function installPayoutsDb(db: PayoutsDb) {
   set("clinic", { ...list(() => Object.values(db.clinics)), findUnique: async (a: Row) => db.clinics[a.where.id] ?? null });
   set("customer", list(() => db.customers, {}, (c) => ({ implementor: imp(c.implementorId) })));
   set("implementor", list(() => db.implementors));
-  set("charge", list(() => db.charges));
-  set("careCredit", list(() => db.careCredits.map((c) => ({ importBatchId: null, createdAt: c.collectedOn, note: null, ...c }))));
+  const patient = (r: Row) => db.customers.find((c) => c.id === r.customerId);
+  const withPatient = (r: Row) => ({ customer: { clinicId: patient(r)?.clinicId ?? null } });
+  set("charge", list(() => db.charges.map((c) => ({ clinicId: null, ...c })), { customer: patient }, withPatient));
+  set("careCredit", list(() => db.careCredits.map((c) => ({ importBatchId: null, createdAt: c.collectedOn, note: null, clinicId: null, ...c })), { customer: patient }, withPatient));
   set("outsidePayment", list(() => db.outside.map((o) => ({ importBatchId: null, createdAt: o.collectedOn, note: null, method: "cash", implementorId: null, ...o })), {}, (o) => ({ implementor: imp(o.implementorId) })));
   set("clinicAutomationsPeriod", list(() => db.periods));
   set("auditLog", list(() => db.audit));

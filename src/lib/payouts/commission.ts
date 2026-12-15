@@ -77,7 +77,8 @@ export async function commissionStates(customerIds: Iterable<string>, opts: Comm
 
   for (const id of ids) {
     const anchor = anchors.get(id) ?? null;
-    const imp = anchor?.source === "outside" ? outsideImp.get(anchor.id) ?? null : customerImp.get(id) ?? null;
+    // A sale paid at the clinic logged with its own implementor earns them; logged with none, the patient's.
+    const imp = (anchor?.source === "outside" ? outsideImp.get(anchor.id) : null) ?? customerImp.get(id) ?? null;
     const mine = (linesOf.get(id) ?? []).sort((a, b) => a.run.periodEnd.getTime() - b.run.periodEnd.getTime());
     const docked = mine.reduce((s, l) => s + l.implementorFeeCents, 0);
     const lastDock = [...mine].reverse().find((l) => l.implementorFeeCents > 0) ?? null;

@@ -28,6 +28,11 @@ test("report periods are Central months, whatever the server's time zone", () =>
   assert.equal(range.start?.toISOString(), "2026-12-01T06:00:00.000Z");
   assert.equal(range.end?.toISOString(), "2026-12-16T05:59:59.999Z");
   assert.equal(range.label, "12/1/2026 – 12/15/2026");
+  // A crafted range: out-of-bounds years and impossible days are ignored, not thrown on.
+  const crafted = resolvePeriod("range", "0001-01-01", "275760-09-13", lateNov30);
+  assert.deepEqual([crafted.start, crafted.end, crafted.label], [null, null, "… – …"]);
+  assert.equal(resolvePeriod("range", "2026-02-30", "2101-01-01", lateNov30).start, null);
+  assert.equal(resolvePeriod("range", "2100-12-31", null, lateNov30).start?.toISOString(), "2100-12-31T06:00:00.000Z");
 });
 
 test("refunds reduce a charge to the amount still collected", () => {

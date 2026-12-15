@@ -338,10 +338,13 @@ export type ClinicMove = { at: Date; fromClinicId: string | null; toClinicId: st
  * The clinic a payment belonged to when it was made: the one the patient left
  * on their first move after it, else where the payment is now. Moving a
  * patient re-points their charges, so a charge's clinicId is where they are
- * now, not where they paid. `moves` oldest first.
+ * now, not where they paid. A patient who had no clinic and was assigned one
+ * ("moved" from none) paid for that clinic. `moves` oldest first; `current`
+ * is the payment's clinic, or the patient's when the payment was saved with
+ * none.
  */
 export function clinicAt(moves: ClinicMove[] | undefined, at: Date, current: string | null): string | null {
-  for (const m of moves ?? []) if (m.at > at) return m.fromClinicId;
+  for (const m of moves ?? []) if (m.at > at) return m.fromClinicId ?? m.toClinicId ?? current;
   return current;
 }
 

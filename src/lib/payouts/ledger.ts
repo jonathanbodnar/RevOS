@@ -17,11 +17,23 @@ import type { ClinicShareConfig } from "../reporting";
 import { addDays, type Day } from "../call-center/time";
 import { commissionStates } from "./commission";
 import { computeRunLines, SETTLED } from "./runs";
-import { chunks, clinicMoves, lateForWorkbook, loggedAfterWorkbook, movedAwayFrom, personName, refundTimelines, shareConfigFor, workbookCoverage } from "./sources";
+import {
+  chunks,
+  clinicMoves,
+  lateForWorkbook,
+  loggedAfterWorkbook,
+  nullableRowsMaybeAt,
+  paidAt,
+  PATIENT_CLINIC,
+  personName,
+  refundTimelines,
+  rowsMaybeAt,
+  shareConfigFor,
+  workbookCoverage,
+} from "./sources";
 import {
   centralDay,
   chargeLine,
-  clinicAt,
   clinicBalance,
   dayOf,
   isOutsideMethod,
@@ -31,6 +43,7 @@ import {
   sumAmounts,
   withCommission,
   type ClinicBalance,
+  type ClinicMove,
   type PayoutLineDraft,
 } from "./rules";
 
@@ -79,12 +92,16 @@ const LINE_FIELDS = {
 
 type Booked = PayoutLineDraft & { bookedOn: Date; runId: string | null };
 
+/** What a page reading several clinics' ledgers reads once for all of them. */
+export type LedgerShared = { moves?: Map<string, ClinicMove[]> };
+
 /** Every line for a clinic that counts in the window, oldest first. `now` caps the Automations fee and the live part. */
-export async function clinicLines(clinicId: string, window: LedgerWindow, now: Date = new Date()): Promise<{ cfg: ClinicShareConfig; lines: LedgerLine[] }> {
-  const [cfg, runs, clinic] = await Promise.all([
+export async function clinicLines(clinicId: string, window: LedgerWindow, now: Date = new Date(), shared: LedgerShared = {}): Promise<{ cfg: ClinicShareConfig; lines: LedgerLine[] }> {
+  const [cfg, runs, clinic, moves] = await Promise.all([
     shareConfigFor(clinicId),
     prisma.payoutRun.findMany({ where: { clinicId }, select: { id: true, status: true, periodStart: true, periodEnd: true }, orderBy: { periodStart: "asc" } }),
     prisma.clinic.findUnique({ where: { id: clinicId }, select: { payoutsPaidThrough: true } }),
+    shared.moves ?? clinicMoves(),
   ]);
   const settled = runs.filter((r) => (SETTLED as readonly string[]).includes(r.status));
   const drafts = runs.filter((r) => r.status === "draft").map((r) => r.id);
@@ -109,12 +126,12 @@ export async function clinicLines(clinicId: string, window: LedgerWindow, now: D
   // 2. What the next run would hold (the clinic's drafts don't count yet), each refund on its day.
   if (liveFirst <= today) {
     const liveFrom = periodBounds(liveFirst, liveFirst).from;
-    for (const l of await computeRunLines(clinicId, liveFirst, today, drafts, now, { split: true })) {
+    for (const l of await computeRunLines(clinicId, liveFirst, today, drafts, now, { split: true, moves })) {
       booked.push({ ...l, runId: null, bookedOn: l.occurredOn < liveFrom ? liveFrom : l.occurredOn });
     }
   }
   // 3. Before the clinic's runs start.
-  if (floor) booked.push(...(await historyLines(clinicId, cfg, periodBounds(floor, floor).from)));
+  if (floor) booked.push(...(await historyLines(clinicId, cfg, periodBounds(floor, floor).from, moves)));
 
   const inWindow = (d: Date) => (!window.from || d >= window.from) && (!window.to || d < window.to);
   const shown = booked.filter((l) => inWindow(l.bookedOn));
@@ -129,34 +146,33 @@ export async function clinicLines(clinicId: string, window: LedgerWindow, now: D
  * clinic-collected sales are here too, whatever their date: the workbook
  * settled them.
  */
-async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom: Date): Promise<Booked[]> {
-  const [moves, cov] = await Promise.all([clinicMoves(), workbookCoverage(clinicId)]);
-  const movedAway = movedAwayFrom(moves, clinicId);
-  const whose = movedAway.length ? { OR: [{ clinicId }, { customerId: { in: movedAway } }] } : { clinicId };
+async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom: Date, moves: Map<string, ClinicMove[]>): Promise<Booked[]> {
+  const cov = await workbookCoverage(clinicId);
+  const maybeHere = nullableRowsMaybeAt(clinicId, moves);
   const [charges, careCredits, outside] = await Promise.all([
     prisma.charge.findMany({
-      where: { status: { in: ["paid", "refunded"] }, createdAt: { lt: floorFrom }, ...whose },
-      select: { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true },
+      where: { status: { in: ["paid", "refunded"] }, createdAt: { lt: floorFrom }, AND: [maybeHere] },
+      select: { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, ...PATIENT_CLINIC },
     }),
     prisma.careCredit.findMany({
-      where: { AND: [whose, { OR: [{ importBatchId: { not: null } }, { collectedOn: { lt: floorFrom } }] }] },
-      select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true, importBatchId: true },
+      where: { AND: [maybeHere, { OR: [{ importBatchId: { not: null } }, { collectedOn: { lt: floorFrom } }] }] },
+      select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true, importBatchId: true, ...PATIENT_CLINIC },
     }),
     prisma.outsidePayment.findMany({
-      where: { AND: [whose, { OR: [{ importBatchId: { not: null } }, { collectedOn: { lt: floorFrom } }] }] },
+      where: { AND: [rowsMaybeAt(clinicId, moves), { OR: [{ importBatchId: { not: null } }, { collectedOn: { lt: floorFrom } }] }] },
       select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true, method: true, importBatchId: true },
     }),
   ]);
-  const here = (customerId: string, at: Date, current: string | null) => clinicAt(moves.get(customerId), at, current) === clinicId;
+  const here = (row: { customerId: string; clinicId: string | null; customer?: { clinicId: string | null } | null }, at: Date) => paidAt(moves, row, at) === clinicId;
   // Anything a run took (late money) is the run's, not history.
   const onRuns = async (field: "chargeId" | "careCreditId" | "outsidePaymentId", ids: string[]) => {
     const out = new Set<string>();
     for (const part of chunks(ids)) for (const l of await prisma.payoutLine.findMany({ where: { [field]: { in: part } }, select: { [field]: true } })) out.add((l as Record<string, string>)[field]);
     return out;
   };
-  const ch = charges.filter((c) => here(c.customerId, c.createdAt, c.clinicId) && !lateForWorkbook(cov, c));
-  const cc = careCredits.filter((c) => here(c.customerId, c.collectedOn, c.clinicId) && (c.importBatchId || !loggedAfterWorkbook(cov, c)));
-  const op = outside.filter((o) => here(o.customerId, o.collectedOn, o.clinicId) && (o.importBatchId || !loggedAfterWorkbook(cov, o)) && isOutsideMethod(o.method));
+  const ch = charges.filter((c) => here(c, c.createdAt) && !lateForWorkbook(cov, c));
+  const cc = careCredits.filter((c) => here(c, c.collectedOn) && (c.importBatchId || !loggedAfterWorkbook(cov, c)));
+  const op = outside.filter((o) => here(o, o.collectedOn) && (o.importBatchId || !loggedAfterWorkbook(cov, o)) && isOutsideMethod(o.method));
   const [chTaken, ccTaken, opTaken] = await Promise.all([onRuns("chargeId", ch.map((c) => c.id)), onRuns("careCreditId", cc.map((c) => c.id)), onRuns("outsidePaymentId", op.map((o) => o.id))]);
   const steps = await refundTimelines(ch);
   const states = await commissionStates([...ch, ...cc, ...op].map((x) => x.customerId));
@@ -234,9 +250,9 @@ const range = (field: string, w: LedgerWindow) =>
   w.from || w.to ? { [field]: { ...(w.from ? { gte: w.from } : {}), ...(w.to ? { lt: w.to } : {}) } } : {};
 
 /** The lines plus what settled them in the same window, and the balance. */
-export async function clinicLedger(clinicId: string, window: LedgerWindow, now: Date = new Date()): Promise<ClinicLedger> {
+export async function clinicLedger(clinicId: string, window: LedgerWindow, now: Date = new Date(), shared: LedgerShared = {}): Promise<ClinicLedger> {
   const [{ cfg, lines }, payouts, invoicePayments] = await Promise.all([
-    clinicLines(clinicId, window, now),
+    clinicLines(clinicId, window, now, shared),
     prisma.clinicPayout.findMany({
       where: { clinicId, ...range("paidOn", window) },
       select: { id: true, amountCents: true, paidOn: true, note: true, payoutRun: { select: { id: true } } },

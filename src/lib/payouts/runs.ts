@@ -15,13 +15,25 @@ import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { nextInvoiceNumber } from "./invoices";
 import { commissionStates } from "./commission";
-import { chunks, clinicMoves, lateForWorkbook, loggedAfterWorkbook, movedAwayFrom, refundTimelines, shareConfigFor, SHARE_SELECT, workbookCoverage } from "./sources";
+import {
+  chunks,
+  clinicMoves,
+  lateForWorkbook,
+  loggedAfterWorkbook,
+  nullableRowsMaybeAt,
+  paidAt,
+  PATIENT_CLINIC,
+  refundTimelines,
+  rowsMaybeAt,
+  shareConfigFor,
+  SHARE_SELECT,
+  workbookCoverage,
+} from "./sources";
 import {
   automationsFeeDays,
   automationsLine,
   centralDay,
   chargeLine,
-  clinicAt,
   commissionLine,
   commissionMove,
   dayOf,
@@ -36,6 +48,7 @@ import {
   withCommission,
   withTakeBack,
   type ChargeIn,
+  type ClinicMove,
   type PayoutLineDraft,
 } from "./rules";
 
@@ -94,6 +107,8 @@ export type RunLineOptions = {
    * it happened, instead of the sale net of the period's refunds.
    */
   split?: boolean;
+  /** Patients' moves between clinics, when the caller already read them (sources.ts clinicMoves). */
+  moves?: Map<string, ClinicMove[]>;
 };
 
 /**
@@ -119,35 +134,35 @@ export async function computeRunLines(
   opts: RunLineOptions = {},
 ): Promise<PayoutLineDraft[]> {
   const excluded = new Set(exclude == null ? [] : Array.isArray(exclude) ? exclude : [exclude]);
-  const [cfg, floor, cov, moves] = await Promise.all([shareConfigFor(clinicId), clinicFloor(clinicId, first), workbookCoverage(clinicId), clinicMoves()]);
+  const [cfg, floor, cov, moves] = await Promise.all([shareConfigFor(clinicId), clinicFloor(clinicId, first), workbookCoverage(clinicId), opts.moves ?? clinicMoves()]);
   const { from } = periodBounds(floor, floor);
   const { to } = periodBounds(first, last);
   const refundDay = now < to ? now : new Date(to.getTime() - 1);
 
-  // The clinic's payments, and those of patients who moved away since (theirs from before the move).
-  const movedAway = movedAwayFrom(moves, clinicId);
-  const whose = movedAway.length ? { OR: [{ clinicId }, { customerId: { in: movedAway } }] } : { clinicId };
+  // The clinic's payments: saved with it, saved with no clinic for its patients,
+  // and those of patients who moved away since (theirs from before the move).
+  const maybeHere = nullableRowsMaybeAt(clinicId, moves);
   // From the floor, plus what's dated before the workbook's paid-through day (only what it didn't have is kept).
   const dated = (field: "createdAt" | "collectedOn") =>
     cov.throughEnd ? { OR: [{ [field]: { gte: from, lt: to } }, { [field]: { lt: cov.throughEnd < to ? cov.throughEnd : to } }] } : { [field]: { gte: from, lt: to } };
-  const chargeSelect = { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true } as const;
+  const chargeSelect = { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, ...PATIENT_CLINIC } as const;
   const [foundCharges, foundCareCredits, foundOutside, periods, paidHere] = await Promise.all([
-    prisma.charge.findMany({ where: { status: { in: ["paid", "refunded"] }, AND: [whose, dated("createdAt")] }, select: chargeSelect }),
+    prisma.charge.findMany({ where: { status: { in: ["paid", "refunded"] }, AND: [maybeHere, dated("createdAt")] }, select: chargeSelect }),
     // Rows from a workbook import were settled in the workbook (its checks and invoices).
     prisma.careCredit.findMany({
-      where: { importBatchId: null, AND: [whose, dated("collectedOn")] },
-      select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true },
+      where: { importBatchId: null, AND: [maybeHere, dated("collectedOn")] },
+      select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true, ...PATIENT_CLINIC },
     }),
     prisma.outsidePayment.findMany({
-      where: { importBatchId: null, AND: [whose, dated("collectedOn")] },
+      where: { importBatchId: null, AND: [rowsMaybeAt(clinicId, moves), dated("collectedOn")] },
       select: { id: true, customerId: true, clinicId: true, amountCents: true, collectedOn: true, createdAt: true, method: true },
     }),
     prisma.clinicAutomationsPeriod.findMany({ where: { clinicId } }),
     // Sales this clinic's runs paid: refunds on them come back here, wherever the patient is now.
     prisma.payoutLine.findMany({ where: { run: { clinicId }, kind: { in: ["sale", "renewal"] }, chargeId: { not: null } }, select: { chargeId: true }, distinct: ["chargeId"] }),
   ]);
-  const mine = <T extends { customerId: string; clinicId: string | null }>(rows: T[], at: (r: T) => Date, late: (r: T) => boolean) =>
-    rows.filter((r) => clinicAt(moves.get(r.customerId), at(r), r.clinicId) === clinicId && (at(r) >= from || late(r)));
+  const mine = <T extends { customerId: string; clinicId: string | null; customer?: { clinicId: string | null } | null }>(rows: T[], at: (r: T) => Date, late: (r: T) => boolean) =>
+    rows.filter((r) => paidAt(moves, r, at(r)) === clinicId && (at(r) >= from || late(r)));
   const charges = mine(foundCharges, (c) => c.createdAt, (c) => lateForWorkbook(cov, c));
   const careCredits = mine(foundCareCredits, (c) => c.collectedOn, (c) => loggedAfterWorkbook(cov, c));
   const outside = mine(foundOutside, (o) => o.collectedOn, (o) => loggedAfterWorkbook(cov, o));

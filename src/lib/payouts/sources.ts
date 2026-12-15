@@ -7,7 +7,7 @@
 import { prisma } from "../prisma";
 import type { ClinicShareConfig } from "../reporting";
 import type { Day } from "../call-center/time";
-import { periodBounds, refundSteps, type ClinicMove, type Commission, type RefundStep } from "./rules";
+import { clinicAt, periodBounds, refundSteps, type ClinicMove, type Commission, type RefundStep } from "./rules";
 
 const CHUNK = 1000;
 export const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / CHUNK) }, (_, i) => xs.slice(i * CHUNK, (i + 1) * CHUNK));
@@ -60,6 +60,31 @@ export async function clinicMoves(): Promise<Map<string, ClinicMove[]>> {
 /** Patients who ever moved away from this clinic (their earlier payments are still its). */
 export const movedAwayFrom = (moves: Map<string, ClinicMove[]>, clinicId: string) =>
   [...moves.entries()].filter(([, ms]) => ms.some((m) => m.fromClinicId === clinicId)).map(([id]) => id);
+
+/**
+ * Payment rows that may be this clinic's: saved with it, or a patient who
+ * moved away since. `paidAt` then says whose each one is.
+ */
+export function rowsMaybeAt(clinicId: string, moves: Map<string, ClinicMove[]>) {
+  const movedAway = movedAwayFrom(moves, clinicId);
+  return { OR: [{ clinicId }, ...(movedAway.length ? [{ customerId: { in: movedAway } }] : [])] };
+}
+
+/** The same for rows whose clinic may be empty (charges, Care Credit): also those saved with none for a patient at the clinic. */
+export function nullableRowsMaybeAt(clinicId: string, moves: Map<string, ClinicMove[]>) {
+  return { OR: [...rowsMaybeAt(clinicId, moves).OR, { clinicId: null, customer: { clinicId } }] };
+}
+
+/** Select this with a payment row so `paidAt` can fall back to the patient's clinic. */
+export const PATIENT_CLINIC = { customer: { select: { clinicId: true } } } as const;
+
+/**
+ * The clinic a payment row belongs to: where the patient was when they paid
+ * (rules.ts clinicAt). A row saved with no clinic counts for the patient's.
+ */
+export function paidAt(moves: Map<string, ClinicMove[]>, row: { customerId: string; clinicId: string | null; customer?: { clinicId: string | null } | null }, at: Date): string | null {
+  return clinicAt(moves.get(row.customerId), at, row.clinicId ?? row.customer?.clinicId ?? null);
+}
 
 /** When each charge's refunds happened (refunds RevOS made, and ones the processor reported). */
 export async function refundTimelines(charges: { id: string; amountCents: number; refundedCents: number; createdAt: Date }[]): Promise<Map<string, RefundStep[]>> {
