@@ -7,7 +7,7 @@
 -- without the new columns). Additive only: six new tables, three nullable or
 -- defaulted columns, no data changed. One transaction: if any statement
 -- fails, nothing is applied. Needs 2026-12-billing-anchor.sql first (already
--- on production).
+-- on production); independent of 2026-12-v2-churn.sql (either order).
 
 BEGIN;
 
@@ -77,6 +77,7 @@ CREATE TABLE "ConsultBooking" (
     "changedAt" TIMESTAMP(3),
     "cancelledAt" TIMESTAMP(3),
     "importId" TEXT,
+    "importKey" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
@@ -99,7 +100,8 @@ CREATE TABLE "CrmNote" (
     CONSTRAINT "CrmNote_pkey" PRIMARY KEY ("id")
 );
 
--- Calendar links (ICS): token hash for lookup, encrypted token to show again.
+-- Calendar links (ICS), one per person (and clinic): token hash for lookup,
+-- encrypted token to show again, liveKey unique while the link works.
 CREATE TABLE "CalendarFeed" (
     "id" TEXT NOT NULL,
     "kind" TEXT NOT NULL,
@@ -107,6 +109,7 @@ CREATE TABLE "CalendarFeed" (
     "clinicId" TEXT,
     "tokenHash" TEXT NOT NULL,
     "tokenEnc" TEXT NOT NULL,
+    "liveKey" TEXT,
     "createdById" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "revokedAt" TIMESTAMP(3),
@@ -140,10 +143,13 @@ CREATE INDEX "ConsultBooking_clinicId_crmStatus_idx" ON "ConsultBooking"("clinic
 CREATE INDEX "ConsultBooking_clinicId_apptAt_idx" ON "ConsultBooking"("clinicId", "apptAt");
 CREATE INDEX "ConsultBooking_leadId_idx" ON "ConsultBooking"("leadId");
 CREATE INDEX "ConsultBooking_importId_idx" ON "ConsultBooking"("importId");
+CREATE UNIQUE INDEX "ConsultBooking_importKey_key" ON "ConsultBooking"("importKey");
+CREATE INDEX "ConsultBooking_bookedById_apptAt_idx" ON "ConsultBooking"("bookedById", "apptAt");
 CREATE INDEX "CrmNote_customerId_notedAt_idx" ON "CrmNote"("customerId", "notedAt");
 CREATE INDEX "CrmNote_importId_idx" ON "CrmNote"("importId");
 CREATE UNIQUE INDEX "CrmNote_clinicId_source_externalId_key" ON "CrmNote"("clinicId", "source", "externalId");
 CREATE UNIQUE INDEX "CalendarFeed_tokenHash_key" ON "CalendarFeed"("tokenHash");
+CREATE UNIQUE INDEX "CalendarFeed_liveKey_key" ON "CalendarFeed"("liveKey");
 CREATE INDEX "CalendarFeed_userId_idx" ON "CalendarFeed"("userId");
 CREATE INDEX "CalendarFeed_clinicId_idx" ON "CalendarFeed"("clinicId");
 

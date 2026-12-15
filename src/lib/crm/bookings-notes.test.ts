@@ -94,8 +94,8 @@ test("Zenoti: a lead from Zenoti keeps its guest id; a new person is created as 
 
   calls = [];
   replies.push(
-    json({ guests: [] }),
-    json({ guests: [] }),
+    // The only guest the phone search finds has another number: not this person.
+    json({ guests: [{ id: "OTHER", personal_info: { mobile_phone: { number: "5559999999" } } }] }),
     json({ id: "g-new" }),
     json({ id: "bk-3" }),
     json({ slots: [{ Time: "2026-12-16T10:00:00", Available: true }] }),
@@ -103,9 +103,9 @@ test("Zenoti: a lead from Zenoti keeps its guest id; a new person is created as 
     json({ is_confirmed: true, invoice: { invoice_items: [{ appointment_id: "appt-3" }] } }),
   );
   await zenoti.bookAppointment!(ZCREDS, { serviceId: "svc" }, req);
-  assert.deepEqual(calls.slice(0, 3).map(path), ["GET /v1/guests/search", "GET /v1/guests/search", "POST /v1/guests"]);
-  assert.equal(calls[1].url.searchParams.get("email"), req.email);
-  assert.deepEqual(sent(calls[2]), {
+  assert.deepEqual(calls.slice(0, 2).map(path), ["GET /v1/guests/search", "POST /v1/guests"], "no email search");
+  assert.equal(((sent(calls[2]).guests as Record<string, unknown>[])[0]).id, "g-new", "never the other person's guest");
+  assert.deepEqual(sent(calls[1]), {
     center_id: "center-1",
     personal_info: { first_name: "Test", last_name: "Person", email: req.email, mobile_phone: { country_code: ZENOTI_US_COUNTRY_CODE, number: "5552010001" } },
   });
@@ -187,14 +187,15 @@ test("Mindbody: find the client by phone, then AddAppointment with the clinic's 
 test("Mindbody: a new person is added as a client first; missing settings stop before any call", async () => {
   replies.push(
     json({ AccessToken: "t" }),
-    json({ Clients: [] }),
-    json({ Clients: [] }),
+    // Same email (a family member), different phone: not this person.
+    json({ Clients: [{ Id: "100050", MobilePhone: "5559999999", Email: req.email }] }),
     json({ Client: { Id: "100099" } }),
     json({ Appointment: { Id: 5 } }),
   );
   await mindbody.bookAppointment!({ siteId: "-99" }, { locationId: "1", sessionTypeId: "12", staffId: "7" }, req);
-  assert.deepEqual(sent(calls[3]), { FirstName: "Test", LastName: "Person", MobilePhone: "5552010001", Email: req.email });
-  assert.equal(sent(calls[4]).ClientId, "100099");
+  assert.deepEqual(calls.map(path).slice(1, 3), ["GET /public/v6/client/clients", "POST /public/v6/client/addclient"], "one phone search, no email search");
+  assert.deepEqual(sent(calls[2]), { FirstName: "Test", LastName: "Person", MobilePhone: "5552010001", Email: req.email });
+  assert.equal(sent(calls[3]).ClientId, "100099");
   calls = [];
   await assert.rejects(mindbody.bookAppointment!({ siteId: "-99" }, { locationId: "1" }, req), (e: CrmError) => e.kind === "input");
   assert.equal(calls.length, 0);
@@ -231,4 +232,71 @@ test("Mindbody: booking settings come from locations, appointment types and staf
 test("Aesthetic Record takes no bookings and gives no notes: the clinic enters bookings and uploads an export", () => {
   assert.equal(aestheticRecord.bookAppointment, undefined);
   assert.equal(aestheticRecord.fetchNotes, undefined);
+});
+
+const person = (over: Record<string, unknown> = {}) => ({ externalId: null, phone: "5552010001", email: null, firstName: null, lastName: null, ...over });
+
+test("Zenoti notes never come from someone else: a guest whose phone doesn't match, or an email alone, finds nobody", async () => {
+  // The phone search returns another person (e.g. a fuzzy match): no notes are read.
+  replies.push(json({ guests: [{ id: "OTHER-PERSON", personal_info: { mobile_phone: { number: "5559999999" } } }] }));
+  await assert.rejects(zenoti.fetchNotes!(ZCREDS, person({ email: "shared@example.test" }), { limit: 10 }), (e: CrmError) => e.kind === "not_found");
+  assert.deepEqual(calls.map(path), ["GET /v1/guests/search"], "no email search, no notes call");
+  calls = [];
+  // No phone: nothing is searched at all.
+  await assert.rejects(zenoti.fetchNotes!(ZCREDS, person({ phone: null, email: "shared@example.test" }), { limit: 10 }), (e: CrmError) => e.kind === "not_found");
+  assert.equal(calls.length, 0);
+  // Two guests share the number: refused rather than guessed.
+  replies.push(
+    json({
+      guests: [
+        { id: "g-a", personal_info: { mobile_phone: { number: "5552010001" } } },
+        { id: "g-b", personal_info: { home_phone: { number: "5552010001" } } },
+      ],
+    }),
+  );
+  await assert.rejects(zenoti.fetchNotes!(ZCREDS, person(), { limit: 10 }), (e: CrmError) => e.kind === "input" && /More than one guest/.test(e.message));
+});
+
+test("Mindbody notes never come from a family member who shares the email", async () => {
+  replies.push(json({ AccessToken: "t" }), json({ Clients: [{ Id: "100050", MobilePhone: "5559999999", Email: "shared@example.test" }] }));
+  await assert.rejects(
+    mindbody.fetchNotes!({ siteId: "-99" }, person({ email: "shared@example.test" }), { limit: 10 }),
+    (e: CrmError) => e.kind === "not_found",
+  );
+  assert.ok(!calls.some((c) => c.url.pathname.endsWith("clientformulanotes")));
+});
+
+test("no clear answer to the call that makes the appointment is 'maybe booked'; a clear refusal isn't", async () => {
+  const ok = () => [json({ id: "bk-9" }), json({ slots: [{ Time: "2026-12-16T10:00:00" }] }), json({ is_reserved: true })];
+  replies.push(...ok(), json({ message: "Bad gateway" }, 502));
+  await assert.rejects(zenoti.bookAppointment!(ZCREDS, { serviceId: "svc" }, { ...req, externalId: "g" }), (e: CrmError) => e.maybeBooked === true);
+  replies.push(...ok(), json({ message: "Unauthorized" }, 401));
+  await assert.rejects(zenoti.bookAppointment!(ZCREDS, { serviceId: "svc" }, { ...req, externalId: "g" }), (e: CrmError) => e.kind === "auth" && !e.maybeBooked);
+  replies.push(json({ AccessToken: "t" }), json({ Clients: [{ Id: "100015", MobilePhone: "5552010001" }] }), json({ Error: { Code: "InternalError" } }, 500));
+  await assert.rejects(
+    mindbody.bookAppointment!({ siteId: "-99" }, { locationId: "1", sessionTypeId: "12", staffId: "7" }, req),
+    (e: CrmError) => e.maybeBooked === true,
+  );
+});
+
+test("before booking again, each CRM is checked for an appointment at that time", async () => {
+  replies.push(
+    json({ guests: [{ id: "g-5", personal_info: { mobile_phone: { number: "5552010001" } } }] }),
+    json({ appointments: [{ appointment_id: "a-1", start_time: "2026-12-16T09:00:00" }, { appointment_id: "a-2", start_time: "2026-12-16T10:00:00" }] }),
+  );
+  assert.equal(await zenoti.findAppointment!(ZCREDS, { serviceId: "svc" }, req), "a-2");
+  assert.equal(calls[1].url.pathname, "/v1/guests/g-5/appointments");
+  assert.equal(calls[1].url.searchParams.get("start_date"), "2026-12-16");
+  calls = [];
+  replies.push(
+    json({ AccessToken: "t" }),
+    json({ Clients: [{ Id: "100015", MobilePhone: "5552010001" }] }),
+    json({ Appointments: [{ Id: 77, StartDateTime: "2026-12-16T10:00:00", Status: "Booked" }] }),
+  );
+  assert.equal(await mindbody.findAppointment!({ siteId: "-99" }, {}, req), "77");
+  assert.equal(calls[2].url.pathname, "/public/v6/appointment/staffappointments");
+  assert.equal(calls[2].url.searchParams.get("request.clientIds[0]"), "100015");
+  calls = [];
+  replies.push(json({ guests: [] }));
+  assert.equal(await zenoti.findAppointment!(ZCREDS, {}, req), null, "a guest Zenoti doesn't have can't have the appointment");
 });

@@ -4,6 +4,7 @@ import { logPageView } from "@/lib/page-view";
 import { loadRules } from "@/lib/call-center/access";
 import { bookingsToEnter } from "@/lib/schedule/bookings-server";
 import { currentFeed } from "@/lib/schedule/feeds-server";
+import { loadFeedUser, mayHaveClinicFeed } from "@/lib/schedule/access";
 import { ClinicBookings } from "@/components/schedule/clinic-bookings";
 import { CalendarLinkCard } from "@/components/schedule/calendar-link-card";
 
@@ -19,14 +20,16 @@ export default async function ClinicBookingsPage() {
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host");
   const origin = host ? `${h.get("x-forwarded-proto") ?? "https"}://${host}` : null;
-  const isClinicAdmin = session.user.originalRole === "CLINIC_ADMIN" || session.user.originalRole === "SUPER_ADMIN";
+  const feedUser = await loadFeedUser(session.user.id);
+  const isClinicAdmin = !!feedUser && (await mayHaveClinicFeed(feedUser, clinicId));
   const [rows, rules, feed] = await Promise.all([
     bookingsToEnter(clinicId),
     loadRules(clinicId),
-    isClinicAdmin ? currentFeed({ kind: "clinic", clinicId }, origin) : Promise.resolve(null),
+    isClinicAdmin ? currentFeed({ kind: "clinic", userId: session.user.id, clinicId }, origin) : Promise.resolve(null),
   ]);
   await logPageView(session, "ui.clinic_bookings.view", { targetType: "Clinic", targetId: clinicId, clinicId }, {
     toEnter: rows.filter((r) => r.action === "enter").length,
+    toCheck: rows.filter((r) => r.action === "check").length,
     toUpdate: rows.filter((r) => r.action === "update").length,
     toCancel: rows.filter((r) => r.action === "cancel").length,
   });
@@ -47,7 +50,7 @@ export default async function ClinicBookingsPage() {
             clinicId={clinicId}
             initial={feed}
             title="Your consults in Google Calendar"
-            description="A private link with the consults the RevOS call center booked for you (first name and last initial) and who from the RevOS team is here each day."
+            description="Your own private link to the consults the RevOS call center booked here (first name and last initial) and who from the RevOS team is here each day. It stops working if you leave the clinic. Don't share it; each admin makes their own."
           />
         </div>
       )}

@@ -23,7 +23,7 @@ import { SCHEDULE_TIMEZONE } from "../schedule/team";
 import type { AnomalyCheck, AnomalyItem } from "./types";
 
 const TZ = SCHEDULE_TIMEZONE;
-const NOT_YET_IN_CRM = ["pending", "sending", "failed", "to_enter"];
+const NOT_YET_IN_CRM = ["pending", "sending", "failed", "unknown", "to_enter"];
 const OUTSIDE_METHODS = ["care_credit", "cherry", "cash", "patientnow", "other"];
 /** Most items one check returns. */
 const MAX_ITEMS = 500;

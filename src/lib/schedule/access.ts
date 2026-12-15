@@ -64,18 +64,54 @@ export async function requireScheduleAdminApi(): Promise<{ session: AnySession }
   return r;
 }
 
-/** May this session read (and share) a clinic's calendar link? */
-export async function canUseClinicFeed(session: AnySession, clinicId: string): Promise<boolean> {
-  const role = session.user.originalRole;
-  if (role === "SUPER_ADMIN") return true;
-  if (role === "CALL_AGENT") {
-    const row = await prisma.callCenterAccess.findUnique({
-      where: { userId_clinicId: { userId: session.user.id, clinicId } },
-      select: { clinicId: true },
-    });
-    return !!row;
+// ── Calendar links ───────────────────────────────────────────────────────────
+// Checked against the person's login as it is now, both when a link is made
+// and every time a calendar fetches it, so a link stops working the moment
+// its owner is deactivated or loses the clinic.
+
+/** Roles that can have a calendar link at all (billing has no days or consults). */
+export const FEED_ROLES = ["SUPER_ADMIN", "CALL_AGENT", "IMPLEMENTOR", "CLINIC_ADMIN", "PROVIDER"] as const;
+
+export function canHaveFeed(role: string | null | undefined): boolean {
+  return !!role && (FEED_ROLES as readonly string[]).includes(role);
+}
+
+type FeedUser = { id: string; role: string; clinicId: string | null; isActive: boolean };
+
+export async function loadFeedUser(userId: string): Promise<FeedUser | null> {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, clinicId: true, isActive: true } });
+  return u ? { ...u, role: String(u.role) } : null;
+}
+
+/** The clinics a person can see consults for: every one (super admins) or a list. */
+export async function feedClinicsOf(user: FeedUser): Promise<"all" | string[]> {
+  if (!user.isActive) return [];
+  if (user.role === "SUPER_ADMIN") return "all";
+  if (user.role === "CALL_AGENT") {
+    return (await prisma.callCenterAccess.findMany({ where: { userId: user.id }, select: { clinicId: true } })).map((r) => r.clinicId);
   }
-  return role === "CLINIC_ADMIN" && session.user.effectiveClinicId === clinicId;
+  if (user.role === "IMPLEMENTOR") {
+    return (await prisma.flashAccess.findMany({ where: { userId: user.id }, select: { clinicId: true } })).map((r) => r.clinicId);
+  }
+  if (user.role === "CLINIC_ADMIN") {
+    const extra = await prisma.clinicMembership.findMany({ where: { userId: user.id, role: "CLINIC_ADMIN" }, select: { clinicId: true } });
+    return [...(user.clinicId ? [user.clinicId] : []), ...extra.map((r) => r.clinicId)];
+  }
+  // Providers see only their assigned patients in RevOS, so no consults in their calendar.
+  return [];
+}
+
+/** May this person have (and keep using) a link to a clinic's consults? */
+export async function mayHaveClinicFeed(user: FeedUser, clinicId: string): Promise<boolean> {
+  if (!user.isActive) return false;
+  if (user.role === "SUPER_ADMIN") return true;
+  if (user.role === "CALL_AGENT") {
+    return !!(await prisma.callCenterAccess.findUnique({ where: { userId_clinicId: { userId: user.id, clinicId } }, select: { clinicId: true } }));
+  }
+  if (user.clinicId === clinicId && user.role === "CLINIC_ADMIN") return true;
+  // A clinic admin there through a membership (whatever their home role is).
+  const m = await prisma.clinicMembership.findUnique({ where: { userId_clinicId: { userId: user.id, clinicId } }, select: { role: true } });
+  return m?.role === "CLINIC_ADMIN";
 }
 
 /** Clinic admins in their active clinic, and super admins in a clinic. */

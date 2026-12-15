@@ -34,23 +34,40 @@ export type ShiftView = {
   fromImport: boolean;
 };
 
-/** Everyone the schedule can name: active logins with a name, and implementors without a login. */
+/**
+ * Everyone the schedule can name: active logins with a name, and implementors
+ * without a login. Each comes with the clinics a sheet may put them at: the
+ * call center (super admins, agents) and implementors without a login can be
+ * anywhere; implementors at their flash-report clinics; clinic staff at their
+ * own clinics; billing nowhere. A name in a clinic's column only matches
+ * someone allowed there.
+ */
 export async function loadPeople(): Promise<Person[]> {
-  const [users, implementors] = await Promise.all([
+  const [users, implementors, memberships, flash] = await Promise.all([
     prisma.user.findMany({
       where: { isActive: true, name: { not: null } },
-      select: { id: true, name: true, implementorId: true },
+      select: { id: true, name: true, role: true, clinicId: true, implementorId: true },
       orderBy: { name: "asc" },
     }),
     prisma.implementor.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    prisma.clinicMembership.findMany({ select: { userId: true, clinicId: true } }),
+    prisma.flashAccess.findMany({ select: { userId: true, clinicId: true } }),
   ]);
+  const extra = new Map<string, string[]>();
+  for (const r of [...memberships, ...flash]) extra.set(r.userId, [...(extra.get(r.userId) ?? []), r.clinicId]);
+  const clinicsOf = (u: (typeof users)[number]): string[] | null => {
+    const role = String(u.role);
+    if (role === "SUPER_ADMIN" || role === "CALL_AGENT") return null;
+    if (role === "BILLING_DEPT") return [];
+    return [...(u.clinicId ? [u.clinicId] : []), ...(extra.get(u.id) ?? [])];
+  };
   const linked = new Set(users.map((u) => u.implementorId).filter((x): x is string => !!x));
   const people: Person[] = users
     .filter((u) => (u.name ?? "").trim())
-    .map((u) => ({ key: `u:${u.id}`, name: (u.name ?? "").trim(), userId: u.id, implementorId: u.implementorId }));
+    .map((u) => ({ key: `u:${u.id}`, name: (u.name ?? "").trim(), userId: u.id, implementorId: u.implementorId, clinicIds: clinicsOf(u) }));
   for (const i of implementors) {
     if (linked.has(i.id) || !i.name.trim()) continue;
-    people.push({ key: `i:${i.id}`, name: i.name.trim(), userId: null, implementorId: i.id });
+    people.push({ key: `i:${i.id}`, name: i.name.trim(), userId: null, implementorId: i.id, clinicIds: null });
   }
   return people;
 }

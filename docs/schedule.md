@@ -29,6 +29,7 @@ kept. The code is in `src/lib/schedule/`, the anomaly checks in
 
 **How cells are read:**
 - Names are matched by first name, full name, or a short form that fits one person ("Amb", "Jen", "Mich").
+- A name in a clinic's column only matches someone allowed there: the call center (super admins, agents), implementors at their flash-report clinics, implementors without a login, and the clinic's own staff. Anyone else is kept as a note.
 - "Michael & Amber 9-2" gives both people the hours.
 - "remote" makes the line remote; "?" or "(tent)" marks it not confirmed.
 - A row like "STILL CONFIRMING FROM HERE DOWN" marks everything below it not confirmed.
@@ -42,12 +43,15 @@ kept. The code is in `src/lib/schedule/`, the anomaly checks in
 ## Calendar links (Google Calendar, no sign-in)
 
 - **What it is:** a secret ICS link (`/api/calendar/<token>.ics`) that Google Calendar subscribes to (Other calendars, then +, then From URL).
-- **Your link** (on the schedule page) has three things:
+- **Every link belongs to one person.** Each fetch re-checks them: deactivated, or no longer allowed at the clinic, and the link shows nothing. Billing logins can't have links.
+- **Your link** (on the schedule page) has three things, only ever for clinics you can access:
   - your days;
   - the consults at the clinics you're working those days;
   - the consults you booked.
-- **A clinic's link** has its booked consults and its team's days. It's on the call center's Bookings tab and the clinic's Bookings to enter page.
-  - Super admins can make it for any clinic, agents for their clinics, and clinic admins for their own.
+  - Providers get their days only (they see only their assigned patients in RevOS).
+- **Your link to a clinic** has its booked consults and its team's days. It's on the call center's Bookings tab and the clinic's Bookings to enter page.
+  - Super admins can make one for any clinic, agents for their clinics, and clinic admins for theirs. Each person makes their own; there's no shared clinic link.
+- **One working link per person (and clinic):** `liveKey` is unique, so pressing "New link" twice can't leave a second, hidden link working.
 - **What a consult shows:** first name and last initial, the time and the clinic. Never a phone or a note.
 - **Tokens:**
   - Only a sha256 of the token is used for lookup.
@@ -66,18 +70,24 @@ Every consult booked on the desk (a new appointment, a moved one, or a cancel) b
 | Mindbody | Yes: the client is found by phone (or added), then `AddAppointment` | Sent, once location, consult type and provider are picked and sending is on |
 | Aesthetic Record, or none connected | No | The booking goes on the clinic's **Bookings to enter** list (`/clinic/bookings`, clinic admins) |
 
-- **Failed sends** keep the short reason and go on the clinic's list too. Nothing is dropped.
-- **After a booking reaches the CRM:** if it moves or is cancelled, it goes back on the list ("New time: change it in your CRM" / "Cancelled: cancel it in your CRM").
+- **Sent once.** A booking is sent automatically only for its first send. The final write is conditional (still "sending", unchanged since read), so a cancel or move during the send lands as "Cancelled: cancel it in your CRM" or "New time: change it in your CRM".
+- **Refused sends** ("failed": the CRM certainly doesn't have it) keep the short reason and go on the clinic's list.
+- **No clear answer** to the call that makes the appointment ("unknown"): it may be in the CRM. Never sent again; the clinic checks ("It's in our CRM").
+- **Send again** (call center): only for "failed", and only after checking the CRM for an appointment at that time (found → recorded as sent).
+- **After a booking reaches the CRM:** if it moves or the patient cancels, it goes back on the list. A no-show or a cancel the clinic reported never asks the clinic to cancel it.
+- **Consults RevOS never recorded** (booked before RevOS kept bookings, or from the Consults Booked sheet): a desk move finds the sheet booking, or records the consult as already in the CRM with the new time for the clinic to change. Never sent.
+- **The clinic's list** starts a week back; upcoming first.
 - **Call center → Bookings tab:**
   - each booking with its CRM status, and **Send again**;
   - (super admins) the CRM's booking settings, with choices read from the CRM.
-- **Logging:** each send is recorded on the booking (`crmStatus`, `crmError`, `crmAttempts`) and in the AuditLog as `crm.booking.sent`, `crm.booking.failed` or `crm.booking.to_enter`.
+- **Logging:** each send is recorded on the booking (`crmStatus`, `crmError`, `crmAttempts`) and in the AuditLog as `crm.booking.sent`, `crm.booking.failed`, `crm.booking.unknown` or `crm.booking.to_enter`.
 - **Not yet run live:** both Zenoti and Mindbody booking are built to the vendors' public docs. They need a clinic's real connection to verify (see "Going live" below).
 
 ## Clinic notes in RevOS
 
 The patient's Notes tab shows clinic notes next to RevOS notes. They're read-only and marked with their source.
 
+- **Which person:** the CRM's own id when the lead came from that CRM, else the one person there whose phone is the patient's. Never an email alone (families share them), never a search result whose phone doesn't match; two matches → nothing.
 - **Zenoti:** visit notes for the guest (`GET /v1/guests/{id}/notes`).
 - **Mindbody:** the client's formula notes (`GET /client/clientformulanotes`).
 - **How to get them:** "Get notes from Zenoti" on the Notes tab. Anyone who can open the patient can use it; providers only for their assigned patients.
@@ -94,9 +104,9 @@ Each importer works the same way:
 
 | Importer | Becomes | Matching |
 | --- | --- | --- |
-| Consults Booked | `ConsultBooking` rows (source `sheet`) with who booked each | Lead by phone, then email. Rows with no lead are listed for review. One booking per lead per day. Rows for another clinic are skipped. |
-| Daily Flash history | Past `FlashReport`s (counted as submitted) and consults, so close ratios and the checks cover them | Implementor by login name (each needs an IMPLEMENTOR login). Sales are matched to patients by first name + last initial, then to a RevOS charge near the day, or a logged outside payment. A day already reported is never touched. Rows of daily totals become unnamed consults. |
-| Clinic notes export | `CrmNote` rows | Patient by phone, then email, then full name. A key two patients share finds nobody. |
+| Consults Booked | `ConsultBooking` rows (source `sheet`) with who booked each | Lead by phone, then email. Rows with no lead are listed for review. One booking per lead per day (a unique key, so two imports at once can't double it). Rows for another clinic are skipped. |
+| Daily Flash history | Past `FlashReport`s (counted as submitted; each report and its consults in one transaction; never today or a future day) and consults, so close ratios and the checks cover them | Implementor by login name (each needs an IMPLEMENTOR login). Sales are matched to patients by first name + last initial, then to a RevOS charge near the day, or a logged outside payment. A day already reported is never touched. Rows of daily totals become unnamed consults. |
+| Clinic notes export | `CrmNote` rows | The row's phone decides, else its email. A name is used only when the row has neither (listed as "matched by name" to check). A phone or email that points at nobody is never overridden by a name; a phone whose patient has a different email is skipped. A key two patients share finds nobody. |
 
 The Consults Booked and Daily Flash sheets weren't available as files (they're Google Sheets behind a sign-in). Their columns are guessed from the forms' fields, and every column can be picked by hand.
 

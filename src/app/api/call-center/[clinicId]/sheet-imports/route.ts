@@ -24,7 +24,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
   if ("error" in r) return r.error;
   if (r.session.user.originalRole !== "SUPER_ADMIN") return bad("Only super admins can import past records.", 403);
   const body = await readJsonBody(req, 6 * 1024 * 1024);
-  if (!body.ok) return bad(body.error, body.status);
+  if (!body.ok) {
+    return bad(body.status === 413 ? "This file is too big to import at once (over 6 MB). Split it into smaller files and import them one at a time." : body.error, body.status);
+  }
   const parsed = SheetImportBodySchema.safeParse(body.value);
   if (!parsed.success) return bad("Invalid input");
   const result = await runSheetImport(r.clinicId, parsed.data, { id: r.session.user.id, role: r.session.user.originalRole });

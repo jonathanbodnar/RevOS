@@ -159,16 +159,30 @@ test("clinic notes: providers only for their assigned patients", async () => {
   assert.ok(JSON.stringify(where).includes("providerAssignments"), "scoped to the provider's patients");
 });
 
-test("calendar links: a person's own link for anyone; a clinic's only for that clinic's staff", async () => {
+test("calendar links: each person's own; a clinic link only for that clinic's staff; roles without links refused", async () => {
+  const login = (role: string, clinicId: string | null = null, isActive = true) =>
+    mock.method(prisma.user, "findUnique", async () => ({ id: `${role.toLowerCase()}-1`, role, clinicId, isActive }));
   as("CALL_AGENT");
+  login("CALL_AGENT");
   assert.equal((await feedsGET(req("GET", undefined, "http://localhost/api/schedule/feeds?kind=clinic&clinicId=clinic-a")))?.status, 404);
   as("CLINIC_ADMIN", { effectiveClinicId: "clinic-b" });
+  login("CLINIC_ADMIN", "clinic-b");
+  mock.method(prisma.clinicMembership, "findUnique", async () => null);
   assert.equal((await feedsPOST(req("POST", { kind: "clinic", clinicId: "clinic-a" })))?.status, 404);
+  // A provider who is a clinic admin there only through a membership still gets one.
+  mock.method(prisma.clinicMembership, "findUnique", async () => ({ role: "CLINIC_ADMIN" }));
+  mock.method(prisma.calendarFeed, "findUnique", async () => null);
   as("PROVIDER", { effectiveClinicId: "clinic-a" });
-  mock.method(prisma.calendarFeed, "findFirst", async () => null);
+  login("PROVIDER", "clinic-b");
+  assert.equal((await feedsGET(req("GET", undefined, "http://localhost/api/schedule/feeds?kind=clinic&clinicId=clinic-a")))?.status, 200);
   const mine = await feedsGET(req("GET", undefined, "http://localhost/api/schedule/feeds?kind=user"));
   assert.equal(mine.status, 200);
   assert.deepEqual(await mine.json(), { data: null });
+  for (const [role, active] of [["BILLING_DEPT", true], ["CALL_AGENT", false]] as const) {
+    as(role);
+    login(role, null, active);
+    assert.equal((await feedsPOST(req("POST", { kind: "user" })))?.status, 403, `${role} active=${active}`);
+  }
 });
 
 test("the calendar link needs only its token: malformed or unknown is a 404, and it's rate limited", async () => {

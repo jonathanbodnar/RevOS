@@ -142,6 +142,11 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Clinic notes read from the CRM or an export cascade-delete too.
+    await tx.crmNote.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
 
     // Carry over attribution / notes / contact gaps from the duplicate.
     await tx.customer.update({

@@ -33,17 +33,23 @@ test("what the clinic still has to do in its CRM", () => {
   assert.equal(clinicAction(b("cancelled", { cancelledAt: A })), null);
   assert.equal(clinicAction(b("to_enter", { cancelledAt: A })), null, "cancelled before it reached the CRM: nothing to do");
   assert.equal(clinicAction(b("not_needed")), null);
+  assert.equal(clinicAction(b("not_needed", { changedAt: A })), "update", "a sheet booking (typed into the CRM) that moved");
+  assert.equal(clinicAction(b("unknown")), "check", "a send with no clear answer: the clinic checks its CRM");
 });
 
-test("a send can be retried unless it's cancelled or another send is still running", () => {
+test("a send stuck in 'sending' for minutes is for the clinic to check, never resent", () => {
   const now = new Date("2026-12-15T16:00:00Z");
-  const b = (crmStatus: string, ageMs = 0, cancelledAt: Date | null = null) => ({ crmStatus, updatedAt: new Date(now.getTime() - ageMs), cancelledAt });
-  assert.ok(canRetry(b("failed"), now));
-  assert.ok(canRetry(b("to_enter"), now));
-  assert.ok(!canRetry(b("sent"), now));
-  assert.ok(!canRetry(b("sending", 1000), now));
-  assert.ok(canRetry(b("sending", STALE_SENDING_MS + 1000), now), "a send stuck for minutes can be taken over");
-  assert.ok(!canRetry(b("failed", 0, now), now));
+  const sending = (ageMs: number) => ({ crmStatus: "sending", changedAt: null, cancelledAt: null, updatedAt: new Date(now.getTime() - ageMs) });
+  assert.equal(clinicAction(sending(1000), now), null);
+  assert.equal(clinicAction(sending(STALE_SENDING_MS + 1000), now), "check");
+  assert.ok(!canRetry({ crmStatus: "sending", cancelledAt: null }));
+});
+
+test("'Send again' only after a send the CRM refused, never for bookings the clinic enters or that may have landed", () => {
+  const b = (crmStatus: string, cancelledAt: Date | null = null) => ({ crmStatus, cancelledAt });
+  assert.ok(canRetry(b("failed")));
+  for (const s of ["pending", "to_enter", "unknown", "sent", "entered", "cancel_in_crm"]) assert.ok(!canRetry(b(s)), s);
+  assert.ok(!canRetry(b("failed", A)), "cancelled");
 });
 
 test("patients show as first name and last initial", () => {

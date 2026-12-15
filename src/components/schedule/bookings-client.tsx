@@ -15,7 +15,6 @@ import type { BookingSettingsView } from "@/lib/crm/integrations";
 import type { BookingField } from "@/lib/crm/types";
 import { trackSchedule } from "./track";
 
-const RESENDABLE = ["pending", "failed", "to_enter", "sending"];
 
 export function BookingsClient({
   clinicId,
@@ -107,7 +106,7 @@ export function BookingsClient({
                     {b.crmError && <span className="block text-xs text-red-600 mt-1 max-w-xs">{b.crmError}</span>}
                   </td>
                   <td className="text-right">
-                    {canSend && !b.cancelledAt && RESENDABLE.includes(b.crmStatus) && (
+                    {canSend && b.canRetry && (
                       <button type="button" className="btn-link text-xs" disabled={busy === b.id} onClick={() => resend(b.id)}>
                         {busy === b.id ? "Sending…" : "Send again"}
                       </button>

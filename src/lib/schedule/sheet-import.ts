@@ -405,4 +405,7 @@ export const REPORT_CODE_LABEL: Record<string, string> = {
   // clinic notes
   no_patient: "No patient at this clinic matches",
   ambiguous_patient: "More than one patient matches",
+  patient_mismatch: "The phone matches a patient but the email is someone else's; skipped",
+  matched_by_name: "No phone or email in the row; matched by name only (check it)",
+  future_day: "Today or a future day; a flash report can only be imported for a past day",
 };

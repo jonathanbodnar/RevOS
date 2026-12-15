@@ -87,6 +87,8 @@ test("Consults Booked: matched to leads by phone, other clinics skipped, a lead'
     ["lead-1", "sheet", "not_needed", "agent-1", "Agent One", "imp-1"],
   );
   assert.equal((rows[0].apptAt as Date).toISOString(), "2026-11-13T20:30:00.000Z", "2:30 PM Central");
+  assert.equal(rows[0].importKey, "clinic-a|lead-1|2026-11-13", "a unique key per lead per day");
+  assert.equal(createMany.mock.calls[0].arguments[0]!.skipDuplicates, true, "two imports at once can't add it twice");
   const saved = createImport.mock.calls[0].arguments[0]!.data as unknown as { report: { items: { row: number; code: string }[] } };
   assert.ok(JSON.stringify(saved.report).match(/Test|Person|555/) === null, "the stored report has no names or phones");
 });
@@ -134,6 +136,7 @@ test("flash history: one report per implementor per day, sales matched to patien
     flashRow(5, { firstName: "Nobody", lastInitial: "Z" }),
     flashRow(6, { implementor: "Who Else" }),
     flashRow(7, { day: "2026-10-06", firstName: null, lastInitial: null, status: null, time: null, totals: { consults: 3, sold: 1, notSold: 1, nq: 0, push: 1 } }),
+    flashRow(8, { day: "2999-01-01" }),
   ];
   const body = { kind: "flash_history" as const, fileName: "flash.xlsx", dryRun: true, problems: [], rows };
   const preview = await runSheetImport("clinic-a", body, actor);
@@ -143,6 +146,7 @@ test("flash history: one report per implementor per day, sales matched to patien
     [3, "sale_outside"],
     [5, "sale_no_patient"],
     [6, "no_login"],
+    [8, "future_day"],
   ]);
   assert.deepEqual(preview.closeRatios, [{ implementor: "Imp One", consults: 7, sold: 4, ratio: 57.1 }]);
 
@@ -150,7 +154,10 @@ test("flash history: one report per implementor per day, sales matched to patien
   mock.method(prisma.sheetImport, "create", async () => ({ id: "imp-2" }));
   const reports = mock.method(prisma.flashReport, "create", async () => ({ id: `rep-${++n}` }));
   const consults = mock.method(prisma.flashConsult, "createMany", async () => ({ count: 1 }));
+  // Each report and its consults are written in one transaction.
+  const txs = mock.method(prisma, "$transaction", async (fn: (tx: typeof prisma) => unknown) => fn(prisma));
   await runSheetImport("clinic-a", { ...body, dryRun: false }, actor);
+  assert.equal(txs.mock.callCount(), 2, "one transaction per report");
   const r1 = reports.mock.calls[0].arguments[0]!.data as Record<string, unknown>;
   assert.deepEqual([r1.clinicId, r1.day, r1.userId, r1.implementorId, r1.importId], ["clinic-a", "2026-10-05", "imp-user-1", "impl-1", "imp-2"]);
   assert.ok(r1.submittedAt instanceof Date, "imported reports count as submitted");
@@ -216,6 +223,43 @@ test("clinic notes: matched by phone, then email, then name; shared keys find no
   assert.deepEqual([data[0].customerId, data[0].source, data[0].author, data[0].importId], ["cust-1", "aesthetic_record", "Provider A", "imp-3"]);
   assert.equal(decryptField(data[0].body as string), "Visit note text");
   assert.equal(data[0].externalId, exportNoteId("cust-1", { day: "2026-10-02", time: "15:15", note: "Visit note text" }));
+});
+
+test("clinic notes never land on the wrong patient: a phone or email that points at nobody is never overridden by a name", async () => {
+  mock.method(prisma.customer, "findMany", async () => [
+    { id: "cust-jane", phone: "5551112222", email: "jane@example.test", firstName: "Jane", lastName: "Smith" },
+    { id: "cust-kim", phone: "5553334444", email: "kim@example.test", firstName: "Kim", lastName: "Lee" },
+  ]);
+  mock.method(prisma.crmNote, "findMany", async () => []);
+  const row = (n: number, extra: Record<string, unknown>) => noteRow(n, { firstName: "Jane", lastName: "Smith", ...extra });
+  const res = await runSheetImport(
+    "clinic-a",
+    {
+      kind: "clinic_notes",
+      fileName: "notes.csv",
+      dryRun: true,
+      problems: [],
+      source: "aesthetic_record",
+      rows: [
+        // Another Jane Smith: her phone and email aren't any RevOS patient's.
+        row(2, { phone: "5559998888", email: "other@example.test", note: "other Jane's chart" }),
+        row(3, { phone: null, email: "other@example.test" }),
+        // The phone is Jane's but the email is Kim's: skipped.
+        row(4, { phone: "5551112222", email: "kim@example.test" }),
+        // No phone, no email: a name match is imported but listed for checking.
+        row(5, { phone: null, email: null }),
+      ],
+    },
+    actor,
+  );
+  assert.equal(res.created, 1);
+  assert.deepEqual(res.report.map((r) => [r.row, r.code, r.id ?? null]), [
+    [2, "no_patient", null],
+    [3, "no_patient", null],
+    [4, "patient_mismatch", "cust-jane"],
+    [5, "matched_by_name", "cust-jane"],
+  ]);
+  assert.equal(res.flagged, 4);
 });
 
 test("undo removes exactly what the import made, once, and only for its own clinic", async () => {

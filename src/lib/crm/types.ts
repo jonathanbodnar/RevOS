@@ -120,6 +120,11 @@ export interface CrmAdapter {
   fetchLeads(credentials: Credentials, opts: FetchOptions): Promise<FetchResult>;
   /** Book a consult. Only CRMs whose API takes bookings have it. */
   bookAppointment?(credentials: Credentials, config: BookingConfig, req: CrmBookingRequest): Promise<CrmBookingResult>;
+  /**
+   * The CRM's id for an appointment this person already has at that time, or
+   * null. Checked before any booking is sent again, so a retry never books twice.
+   */
+  findAppointment?(credentials: Credentials, config: BookingConfig, req: CrmBookingRequest): Promise<string | null>;
   /** The settings a booking needs, with choices read from the CRM. */
   bookingFields?(credentials: Credentials): Promise<BookingField[]>;
   /** A patient's visit notes, newest first. Only CRMs whose API exposes them have it. */
@@ -133,6 +138,12 @@ export class CrmError extends Error {
   constructor(
     message: string,
     readonly kind: CrmErrorKind,
+    /**
+     * Booking only: the call that creates the appointment was sent and no
+     * clear answer came back, so the CRM may have it. Never sent again
+     * without checking first.
+     */
+    readonly maybeBooked = false,
   ) {
     super(message);
     this.name = "CrmError";

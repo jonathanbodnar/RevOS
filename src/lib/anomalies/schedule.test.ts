@@ -45,7 +45,7 @@ test("booking not in the CRM: only desk bookings still not in it after the grace
   mock.method(prisma.lead, "findMany", async () => [{ id: "lead-1", customerId: "cust-1" }]);
   const items = await bookingNotInCrm.run(NOW);
   const where = find.mock.calls[0].arguments[0]!.where as Record<string, unknown>;
-  assert.deepEqual(where.crmStatus, { in: ["pending", "sending", "failed", "to_enter"] });
+  assert.deepEqual(where.crmStatus, { in: ["pending", "sending", "failed", "unknown", "to_enter"] });
   assert.equal(where.source, "desk");
   assert.equal(where.cancelledAt, null);
   assert.deepEqual(where.createdAt, { lte: new Date(NOW.getTime() - 24 * 3_600_000) }, "24 hours by default");

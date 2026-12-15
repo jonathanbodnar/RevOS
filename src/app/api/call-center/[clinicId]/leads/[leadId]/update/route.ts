@@ -33,7 +33,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
   });
-  // A moved or cancelled consult: keep the clinic's CRM booking in step.
+  // A moved or cancelled consult: keep the clinic's CRM booking in step. A
+  // no-show or a cancel the clinic reported is already in its CRM.
   const send = await bookingsAfterChange({
     clinicId: r.clinicId,
     leadId: r.params.leadId,
@@ -41,6 +42,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     userRole: r.session.user.originalRole ?? null,
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
+    crmCancel: parsed.data.action !== "mark",
   });
   if (send) after(() => sendBooking(send).then(() => undefined, () => undefined));
   return NextResponse.json({ data: { message: res.message } });

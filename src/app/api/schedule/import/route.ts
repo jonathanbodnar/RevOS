@@ -13,7 +13,10 @@ export async function POST(req: Request) {
   const r = await requireScheduleAdminApi();
   if ("error" in r) return r.error;
   const body = await readJsonBody(req, 4 * 1024 * 1024);
-  if (!body.ok) return NextResponse.json({ error: body.error }, { status: body.status });
+  if (!body.ok) {
+    const error = body.status === 413 ? "This schedule is too big to import at once (over 4 MB). Split it into smaller sheets." : body.error;
+    return NextResponse.json({ error }, { status: body.status });
+  }
   const parsed = ScheduleImportSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   const res = await importSchedule(parsed.data, { id: r.session.user.id, role: r.session.user.originalRole });

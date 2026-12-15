@@ -224,3 +224,35 @@ test("merging a duplicate profile moves its cancel requests onto the profile tha
   assert.deepEqual(requestsMove, { where: { customerId: "duplicate" }, data: { customerId: "kept" } });
   assert.ok(calls.indexOf("cancellationRequest.updateMany") < calls.indexOf("customer.delete"));
 });
+
+test("merging a duplicate profile moves its clinic notes (from the CRM or an export) onto the profile that's kept", async () => {
+  signIn(superAdmin);
+  mock.method(prisma.customer, "findFirst", async (args: { where: { id: string } }) => ({
+    id: args.where.id,
+    paymentNotes: null,
+    implementorId: null,
+    email: null,
+    phone: null,
+    firstName: "Maria",
+    lastName: "Lopez",
+  }));
+  mock.method(prisma.paymentMethod, "count", async () => 0);
+  const calls: string[] = [];
+  let crmNotesMove: unknown;
+  const tx = new Proxy({}, {
+    get: (_t, model: string) =>
+      new Proxy({}, {
+        get: (_m, op: string) => async (args: unknown) => {
+          calls.push(`${model}.${op}`);
+          if (model === "crmNote") crmNotesMove = args;
+          return {};
+        },
+      }),
+  });
+  mock.method(prisma, "$transaction", async (callback: (client: unknown) => unknown) => callback(tx));
+
+  const res = await mergeCustomer(post({ sourceCustomerId: "duplicate" }), addCtx("kept"));
+  assert.equal(res?.status, 200);
+  assert.deepEqual(crmNotesMove, { where: { customerId: "duplicate" }, data: { customerId: "kept" } });
+  assert.ok(calls.indexOf("crmNote.updateMany") < calls.indexOf("customer.delete"));
+});

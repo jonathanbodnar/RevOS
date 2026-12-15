@@ -1,16 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { canUseClinicFeed, requireSignedInApi, type AnySession } from "@/lib/schedule/access";
+import { canHaveFeed, loadFeedUser, mayHaveClinicFeed, requireSignedInApi, type AnySession } from "@/lib/schedule/access";
 import { createFeed, currentFeed, revokeFeed, type FeedOwner } from "@/lib/schedule/feeds-server";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Calendar links. `kind=user` is the signed-in person's own link; `kind=clinic`
- * a clinic's (super admins, agents for their clinics, clinic admins for their own).
- * GET shows the live link, POST makes a new one (turning off the old one),
- * DELETE turns it off.
+ * The signed-in person's calendar links. `kind=user` is their own days;
+ * `kind=clinic` their own link to a clinic's consults (super admins, that
+ * clinic's agents and clinic admins). Each link belongs to its owner and stops
+ * working when they lose access. GET shows the working link, POST makes a new
+ * one (turning off the old one), DELETE turns it off.
  */
 const Body = z.strictObject({
   kind: z.enum(["user", "clinic"]),
@@ -18,13 +19,17 @@ const Body = z.strictObject({
 });
 
 async function ownerFor(session: AnySession, kind: "user" | "clinic", clinicId: string | null | undefined): Promise<FeedOwner | NextResponse> {
-  if (kind === "user") return { kind: "user", userId: session.user.id };
+  const user = await loadFeedUser(session.user.id);
+  if (!user?.isActive || !canHaveFeed(user.role)) {
+    return NextResponse.json({ error: "Calendar links aren't available for your login." }, { status: 403 });
+  }
+  if (kind === "user") return { kind: "user", userId: user.id };
   if (!clinicId) return NextResponse.json({ error: "Pick a clinic." }, { status: 400 });
   const clinic = await prisma.clinic.findUnique({ where: { id: clinicId }, select: { id: true, isActive: true } });
-  if (!clinic?.isActive || !(await canUseClinicFeed(session, clinicId))) {
+  if (!clinic?.isActive || !(await mayHaveClinicFeed(user, clinicId))) {
     return NextResponse.json({ error: "Clinic not found" }, { status: 404 });
   }
-  return { kind: "clinic", clinicId };
+  return { kind: "clinic", userId: user.id, clinicId };
 }
 
 function origin(req: Request): string | null {

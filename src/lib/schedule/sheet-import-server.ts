@@ -198,7 +198,10 @@ async function importConsults(ctx: Ctx, rows: ConsultRow[], report: ReportItem[]
         // Past bookings were typed into the CRM by hand at the time.
         crmStatus: "not_needed",
         importId: imp,
+        // One per lead per day, even if the same sheet is imported twice at once.
+        importKey: `${ctx.clinicId}|${d.leadId}|${d.day}`,
       })),
+      skipDuplicates: true,
     });
   }
   return { importId: imp, rowsTotal: rows.length, created: fresh.length, skipped, flagged, report };
@@ -210,10 +213,18 @@ const RENEWAL = /subscription renewal/i;
 
 async function importFlash(ctx: Ctx, rows: FlashHistoryRow[], report: ReportItem[]): Promise<SheetImportResult> {
   const keep = await clinicFilter(ctx.clinicId);
+  // Only days that are over: today's report is still being filled in on /flash.
+  const today = dayInTz(new Date(), ctx.tz);
   const mine = rows.filter((r) => {
-    if (keep(r.clinic)) return true;
-    report.push({ row: r.row, code: "other_clinic" });
-    return false;
+    if (!keep(r.clinic)) {
+      report.push({ row: r.row, code: "other_clinic" });
+      return false;
+    }
+    if (r.day >= today) {
+      report.push({ row: r.row, code: "future_day" });
+      return false;
+    }
+    return true;
   });
 
   const logins = await prisma.user.findMany({
@@ -340,7 +351,7 @@ async function importFlash(ctx: Ctx, rows: FlashHistoryRow[], report: ReportItem
 
   const created = plans.length;
   const flagged = report.filter((x) => ["no_login", "sale_no_patient", "sale_no_payment", "sale_outside"].includes(x.code)).length;
-  const skipped = report.filter((x) => ["already_in_revos", "other_clinic", "bad_row"].includes(x.code)).length;
+  const skipped = report.filter((x) => ["already_in_revos", "other_clinic", "future_day", "bad_row"].includes(x.code)).length;
   const ratios = new Map<string, { consults: number; sold: number }>();
   for (const p of plans) {
     const cur = ratios.get(p.group.person.name) ?? { consults: 0, sold: 0 };
@@ -360,29 +371,31 @@ async function importFlash(ctx: Ctx, rows: FlashHistoryRow[], report: ReportItem
   for (const p of plans) {
     const submittedAt = zonedTimeToUtc(`${p.group.day}T18:00`, ctx.tz) ?? new Date();
     const userId = p.group.person.userId!;
-    // createMany can't return ids, so each report is its own small write.
-    const rep = await prisma.flashReport.create({
-      data: { clinicId: ctx.clinicId, day: p.group.day, userId, implementorId: p.group.person.implementorId, submittedAt, importId: imp },
-      select: { id: true },
-    });
-    await prisma.flashConsult.createMany({
-      data: p.consults.map((c, i) => ({
-        reportId: rep.id,
-        leadId: null,
-        customerId: c.customerId,
-        firstName: c.firstName,
-        lastInitial: c.lastInitial,
-        time: c.time,
-        status: c.status,
-        downPaymentCents: c.downPaymentCents,
-        downPaymentDay: c.downPaymentDay,
-        method: c.method,
-        methodOther: c.methodOther,
-        rpaFiled: c.rpaFiled,
-        position: i,
-        // Past consults: nothing to send to the call center.
-        leadSyncedStatus: c.status,
-      })),
+    // A report and its consults land together or not at all.
+    await prisma.$transaction(async (tx) => {
+      const rep = await tx.flashReport.create({
+        data: { clinicId: ctx.clinicId, day: p.group.day, userId, implementorId: p.group.person.implementorId, submittedAt, importId: imp },
+        select: { id: true },
+      });
+      await tx.flashConsult.createMany({
+        data: p.consults.map((c, i) => ({
+          reportId: rep.id,
+          leadId: null,
+          customerId: c.customerId,
+          firstName: c.firstName,
+          lastInitial: c.lastInitial,
+          time: c.time,
+          status: c.status,
+          downPaymentCents: c.downPaymentCents,
+          downPaymentDay: c.downPaymentDay,
+          method: c.method,
+          methodOther: c.methodOther,
+          rpaFiled: c.rpaFiled,
+          position: i,
+          // Past consults: nothing to send to the call center.
+          leadSyncedStatus: c.status,
+        })),
+      });
     });
   }
   return { importId: imp, rowsTotal: rows.length, created, skipped, flagged, report, closeRatios };
@@ -407,26 +420,26 @@ async function importNotes(ctx: Ctx, rows: NoteRow[], source: string, report: Re
   type Draft = { row: number; customerId: string; externalId: string; notedAt: Date; author: string | null; note: string };
   const drafts: Draft[] = [];
   for (const r of rows) {
-    const keys: [Map<string, CustomerLite | null>, string | null][] = [
-      [byPhone, r.phone],
-      [byEmail, r.email?.toLowerCase() ?? null],
-      [byName, r.firstName && r.lastName ? `${normKey(r.firstName)}|${normKey(r.lastName)}` : null],
-    ];
-    let found: CustomerLite | null = null;
-    let ambiguous = false;
-    for (const [map, key] of keys) {
-      if (!key || !map.has(key)) continue;
-      const hit = map.get(key);
-      if (hit) {
-        found = hit;
-        break;
-      }
-      ambiguous = true;
-    }
+    // The row's own phone decides, then its email. A name is used only when
+    // the row has neither: a name never overrides a phone or email that
+    // points at nobody (or at someone else).
+    const email = r.email?.trim().toLowerCase() || null;
+    const [map, key, byNameOnly] = r.phone
+      ? [byPhone, r.phone, false]
+      : email
+        ? [byEmail, email, false]
+        : [byName, r.firstName && r.lastName ? `${normKey(r.firstName)}|${normKey(r.lastName)}` : null, true];
+    const found = key && map.has(key) ? map.get(key) : undefined;
     if (!found) {
-      report.push({ row: r.row, code: ambiguous ? "ambiguous_patient" : "no_patient" });
+      report.push({ row: r.row, code: found === null ? "ambiguous_patient" : "no_patient" });
       continue;
     }
+    // A row with both: its email must not belong to someone else's profile.
+    if (r.phone && email && found.email && found.email.trim().toLowerCase() !== email) {
+      report.push({ row: r.row, code: "patient_mismatch", id: found.id });
+      continue;
+    }
+    if (byNameOnly) report.push({ row: r.row, code: "matched_by_name", id: found.id });
     const notedAt = zonedTimeToUtc(`${r.day}T${r.time ?? "12:00"}`, ctx.tz);
     if (!notedAt) {
       report.push({ row: r.row, code: "bad_date" });
@@ -450,8 +463,9 @@ async function importNotes(ctx: Ctx, rows: NoteRow[], source: string, report: Re
     have.add(d.externalId);
     fresh.push(d);
   }
-  const flagged = report.filter((x) => x.code === "no_patient" || x.code === "ambiguous_patient").length;
-  const skipped = report.length - flagged;
+  // Name-only matches are imported but listed so someone checks them.
+  const flagged = report.filter((x) => ["no_patient", "ambiguous_patient", "patient_mismatch", "matched_by_name"].includes(x.code)).length;
+  const skipped = report.filter((x) => !["no_patient", "ambiguous_patient", "patient_mismatch", "matched_by_name"].includes(x.code)).length;
   if (ctx.dryRun) return { importId: null, rowsTotal: rows.length, created: fresh.length, skipped, flagged, report };
 
   const imp = await createImport(ctx, "clinic_notes", rows.length, fresh.length, skipped, flagged, report);

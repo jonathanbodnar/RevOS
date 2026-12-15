@@ -1547,6 +1547,9 @@ model ConsultBooking {
   cancelledAt   DateTime?
   /// The Consults Booked import that made it; undo deletes it.
   importId      String?
+  /// Imported rows only: clinic|lead|day, so importing the same sheet twice
+  /// at once can't add a consult twice.
+  importKey     String?   @unique
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -1554,6 +1557,7 @@ model ConsultBooking {
   @@index([clinicId, apptAt])
   @@index([leadId])
   @@index([importId])
+  @@index([bookedById, apptAt])
 }
 
 /// A clinic note read from the clinic's CRM or its notes export, shown
@@ -1585,18 +1589,24 @@ model CrmNote {
 }
 
 /// A secret calendar link (ICS) that Google Calendar subscribes to: one
-/// person's days and consults, or one clinic's consults and team. Lookups use
-/// a sha256 of the token; an encrypted copy lets its owner copy it again.
+/// person's days and consults, or one clinic's consults and team for one
+/// person (each person has their own clinic link, so it stops working when
+/// they lose access). Lookups use a sha256 of the token; an encrypted copy
+/// lets its owner copy it again.
 model CalendarFeed {
   id            String    @id @default(cuid())
   /// user | clinic
   kind          String
+  /// Whose link it is (both kinds).
   userId        String?
   user          User?     @relation("CalendarFeeds", fields: [userId], references: [id], onDelete: Cascade)
   clinicId      String?
   clinic        Clinic?   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   tokenHash     String    @unique
   tokenEnc      String
+  /// kind|userId|clinicId while the link works, null once it's off: at most
+  /// one working link per person and clinic, even if "New link" is pressed twice.
+  liveKey       String?   @unique
   createdById   String?
   createdAt     DateTime  @default(now())
   revokedAt     DateTime?

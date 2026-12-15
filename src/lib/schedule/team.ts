@@ -32,8 +32,8 @@ export function isShiftKind(v: unknown): v is ShiftKind {
 
 export const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Someone RevOS knows: a login, or an implementor without one. */
-export type Person = { key: string; name: string; userId: string | null; implementorId: string | null };
+/** Someone RevOS knows: a login, or an implementor without one. `clinicIds`: the clinics they may be scheduled at by the sheet (null: any, e.g. the call center). */
+export type Person = { key: string; name: string; userId: string | null; implementorId: string | null; clinicIds?: string[] | null };
 
 /** A schedule line before it's saved. */
 export type ShiftDraft = {
@@ -247,6 +247,12 @@ export function parseScheduleGrid(input: {
 }): ParsedSchedule {
   const { rows, headerRow, roles, people } = input;
   const byKey = new Map(people.map((p) => [p.key, p]));
+  // A name in a clinic's column only matches someone who can work at that clinic.
+  const atClinic = new Map<string, Person[]>();
+  const peopleAt = (clinicId: string) => {
+    if (!atClinic.has(clinicId)) atClinic.set(clinicId, people.filter((p) => !p.clinicIds || p.clinicIds.includes(clinicId)));
+    return atClinic.get(clinicId)!;
+  };
   const dateCol = roles.findIndex((r) => r.role === "date");
   const shifts: ShiftDraft[] = [];
   const problems: ParseProblem[] = [];
@@ -280,7 +286,7 @@ export function parseScheduleGrid(input: {
       const text = cellText(raw as Cell).replace(/\s+/g, " ").trim();
       if (!text) return;
       if (role.role === "clinic") {
-        for (const e of parseClinicCell(text, people)) {
+        for (const e of parseClinicCell(text, peopleAt(role.clinicId))) {
           if (e.type === "person") {
             shifts.push({
               day,

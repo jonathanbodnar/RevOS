@@ -4,10 +4,16 @@
  *
  * Every consult the desk books becomes a ConsultBooking. If the clinic's CRM
  * takes bookings from RevOS (Zenoti or Mindbody, connected, with bookings
- * turned on), RevOS sends it there. Otherwise, or if sending fails, it goes
- * on the clinic's "Bookings to enter" list until someone there taps
+ * turned on), RevOS sends it there once. Otherwise, or if sending fails, it
+ * goes on the clinic's "Bookings to enter" list until someone there taps
  * "Entered in CRM". A booking that moves or is cancelled after it reached
  * the CRM goes back on that list so the clinic changes it there too.
+ *
+ * Never booking twice: a booking is sent automatically only while "pending"
+ * (its first send). A send that may have reached the CRM without a clear
+ * answer becomes "unknown" (the clinic checks); only a "failed" send (the CRM
+ * certainly doesn't have it) can be sent again, and only after checking the
+ * CRM for an appointment at that time.
  */
 
 export const CRM_STATUSES = [
@@ -15,6 +21,7 @@ export const CRM_STATUSES = [
   "sending",
   "sent",
   "failed",
+  "unknown",
   "to_enter",
   "entered",
   "cancel_in_crm",
@@ -28,6 +35,7 @@ export const CRM_STATUS_LABEL: Record<CrmStatus, string> = {
   sending: "Sending",
   sent: "In the CRM",
   failed: "Couldn't send",
+  unknown: "May be in the CRM",
   to_enter: "Clinic enters it",
   entered: "Entered by the clinic",
   cancel_in_crm: "Cancel it in the CRM",
@@ -40,6 +48,7 @@ export const CRM_STATUS_BADGE: Record<CrmStatus, string> = {
   sending: "badge-yellow",
   sent: "badge-green",
   failed: "badge-red",
+  unknown: "badge-red",
   to_enter: "badge-yellow",
   entered: "badge-green",
   cancel_in_crm: "badge-red",
@@ -51,9 +60,9 @@ export function isCrmStatus(v: unknown): v is CrmStatus {
   return typeof v === "string" && (CRM_STATUSES as readonly string[]).includes(v);
 }
 
-/** Reached the clinic's CRM (sent by RevOS or entered by the clinic). */
+/** In the clinic's CRM: sent by RevOS, entered by the clinic, or a past booking from a sheet (typed in by hand). */
 export function inCrm(status: string): boolean {
-  return status === "sent" || status === "entered";
+  return status === "sent" || status === "entered" || status === "not_needed";
 }
 
 /** What a desk result did to the lead's appointment. */
@@ -77,17 +86,26 @@ export function startingStatus(canSend: boolean): CrmStatus {
   return canSend ? "pending" : "to_enter";
 }
 
+/** How long a send may sit in "sending" before it counts as stuck (the clinic checks the CRM). */
+export const STALE_SENDING_MS = 5 * 60_000;
+
 /**
  * What the clinic still has to do in its CRM for a booking, or null.
- *  - enter:  RevOS couldn't send it (no connection, bookings off, or a failed send)
+ *  - enter:  RevOS didn't send it (no connection, sending off, or a send the CRM refused)
+ *  - check:  a send got no clear answer, so the CRM may have it: check, enter it if not
  *  - update: its time moved after it reached the CRM
- *  - cancel: it was cancelled after it reached the CRM
+ *  - cancel: it was cancelled after it reached (or may have reached) the CRM
  */
-export type ClinicAction = "enter" | "update" | "cancel";
+export type ClinicAction = "enter" | "check" | "update" | "cancel";
 
-export function clinicAction(b: { crmStatus: string; changedAt: Date | string | null; cancelledAt: Date | string | null }): ClinicAction | null {
+export function clinicAction(
+  b: { crmStatus: string; changedAt: Date | string | null; cancelledAt: Date | string | null; updatedAt?: Date | string | null },
+  now?: Date,
+): ClinicAction | null {
   if (b.crmStatus === "cancel_in_crm") return "cancel";
   if (b.cancelledAt) return null;
+  if (b.crmStatus === "unknown") return "check";
+  if (b.crmStatus === "sending" && now && b.updatedAt && now.getTime() - new Date(b.updatedAt).getTime() > STALE_SENDING_MS) return "check";
   if (b.crmStatus === "to_enter" || b.crmStatus === "failed") return "enter";
   if (inCrm(b.crmStatus) && b.changedAt) return "update";
   return null;
@@ -95,6 +113,7 @@ export function clinicAction(b: { crmStatus: string; changedAt: Date | string | 
 
 export const CLINIC_ACTION_LABEL: Record<ClinicAction, string> = {
   enter: "Enter it in your CRM",
+  check: "RevOS may have sent it: check your CRM, enter it if it's not there",
   update: "New time: change it in your CRM",
   cancel: "Cancelled: cancel it in your CRM",
 };
@@ -102,18 +121,18 @@ export const CLINIC_ACTION_LABEL: Record<ClinicAction, string> = {
 /** The button on the clinic's list. */
 export const CLINIC_ACTION_BUTTON: Record<ClinicAction, string> = {
   enter: "Entered in CRM",
+  check: "It's in our CRM",
   update: "Changed in CRM",
   cancel: "Cancelled in CRM",
 };
 
-/** How long a send may be stuck in "sending" before a retry can take it over. */
-export const STALE_SENDING_MS = 5 * 60_000;
-
-/** May this booking be sent (again) now? */
-export function canRetry(b: { crmStatus: string; updatedAt: Date; cancelledAt: Date | null }, now: Date): boolean {
-  if (b.cancelledAt) return false;
-  if (b.crmStatus === "pending" || b.crmStatus === "failed" || b.crmStatus === "to_enter") return true;
-  return b.crmStatus === "sending" && now.getTime() - b.updatedAt.getTime() > STALE_SENDING_MS;
+/**
+ * May the call center press "Send again"? Only after a send the CRM refused
+ * outright ("failed": it certainly doesn't have it). Never for bookings the
+ * clinic enters, for sends that may have landed, or for cancelled ones.
+ */
+export function canRetry(b: { crmStatus: string; cancelledAt: Date | null }): boolean {
+  return !b.cancelledAt && b.crmStatus === "failed";
 }
 
 /** First name and last initial, the way the flash sheet and calendars show a patient. */

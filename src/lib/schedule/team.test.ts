@@ -162,3 +162,18 @@ test("views: weeks start Monday; a month view is whole weeks", () => {
   assert.equal(shiftText({ kind: "remote", label: "Annabel Stone", hours: "12-3", tentative: true }), "Annabel Stone (remote) · 12-3?");
   assert.equal(shiftText({ kind: "out", label: "Lia Moss", hours: null, tentative: false }), "Lia Moss out");
 });
+
+test("a name in a clinic's column only matches someone allowed at that clinic (or the call center)", () => {
+  const scoped: Person[] = [
+    { key: "u:dana", name: "Dana Clinic", userId: "dana", implementorId: null, clinicIds: ["c-ym"] },
+    { key: "u:cal", name: "Cal Center", userId: "cal", implementorId: null, clinicIds: null },
+    { key: "u:bill", name: "Bill Ing", userId: "bill", implementorId: null, clinicIds: [] },
+  ];
+  const roles: ColumnRole[] = [{ role: "date" }, { role: "clinic", clinicId: "c-fbc" }, { role: "clinic", clinicId: "c-ym" }];
+  const out = parseScheduleGrid({ rows: [["d", "FBC", "YM"], ["2026-10-01", "Dana & Cal & Bill", "Dana"]], headerRow: 0, roles, people: scoped });
+  assert.deepEqual(
+    out.shifts.map((s) => `${s.clinicId} ${s.kind} ${s.personKey ?? s.label}`),
+    ["c-fbc on_site u:cal", "c-fbc note Dana Bill", "c-ym on_site u:dana"],
+  );
+  assert.deepEqual(out.problems, [{ row: 2, code: "unknown_name", detail: "Dana Bill" }]);
+});
