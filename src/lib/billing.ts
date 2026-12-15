@@ -259,6 +259,8 @@ export type BillingSummary = {
   resolvedStuck: number;
   /** Set when Fortis refused our setup, throttled us, or refused several charges in a row: the run stopped. */
   stoppedForConfig?: string;
+  /** The time budget ran out with more left to check: call again (the workflow loops). */
+  more: boolean;
 };
 
 type CardRow = Pick<PaymentMethod, "id" | "fortisAccountVaultId" | "isActive" | "sourceType">;
@@ -740,8 +742,20 @@ export async function settleFoundAttempt(
   return true;
 }
 
+/**
+ * One call's time budget. revosportal.com sits behind Cloudflare, which cuts
+ * a request off at 100 seconds (524), so each call stops starting new charges
+ * after this and says `more`; the workflow calls again. Anything already
+ * charged is settled, and the next call skips it (the attempt rows).
+ */
+const DEFAULT_TIME_BUDGET_MS = 60_000;
+
 /** Charge every Fortis subscription period and installment that's due. */
-export async function runBilling(opts: { now?: Date; dryRun?: boolean; limit?: number } = {}): Promise<BillingSummary> {
+export async function runBilling(opts: { now?: Date; dryRun?: boolean; limit?: number; timeBudgetMs?: number } = {}): Promise<BillingSummary> {
+  const startedAt = Date.now();
+  const budget = opts.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS;
+  const outOfTime = () => Date.now() - startedAt > budget;
+  let more = false;
   const now = opts.now ?? new Date();
   const dryRun = opts.dryRun ?? false;
   const limit = opts.limit ?? 500;
@@ -773,10 +787,12 @@ export async function runBilling(opts: { now?: Date; dryRun?: boolean; limit?: n
   };
   try {
     for (const { id } of subs) {
+      if (outOfTime()) { more = true; break; }
       const r = await billSubscription(id, now, dryRun);
       if (r) track(r);
     }
     for (const { id } of schedules) {
+      if (more || outOfTime()) { more = true; break; }
       for (const r of await billSchedule(id, now, dryRun)) track(r);
     }
   } catch (e) {
@@ -822,5 +838,6 @@ export async function runBilling(opts: { now?: Date; dryRun?: boolean; limit?: n
     })),
     resolvedStuck,
     stoppedForConfig,
+    more: more && !stoppedForConfig,
   };
 }

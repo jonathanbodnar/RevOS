@@ -22,10 +22,16 @@ jobs:
       - name: Charge what's due
         run: |
           set -euo pipefail
-          resp=$(curl -sS --max-time 300 \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "https://revosportal.com/api/cron/billing")
-          echo "$resp"
-          # Fail the run (and email) when Fortis refused the run or an answer
-          # never came back for a charge.
-          echo "$resp" | grep -q '"ok":true'
+          # Each call stops after ~60s (Cloudflare cuts requests at 100s) and
+          # says "more" when there's more to check; keep calling until done.
+          for i in $(seq 1 15); do
+            resp=$(curl -sS --max-time 95 \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              "https://revosportal.com/api/cron/billing")
+            echo "$resp" | head -c 4000; echo
+            # Fail the run (and email) when Fortis refused the run or a charge,
+            # or an answer never came back for a charge.
+            echo "$resp" | grep -q '"ok":true'
+            echo "$resp" | grep -q '"more":true' || exit 0
+          done
+          echo "still more after 15 calls"; exit 1
