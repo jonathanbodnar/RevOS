@@ -160,6 +160,9 @@ model Clinic {
 
   // Staff whose home is another clinic but who also work here.
   memberships      ClinicMembership[]
+
+  // Patients' cancel requests (RevOS 2.0: churn).
+  cancellationRequests CancellationRequest[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -201,6 +204,10 @@ model Customer {
   // Soft-inactive: hidden from default lists, still reachable by direct URL /
   // cross-clinic search, and retained for reporting history.
   isActive Boolean @default(true)
+  // Set when RevOS marked them inactive itself because their last plan ended
+  // (src/lib/churn/inactive.ts); cleared when anyone changes isActive. Only
+  // these patients are made active again automatically by a new plan.
+  autoInactiveAt DateTime?
 
   // Date the customer signed onto the program — anchors the weekly program
   // chart (week 1 = signed week). Falls back to first paid charge when unset.
@@ -228,6 +235,7 @@ model Customer {
   kpiFlags            KPIFlag[]
   leads               Lead[]
   flashConsults       FlashConsult[]
+  cancellationRequests CancellationRequest[]
 
   @@index([clinicId])
   @@index([email])
@@ -1407,4 +1415,141 @@ model ClinicMembership {
 
   @@id([userId, clinicId])
   @@index([clinicId])
+}
+
+// ============================================================================
+// ── RevOS 2.0: churn ──
+// Premiere Wellness (the RevOS team) runs every cancellation: a clinic
+// forwards the request, a super admin decides it, billing stops and the
+// patient goes inactive. The anomaly queue lists what nightly checks find.
+// src/lib/churn/*, src/lib/anomalies/*; prisma/sql/2026-12-v2-churn.sql.
+// ============================================================================
+
+/// A patient asked to cancel. Clinics forward it from the patient page,
+/// Premiere Wellness logs it, or it comes from the revenue workbook's
+/// Cancelled tab. Only a super admin decides it; clinics see the outcome.
+model CancellationRequest {
+  id              String    @id @default(cuid())
+  clinicId        String?
+  clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  customerId      String
+  customer        Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// The patient's active plans when the request came in.
+  subscriptionIds String[]  @default([])
+  scheduleIds     String[]  @default([])
+  /// push | seven_day_clause | cancellation | never_paid | other
+  reason          String
+  /// How it arrived: text | email | phone | clinic
+  channel         String
+  /// The day it arrived in writing (the workbook's "In writing?").
+  writtenNoticeOn DateTime?
+  receivedAt      DateTime  @default(now())
+  /// Free text, encrypted.
+  notes           String?
+  /// open | save_attempt | decided | closed
+  status          String    @default("open")
+  /// cancelled | kept (set when decided)
+  outcome         String?
+  /// none | partial | full. Refunds themselves go through the refund route.
+  refundDecision  String?
+  refundCents     Int?
+  /// What the decision cancelled: "subscription:<id>" / "schedule:<id>".
+  cancelledPlans  String[]  @default([])
+  decidedById     String?
+  decidedAt       DateTime?
+  closedAt        DateTime?
+  /// Save attempt: when it went on the call desk, and the lead it used.
+  saveAttemptAt   DateTime?
+  saveLeadId      String?
+  /// clinic (forwarded from the patient page) | staff (logged by Premiere Wellness) | import
+  source          String    @default("clinic")
+  requestedById   String?
+  /// Workbook import: the batch, and the row's key ("<clinicId>:<hash>") so a
+  /// re-run changes nothing twice.
+  importId        String?
+  importKey       String?   @unique
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status])
+  @@index([customerId])
+  @@index([clinicId, receivedAt])
+  @@index([importId])
+}
+
+/// One upload of a revenue workbook's Cancelled tab. Undo removes the rows it
+/// created (unless someone has changed them since).
+model CancellationImport {
+  id          String    @id @default(cuid())
+  clinicId    String
+  fileName    String?
+  createdById String?
+  rowsTotal   Int       @default(0)
+  created     Int       @default(0)
+  updated     Int       @default(0)
+  skipped     Int       @default(0)
+  unmatched   Int       @default(0)
+  /// Match report: sheet row numbers and what happened, no patient details.
+  report      Json?
+  undoneAt    DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([clinicId, createdAt])
+}
+
+/// One item on the anomaly queue: what a check (src/lib/anomalies) found about
+/// one patient (or one record), kept across nightly runs. Resolved items stay
+/// resolved until the facts change (a new fingerprint).
+model Anomaly {
+  id           String    @id @default(cuid())
+  /// The check that found it (AnomalyCheck.kind).
+  kind         String
+  /// "customer:<id>", else "href:<href>": one item per kind per patient.
+  targetKey    String
+  clinicId     String?
+  customerId   String?
+  title        String
+  detail       String
+  href         String
+  since        DateTime
+  /// Hash of title + detail: a change reopens a resolved item.
+  fingerprint  String
+  /// open | snoozed | resolved | cleared (the check stopped finding it)
+  status       String    @default("open")
+  snoozedUntil DateTime?
+  /// Encrypted.
+  note         String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  firstSeenAt  DateTime  @default(now())
+  lastSeenAt   DateTime  @default(now())
+  clearedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([kind, targetKey])
+  @@index([status])
+  @@index([customerId])
+}
+
+/// Settings for the churn work and the anomaly checks (one row, id "default").
+model ChurnSettings {
+  id                   String   @id @default("default")
+  /// Mark a patient inactive when their last plan ends (and active again when
+  /// such a patient gets a new plan).
+  autoInactive         Boolean  @default(true)
+  /// Days a failed payment may wait with no follow-up.
+  failedUnresolvedDays Int      @default(7)
+  /// Days after a sale (or a plan starting) with no card on file.
+  pushNoCardDays       Int      @default(3)
+  /// How far the first monthly payment may be from 30 days after the down payment.
+  rmrToleranceDays     Int      @default(5)
+  /// Days a cancel request may wait undecided while billing continues.
+  cancelOpenDays       Int      @default(3)
+  /// Days a card may sit on file with no plan running.
+  cardNoPlanDays       Int      @default(7)
+  /// How far back the checks look.
+  lookbackDays         Int      @default(120)
+  updatedById          String?
+  updatedAt            DateTime @updatedAt
 }

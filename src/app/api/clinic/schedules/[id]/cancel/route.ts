@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
-import { cancelAtLunarPay } from "@/lib/fortis-migration";
+import { cancelScheduleBilling } from "@/lib/deactivate-billing";
+import { markInactiveIfPlansEnded } from "@/lib/churn/inactive";
 
 /**
  * Cancel a customer's installment schedule.
@@ -38,16 +39,9 @@ export async function POST(
     return NextResponse.json({ ok: true, alreadyCancelled: true });
   }
   try {
-    if (schedule.processor === "fortis") {
-      // RevOS charges the items, so cancelling stops the billing cron for them.
-      await prisma.paymentSchedule.update({
-        where: { id: schedule.id },
-        data: { status: "cancelled" },
-      });
-    } else {
-      // Still at LunarPay (or mid-move): cancel it there and confirm.
-      await cancelAtLunarPay("schedule", schedule.id);
-    }
+    // RevOS charges a Fortis plan's items, so cancelling stops the billing
+    // cron for them; one still at LunarPay is cancelled there and confirmed.
+    await cancelScheduleBilling(schedule);
     await logAudit({
       actorId: session.user.id,
       actorRole: session.user.originalRole,
@@ -60,7 +54,12 @@ export async function POST(
         paidAmountCents: schedule.paidAmountCents,
       },
     });
-    return NextResponse.json({ ok: true });
+    // Their last plan ended: the patient goes inactive (src/lib/churn/inactive).
+    const inactive = await markInactiveIfPlansEnded(schedule.customerId, {
+      trigger: "installment_schedule.cancel",
+      actor: { id: session.user.id, role: session.user.originalRole },
+    });
+    return NextResponse.json({ ok: true, inactive });
   } catch (e) {
     const status = 500;
     const msg = e instanceof Error ? e.message : "Cancel failed.";

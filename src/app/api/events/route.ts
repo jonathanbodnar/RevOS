@@ -29,6 +29,21 @@ const ACTIONS = [
   // Admin → Fortis move: each button (detail = action, ":dry" for a dry run) and its errors.
   "ui.admin_fortis_move.run",
   "ui.admin_fortis_move.error",
+  // Patient profile → "Forward cancel request" dialog; the request itself is
+  // logged by its route as cancel_request.create.
+  "ui.cancel_request.open",
+  "ui.cancel_request.cancel",
+  "ui.cancel_request.error",
+  // Admin → Cancellations: each button (detail = which) and its errors; the
+  // changes are logged by their routes as cancel_request.*.
+  "ui.admin_cancel_requests.action",
+  "ui.admin_cancel_requests.error",
+  "ui.admin_churn_report.download",
+  "ui.admin_churn_import.action",
+  "ui.admin_churn_import.error",
+  // Admin → Anomalies: each button (detail = which) and its errors.
+  "ui.admin_anomalies.action",
+  "ui.admin_anomalies.error",
 ] as const;
 
 const Body = z.object({

@@ -76,7 +76,9 @@ export async function PATCH(
       ...(d.lastName !== undefined ? { lastName: d.lastName } : {}),
       ...(d.email !== undefined ? { email: d.email } : {}),
       ...(d.phone !== undefined ? { phone: storablePhone(d.phone) } : {}),
-      ...(d.isActive !== undefined ? { isActive: d.isActive } : {}),
+      // A person decided: RevOS stops flipping this patient on its own
+      // (src/lib/churn/inactive.ts).
+      ...(d.isActive !== undefined ? { isActive: d.isActive, autoInactiveAt: null } : {}),
     },
   });
 

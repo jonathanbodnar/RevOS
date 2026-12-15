@@ -42,6 +42,34 @@ export type CancelOutcome = {
 };
 
 /**
+ * Stop one subscription's billing. RevOS bills a Fortis row, so cancelling
+ * stops the billing cron for it; a row LunarPay still bills (or one mid-move)
+ * is cancelled at LunarPay and confirmed there first (throws if it won't).
+ */
+export async function cancelSubscriptionBilling(sub: { id: string; processor: string }): Promise<void> {
+  if (sub.processor === "fortis") {
+    await prisma.subscription.update({
+      where: { id: sub.id },
+      data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "manual" },
+    });
+  } else {
+    await cancelAtLunarPay("subscription", sub.id);
+  }
+}
+
+/** Stop one installment plan's future payments (same rules as a subscription). */
+export async function cancelScheduleBilling(sch: { id: string; processor: string }): Promise<void> {
+  if (sch.processor === "fortis") {
+    await prisma.paymentSchedule.update({
+      where: { id: sch.id },
+      data: { status: "cancelled" },
+    });
+  } else {
+    await cancelAtLunarPay("schedule", sch.id);
+  }
+}
+
+/**
  * Cancel every active subscription and schedule for a customer. Per-item error
  * handling: one failure must not abandon the rest, because a partial
  * cancellation that stops silently is how a patient keeps getting billed.
@@ -56,14 +84,7 @@ export async function cancelBillingForCustomer(
 
   for (const sub of subscriptions) {
     try {
-      if (sub.processor === "fortis") {
-        await prisma.subscription.update({
-          where: { id: sub.id },
-          data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "manual" },
-        });
-      } else {
-        await cancelAtLunarPay("subscription", sub.id);
-      }
+      await cancelSubscriptionBilling(sub);
       subscriptionsCancelled++;
     } catch (e) {
       errors.push(`subscription ${sub.id}: ${e instanceof Error ? e.message : String(e)}`);
@@ -72,14 +93,7 @@ export async function cancelBillingForCustomer(
 
   for (const sch of schedules) {
     try {
-      if (sch.processor === "fortis") {
-        await prisma.paymentSchedule.update({
-          where: { id: sch.id },
-          data: { status: "cancelled" },
-        });
-      } else {
-        await cancelAtLunarPay("schedule", sch.id);
-      }
+      await cancelScheduleBilling(sch);
       schedulesCancelled++;
     } catch (e) {
       errors.push(`schedule ${sch.id}: ${e instanceof Error ? e.message : String(e)}`);

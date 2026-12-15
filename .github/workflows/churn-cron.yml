@@ -1,0 +1,38 @@
+# Nightly churn work (RevOS 2.0): patients whose plans have all ended go
+# inactive, then every anomaly check runs for Admin → Anomalies.
+#
+# Railway doesn't run crons, so this workflow is the scheduler. It calls the
+# endpoint with CRON_SECRET (repository secret, must match the Railway env
+# var). Each step is its own request so none gets near Cloudflare's 100-second
+# limit; the inactive step says "more" if it ran out of time and is called again.
+name: Churn nightly
+
+on:
+  schedule:
+    - cron: "0 11 * * *" # 11:00 UTC (5 AM Central): after billing (02:00) and reconcile (08:00)
+  workflow_dispatch: {}
+
+jobs:
+  churn:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark patients inactive whose plans ended
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            resp=$(curl -fsS --max-time 90 \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              "https://revosportal.com/api/cron/churn?step=inactive")
+            echo "$resp"
+            echo "$resp" | grep -q '"ok":true'
+            echo "$resp" | grep -q '"more":true' || break
+          done
+
+      - name: Run the anomaly checks
+        run: |
+          set -euo pipefail
+          resp=$(curl -fsS --max-time 90 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/churn?step=anomalies")
+          echo "$resp"
+          echo "$resp" | grep -q '"ok":true'
