@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 1;
+export const SCRIPT_VERSION = 4;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -25,9 +25,15 @@ export function sheetSyncScript(baseUrl: string): string {
 
 const SCRIPT = String.raw`/**
  * RevOS <-> Google Sheet sync (version __SCRIPT_VERSION__).
+ * @OnlyCurrentDoc
  *
- * Paste this over everything in Code.gs, save, and reload the sheet. Then use
- * the RevOS menu: Connect..., Set up status column, Turn on automatic sync.
+ * 1. Paste this over everything in Code.gs and click Save.
+ * 2. In the bar above, pick revosSetup (it's the first one) and click Run.
+ *    The first time, Google asks for permission: Review permissions, pick
+ *    your account, then Advanced > Go to ... (unsafe) > Allow.
+ * 3. Switch to the sheet's tab and paste the sync key from RevOS (the
+ *    clinic's Import tab). That connects the sheet, sets up the Status
+ *    column and turns on automatic sync. After that, use the RevOS menu.
  *
  * - Sends RevOS the rows people add (any row with a phone and no RevOS ID) and
  *   the rows people change (marked in the hidden "RevOS edited" column).
@@ -41,7 +47,7 @@ const SCRIPT = String.raw`/**
  */
 
 var REVOS_URL = "__REVOS_BASE_URL__";
-var P_KEY = "REVOS_KEY", P_URL = "REVOS_URL", P_CURSOR = "REVOS_CURSOR", P_TAB = "REVOS_TAB";
+var P_KEY = "REVOS_KEY", P_URL = "REVOS_URL", P_CURSOR = "REVOS_CURSOR", P_TAB = "REVOS_TAB", P_FILL = "REVOS_FILL";
 var ID_HEADER = "RevOS ID", EDITED_HEADER = "RevOS edited";
 var PUSH_CHUNK = 400;
 // Apps Script stops a run at 6 minutes; stop early and continue next time.
@@ -61,10 +67,48 @@ var ALIASES = {
   revosId: ["revos id"], edited: ["revos edited"]
 };
 
+// When no header matches exactly (a sheet pasted from a CRM export:
+// "Firstname", "Client Name", "Phone #", "Lead Status", "Comments"), the same
+// rules as RevOS's file importer: [field, patterns, deny, prefer]. Each field
+// takes the first free column the first matching pattern finds.
+var GUESS = [
+  ["mobile", [/phone/, /mobile/, /cell/, /number/, /telephone|^tel\b/],
+    /type|\bext\b|extension|country|opt.?(in|out)|consent|permission|verified|status|date|member|invoice|account|card|record|zip|postal|\bid\b|count/, /mobile|cell/],
+  ["email", [/^e-?mail( address)?$/, /e-?mail/], /opt|consent|status|verified|bounce|unsub/],
+  ["firstName", [/^first/, /first ?name/], /visit|seen|date|appoint|call|contact|time/],
+  ["lastName", [/^last ?name$/, /last ?name/, /surname/, /family ?name/]],
+  ["fullName", [/^name$/, /full ?name/, /name/, /patient/, /client/, /^(guest|lead|contact|customer)$/],
+    /clinic|cent(er|re)|location|provider|staff|employee|campaign|business|company|practice|referr|form|ad ?set|user ?name|file|\b(id|code|number|no)\b|#|date|status|first|last|e-?mail|phone/],
+  ["status", [/^status$/, /status/, /stage/, /disposition/, /outcome/], /marital|e-?mail|sms|text|payment|invoice|membership|account/],
+  ["lastCall", [/last.*call/, /call.*date/, /date.*call/, /last contact/, /last ?(attempt|dial)/]],
+  ["notes", [/^notes?$/, /^call notes?/, /comment/, /note/]],
+  ["externalId", [/^id$/, /^(guest|client|patient|lead|contact|customer|member) ?(id|code|#|number)$/, /external ?id/, /crm ?id/, /record ?(id|#)/, /^code$/, /\bid$/],
+    /phone|e-?mail|cent(er|re)|location|provider|staff|invoice|appointment|card/]
+];
+// Fields RevOS fills blanks from on a lead it already has. When a newer
+// script reads more of them, every linked row is sent once more.
+var FILL_FIELDS = ["firstName", "lastName", "fullName", "email", "externalId", "notes"];
+// How far down a tab the header row may be (title or totals rows above it).
+var HEADER_ROWS = 30;
+
 // Status colors by group (Set up status column).
 var COLORS = { booked: "#d9ead3", trying: "#fff2cc", callback: "#d9d2e9", lost: "#e8e8e8", out: "#f4cccc", cancelled: "#fce5cd" };
 
-// ---- Menu ------------------------------------------------------------------
+// ---- Setup and menu ---------------------------------------------------------
+
+/**
+ * Start here: run this from the Apps Script editor. It doesn't need the RevOS
+ * menu, so it works even before the sheet has been reloaded.
+ */
+function revosSetup() {
+  if (!SpreadsheetApp.getActive()) {
+    throw new Error("This script isn't attached to a sheet. Open the clinic's Google Sheet, go to Extensions > Apps Script there, and paste the script into that project.");
+  }
+  onOpen();
+  if (!revosConnect(true)) return;
+  if (!revosSetUpStatus()) return;
+  if (revosTurnOn()) track_("setup");
+}
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu("RevOS")
@@ -79,12 +123,16 @@ function onOpen() {
     .addToUi();
 }
 
-function revosConnect() {
+/** Saves and checks the key. True when connected. setup: called by revosSetup, which does the next steps itself. */
+function revosConnect(setup) {
   var ui = SpreadsheetApp.getUi();
   var res = ui.prompt("Connect to RevOS", "Paste the sync key from the clinic's Import tab in RevOS (it starts with rvs_).", ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
+  if (res.getSelectedButton() !== ui.Button.OK) return false;
   var key = res.getResponseText().trim();
-  if (!/^rvs_[A-Za-z0-9_-]{43}$/.test(key)) return ui.alert("That doesn't look like a RevOS sync key. Copy it again from RevOS.");
+  if (!/^rvs_[A-Za-z0-9_-]{43}$/.test(key)) {
+    ui.alert("That doesn't look like a RevOS sync key. Copy it again from RevOS.");
+    return false;
+  }
   var p = props_(), oldKey = p.getProperty(P_KEY);
   p.setProperty(P_KEY, key);
   p.setProperty(P_URL, REVOS_URL);
@@ -97,10 +145,14 @@ function revosConnect() {
     p.deleteProperty(P_CURSOR);
     installEditTrigger_();
     track_("connect");
-    ui.alert("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\").\n\nNext: RevOS > Set up status column, then RevOS > Turn on automatic sync.");
+    if (setup === true) toast_("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\"). Setting up the Status column and automatic sync...");
+    else ui.alert("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\").\n\nNext: RevOS > Set up status column, then RevOS > Turn on automatic sync.");
+    return true;
   } catch (e) {
+    track_("error", errorCode_(e));
     if (oldKey) p.setProperty(P_KEY, oldKey); else p.deleteProperty(P_KEY);
     ui.alert(e.message);
+    return false;
   }
 }
 
@@ -133,8 +185,10 @@ function revosTurnOn() {
     track_("turn_on");
     toast_("Automatic sync is on: every 5 minutes. Syncing now...");
     revosSyncNow();
+    return true;
   } catch (e) {
     alert_(e.message);
+    return false;
   }
 }
 
@@ -151,7 +205,7 @@ function revosDisconnect() {
   removeTriggers_(["revosAutoSync", "revosOnEdit"]);
   track_("disconnect");
   var p = props_();
-  [P_KEY, P_URL, P_CURSOR, P_TAB].forEach(function (k) { p.deleteProperty(k); });
+  [P_KEY, P_URL, P_CURSOR, P_TAB, P_FILL].forEach(function (k) { p.deleteProperty(k); });
   toast_("Disconnected from RevOS.");
 }
 
@@ -184,9 +238,11 @@ function revosSetUpStatus() {
     sh.setConditionalFormatRules(kept.concat(colors));
     track_("set_up_status");
     toast_("Status column ready: " + list.length + " choices.");
+    return true;
   } catch (e) {
     track_("error", errorCode_(e));
     alert_(e.message);
+    return false;
   }
 }
 
@@ -262,20 +318,29 @@ function summary_(s) {
   return s.early ? out + " Not finished: the next sync continues." : out;
 }
 
-/** New rows (a phone, no RevOS ID) and rows people changed, 400 at a time. */
+/**
+ * New rows (a phone, no RevOS ID) and rows people changed, 400 at a time.
+ * When this script reads more of the fill-in columns than the last full send
+ * did (names, email, CRM ID, notes), every linked row goes once more, so
+ * RevOS fills those blanks on leads it already has (it never overwrites).
+ */
 function push_(tab, data, stats, deadline) {
-  var c = tab.cols, todo = [];
+  var c = tab.cols, todo = [], p = props_();
+  var fill = FILL_FIELDS.filter(function (k) { return c[k]; }), had = (p.getProperty(P_FILL) || "").split(",");
+  var grew = fill.filter(function (k) { return had.indexOf(k) < 0; });
+  var resend = grew.length > 0, newNotes = grew.indexOf("notes") >= 0;
   for (var i = 0; i < data.length; i++) {
     var v = data[i], id = cellText_(v[c.revosId - 1]).trim(), mark = cellText_(v[c.edited - 1]);
     var phones = phonesOf_(c, v);
-    if (id ? !mark : !phones.length) continue;
+    if (id ? !mark && !resend : !phones.length) continue;
     var l = markLetters_(mark), get = function (col) { return col ? cellText_(v[col - 1]) : null; };
-    var notes = get(c.notes);
+    var notes = get(c.notes), first = get(c.firstName), last = get(c.lastName);
+    if (!c.firstName && !c.lastName && c.fullName) { var nm = splitName_(get(c.fullName)); first = nm.first; last = nm.last; }
     todo.push({ i: i, mark: mark, key: phoneKey_(phones[0]), body: {
       row: tab.headerRow + 1 + i, leadId: id || null, phones: phones,
-      firstName: get(c.firstName), lastName: get(c.lastName), email: get(c.email), externalId: get(c.externalId),
+      firstName: first, lastName: last, email: get(c.email), externalId: get(c.externalId),
       status: get(c.status), notes: notes && notes.length > 4000 ? notes.slice(-4000) : notes,
-      statusEdited: l.indexOf("S") >= 0, notesEdited: l.indexOf("N") >= 0,
+      statusEdited: l.indexOf("S") >= 0, notesEdited: l.indexOf("N") >= 0 || (id !== "" && newNotes),
       appointmentEdited: l.indexOf("A") >= 0, callbackEdited: l.indexOf("C") >= 0,
       appointment: get(c.appointment), callback: get(c.callback), lastCalled: get(c.lastCall)
     } });
@@ -290,6 +355,18 @@ function push_(tab, data, stats, deadline) {
     stats.changed += res.counts.updated;
     writeBack_(tab, chunk, res.rows);
   }
+  // Every row went: the fill-in columns are sent from now on only when they change.
+  p.setProperty(P_FILL, fill.join(","));
+}
+
+/** "Jane Doe" → Jane / Doe; "Doe, Jane" → Jane / Doe; "Jane" → Jane. */
+function splitName_(full) {
+  var s = String(full == null ? "" : full).replace(/\s+/g, " ").trim();
+  if (!s) return { first: null, last: null };
+  var comma = s.indexOf(",");
+  if (comma >= 0) return { first: s.slice(comma + 1).trim() || null, last: s.slice(0, comma).trim() || null };
+  var parts = s.split(" ");
+  return { first: parts[0] || null, last: parts.slice(1).join(" ") || null };
 }
 
 /**
@@ -422,27 +499,75 @@ function writeRuns_(sh, firstRow, col, values, touched) {
 
 // ---- The contacts tab ----------------------------------------------------------
 
-/** The first tab with a phone column and a Status column in its top rows (not Status / Protocol). */
+/**
+ * The first tab with a phone column and a Status column in its top rows (not
+ * the Status / Protocol tabs). If there's none, the error says what each tab's
+ * top looks like, so the sheet can be fixed (or the script) without guessing.
+ */
 function findTab_() {
-  var sheets = SpreadsheetApp.getActive().getSheets();
+  var sheets = SpreadsheetApp.getActive().getSheets(), seen = [];
   for (var s = 0; s < sheets.length; s++) {
-    var sh = sheets[s], name = norm_(sh.getName()), width = sh.getLastColumn();
-    if (name === "status" || name === "protocol" || !width || !sh.getLastRow()) continue;
-    var top = sh.getRange(1, 1, Math.min(5, sh.getLastRow()), width).getValues();
+    var sh = sheets[s], label = "\"" + sh.getName() + "\"", name = norm_(sh.getName());
+    var width = sh.getLastColumn(), last = sh.getLastRow();
+    if (name === "status" || name === "protocol") { seen.push(label + ": skipped (status words / protocol)"); continue; }
+    if (!width || !last) { seen.push(label + ": empty"); continue; }
+    var top = sh.getRange(1, 1, Math.min(HEADER_ROWS, last), width).getValues();
     for (var r = 0; r < top.length; r++) {
       var cols = mapColumns_(top[r]);
       if ((cols.mobile || cols.home || cols.work) && cols.status) return { sheet: sh, headerRow: r + 1, cols: cols, width: width };
     }
+    seen.push(label + ": " + describeTop_(top));
   }
-  throw new Error("RevOS couldn't find the contacts tab. It needs a header row with a phone column and a Status column.");
+  throw new Error("RevOS couldn't find the contacts tab. It needs a header row with a phone column and a Status column, in the top " +
+    HEADER_ROWS + " rows of a tab. What it found:\n\n" + (seen.length ? seen.join("\n") : "no tabs") +
+    "\n\nSend this to RevOS support, or rename the headers to Mobile phone and Status.");
 }
 
+/**
+ * A tab's first header-like row, for the error above. A row that looks like a
+ * person's details (an @ or a long number) is never shown.
+ */
+function describeTop_(top) {
+  for (var r = 0; r < top.length; r++) {
+    var cells = top[r].map(function (v) { return cellText_(v).replace(/\s+/g, " ").trim(); }).filter(function (t) { return t; });
+    if (cells.length < 2) continue;
+    if (cells.some(function (t) { return t.indexOf("@") >= 0 || t.replace(/\D/g, "").length >= 7; })) {
+      return "row " + (r + 1) + " looks like contact details, with no header row above it";
+    }
+    var shown = cells.slice(0, 14).map(function (t) { return t.length > 24 ? t.slice(0, 23) + "…" : t; });
+    var cols = mapColumns_(top[r]), missing = [];
+    if (!(cols.mobile || cols.home || cols.work)) missing.push("no phone column");
+    if (!cols.status) missing.push("no Status column");
+    return "row " + (r + 1) + " has " + shown.join(" | ") + (cells.length > 14 ? " | …" : "") + " (" + missing.join(", ") + ")";
+  }
+  return "no header row in the top " + top.length + " rows";
+}
+
+/** Header row → column (1-based) per field: exact names first (ALIASES), then GUESS. */
 function mapColumns_(header) {
-  var names = header.map(norm_), cols = {};
+  var names = header.map(norm_), cols = {}, taken = {};
   Object.keys(ALIASES).forEach(function (field) {
     for (var a = 0; a < ALIASES[field].length; a++) {
       var at = names.indexOf(ALIASES[field][a]);
-      if (at >= 0) { cols[field] = at + 1; return; }
+      if (at >= 0 && !taken[at + 1]) { cols[field] = at + 1; taken[at + 1] = true; return; }
+    }
+  });
+  GUESS.forEach(function (g) {
+    var field = g[0], patterns = g[1], deny = g[2], prefer = g[3];
+    if (cols[field]) return;
+    if (field === "mobile" && (cols.home || cols.work)) return;
+    if (field === "fullName" && (cols.firstName || cols.lastName)) return;
+    for (var k = 0; k < patterns.length; k++) {
+      var hits = [];
+      for (var i = 0; i < names.length; i++) {
+        if (names[i] && !taken[i + 1] && patterns[k].test(names[i]) && !(deny && deny.test(names[i]))) hits.push(i + 1);
+      }
+      if (!hits.length) continue;
+      var pick = hits[0];
+      if (prefer) for (var h = 0; h < hits.length; h++) if (prefer.test(names[hits[h] - 1])) { pick = hits[h]; break; }
+      cols[field] = pick;
+      taken[pick] = true;
+      return;
     }
   });
   return cols;

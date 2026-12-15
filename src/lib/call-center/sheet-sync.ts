@@ -102,7 +102,7 @@ export const PushBodySchema = z.object({
 });
 
 /** RevOS menu items and failures the script reports (POST /api/sheet-sync/v1/event). */
-export const SCRIPT_EVENTS = ["connect", "turn_on", "turn_off", "set_up_status", "disconnect", "error"] as const;
+export const SCRIPT_EVENTS = ["setup", "connect", "turn_on", "turn_off", "set_up_status", "disconnect", "error"] as const;
 export const ScriptEventSchema = z.strictObject({
   action: z.enum(SCRIPT_EVENTS),
   /** A short code ("http_401", "rows_moved"): never free text, so no patient data. */

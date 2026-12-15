@@ -28,20 +28,24 @@ function track(action: EventAction, clinicId: string, detail?: string) {
 const STEPS: React.ReactNode[] = [
   <>Make a sync key below and copy it.</>,
   <>
-    Open the clinic&apos;s Google Sheet, then <b>Extensions → Apps Script</b>.
+    Open the clinic&apos;s Google Sheet. If its name at the top has an <b>.XLSX</b> badge, use{" "}
+    <b>File → Save as Google Sheets</b> first and work in the new copy (scripts don&apos;t run on Excel files).
   </>,
   <>
-    Select everything in <b>Code.gs</b> and paste the script below over it. Click <b>Save</b>.
-  </>,
-  <>Close Apps Script and reload the sheet. A <b>RevOS</b> menu appears next to Help.</>,
-  <>
-    <b>RevOS → Connect…</b>, paste the key, and allow the permissions Google asks for (the first time only).
+    <b>Extensions → Apps Script</b>. In <b>Code.gs</b>, select everything and delete it, including Google&apos;s{" "}
+    <code>function myFunction()</code>. Paste the script below into the empty file and click <b>Save</b>. A red
+    error after saving means the paste was cut short: paste it again.
   </>,
   <>
-    <b>RevOS → Set up status column</b>: adds the status dropdown and colors. Your own status words stay in the list.
+    In the bar at the top, <b>revosSetup</b> is picked. Click <b>Run</b>. The first time, Google asks for permission:
+    Review permissions, pick your account, then <b>Advanced → Go to … (unsafe) → Allow</b>.
   </>,
   <>
-    <b>RevOS → Turn on automatic sync</b>: syncs every 5 minutes, and right away. <b>Sync now</b> syncs any time.
+    Switch to the sheet&apos;s tab and paste the key in the box. RevOS connects, sets up the status dropdown and colors,
+    and turns on automatic sync (every 5 minutes, and right away).
+  </>,
+  <>
+    The <b>RevOS</b> menu (next to Help) shows after you reload the sheet: <b>Sync now</b> syncs any time.
   </>,
 ];
 
