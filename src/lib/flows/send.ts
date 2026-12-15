@@ -1,7 +1,8 @@
 /**
  * Sending one flow text, once. Every flow text goes through here:
  *
- *   1. texting is on (else nothing is recorded: the flow sends nothing);
+ *   1. texting is on, and for account texts their own switch too (else
+ *      nothing is recorded: the flow sends nothing);
  *   2. a FlowEvent row with the step's key is created first, so a second run
  *      (or two at once) finds the key taken and sends nothing;
  *   3. a phone we can text, consent for this kind of text (account texts
@@ -16,6 +17,7 @@
  * stored with the patient (SmsMessage.customerId), so it shows on their profile.
  */
 import { randomBytes } from "node:crypto";
+import { after } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
@@ -47,6 +49,10 @@ export type FlowTextResult = {
 
 export async function sendFlowText(input: FlowTextInput): Promise<FlowTextResult> {
   if (!input.texting.smsEnabled) return { status: "off", reason: "texting_off" };
+  // Welcome, receipts, reminders and card texts wait for their own switch
+  // (on only once the Telnyx campaign lists them). Nothing is recorded, so
+  // they start cleanly when it's turned on.
+  if (KIND_PURPOSE[input.kind] === "billing" && !input.texting.accountTextsEnabled) return { status: "off", reason: "account_texts_off" };
   // Looked up first so a step that's already done doesn't log a database
   // error every run; the unique key still settles two runs at once.
   if (await prisma.flowEvent.findUnique({ where: { key: input.key }, select: { id: true } })) return { status: "duplicate" };
@@ -172,4 +178,26 @@ export async function safely<T>(label: string, fn: () => Promise<T>): Promise<T 
     console.error(`[flows] ${label} failed`, e instanceof Error ? e.message : e);
     return null;
   }
+}
+
+/**
+ * Run flow work after the response has gone (Next's `after()`), so a payment,
+ * a fee or a billing run never waits on texting. Returns "deferred" then.
+ * Outside a request (tests, scripts) `after()` throws, and the work runs now
+ * instead and its result comes back. Never throws.
+ */
+export async function afterResponse<T>(label: string, fn: () => Promise<T>): Promise<T | "deferred" | null> {
+  try {
+    after(async () => {
+      await safely(label, fn);
+    });
+    return "deferred";
+  } catch {
+    return safely(label, fn);
+  }
+}
+
+/** Account texts (purpose "billing") go only while their own switch is on, on top of texting. */
+export function accountTextsOn(texting: Pick<TextingSettings, "smsEnabled" | "accountTextsEnabled">): boolean {
+  return texting.smsEnabled && texting.accountTextsEnabled;
 }

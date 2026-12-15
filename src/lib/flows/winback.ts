@@ -11,20 +11,25 @@
  *      back at the top of the list.
  *
  * It stops when they book, reply STOP, start a new plan, or are marked do
- * not call. Only endings in the last WINBACK_LOOKBACK_DAYS are enrolled, so
- * switching it on doesn't put years of old patients on the desk at once.
- * Pausing a clinic's win-back holds its steps until it's resumed.
+ * not call. A lead with a call back still ahead is left as it is (the offer
+ * text still goes), and before any lead changes, what the desk had (stage,
+ * call back, lost reason, appointment) goes into its history. Only endings in
+ * the last WINBACK_LOOKBACK_DAYS are enrolled, so switching it on doesn't put
+ * years of old patients on the desk at once. Pausing a clinic's win-back
+ * holds its steps until it's resumed, without holding up other clinics.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
+import { parseScheduleItems } from "../billing";
+import { encryptField } from "../encryption";
 import { usMobile } from "../phone";
 import { SUPPORT_PHONE } from "../sms-program";
 import { loadRules } from "../call-center/access";
 import { dayInTz } from "../call-center/time";
 import { clinicTextInfo } from "../texting/appointments";
 import { loadTextingSettings } from "../texting/send";
-import { flowSettingsCache } from "./config";
+import { flowSettingsCache, notPausedWhere } from "./config";
 import { winBackTimes, DAY_MS } from "./rules";
 import { safely, sendFlowText } from "./send";
 import { isPaused } from "./settings";
@@ -34,7 +39,22 @@ export const WINBACK_LOOKBACK_DAYS = 90;
 
 type Ended = { customerId: string; clinicId: string | null; endedAt: Date; planId: string };
 
-/** Patients whose last plan ended recently and who have no plan now. */
+/**
+ * When an installment plan really ended: its last item's date. A plan
+ * cancelled before its last item ended when it was cancelled (its row's last
+ * change), whichever is earlier.
+ */
+export function scheduleEndedAt(s: { paymentsJson: string | null; updatedAt: Date }): Date {
+  const days = parseScheduleItems(s.paymentsJson)
+    .map((it) => it.date)
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (!days.length) return s.updatedAt;
+  const last = new Date(`${days[days.length - 1]}T00:00:00Z`);
+  return last < s.updatedAt ? last : s.updatedAt;
+}
+
+/** Patients whose last plan ended recently and who have no plan now (inactive patients included: they're the point). */
 export async function endedPlans(now: Date): Promise<Ended[]> {
   const since = new Date(now.getTime() - WINBACK_LOOKBACK_DAYS * DAY_MS);
   const [subs, schedules] = await Promise.all([
@@ -42,9 +62,10 @@ export async function endedPlans(now: Date): Promise<Ended[]> {
       where: { status: "cancelled", cancelledAt: { gte: since, lte: now } },
       select: { id: true, customerId: true, clinicId: true, cancelledAt: true },
     }),
+    // A plan's real end is never after its last change, so this finds them all.
     prisma.paymentSchedule.findMany({
-      where: { status: { in: ["completed", "cancelled"] }, updatedAt: { gte: since, lte: now } },
-      select: { id: true, customerId: true, clinicId: true, updatedAt: true },
+      where: { status: { in: ["completed", "cancelled"] }, updatedAt: { gte: since } },
+      select: { id: true, customerId: true, clinicId: true, updatedAt: true, paymentsJson: true },
     }),
   ]);
   const latest = new Map<string, Ended>();
@@ -53,7 +74,10 @@ export async function endedPlans(now: Date): Promise<Ended[]> {
     if (!cur || e.endedAt > cur.endedAt) latest.set(e.customerId, e);
   };
   for (const s of subs) if (s.cancelledAt) note({ customerId: s.customerId, clinicId: s.clinicId, endedAt: s.cancelledAt, planId: s.id });
-  for (const s of schedules) note({ customerId: s.customerId, clinicId: s.clinicId, endedAt: s.updatedAt, planId: s.id });
+  for (const s of schedules) {
+    const endedAt = scheduleEndedAt(s);
+    if (endedAt >= since && endedAt <= now) note({ customerId: s.customerId, clinicId: s.clinicId, endedAt, planId: s.id });
+  }
   if (!latest.size) return [];
   const ids = [...latest.keys()];
   const [activeSubs, activeSchedules] = await Promise.all([
@@ -84,17 +108,47 @@ async function stopReason(en: { customerId: string; startedAt: Date; leadId: str
 /**
  * Put a former patient back on the desk in their clinic: their lead (by
  * phone) back to "new" with priority, or a new lead. Returns the lead id, or
- * a reason it can't (booked already, or do not call).
+ * a reason it can't (booked ahead, or do not call). A lead with a call back
+ * still ahead is being worked already: it's left exactly as it is
+ * (`untouched`). Before a lead changes, its stage, call back, lost reason and
+ * appointment go into its history, so nothing the desk knew is lost.
  */
-async function backOnDesk(input: { clinicId: string; customerId: string; phone: string; now: Date; step: number }): Promise<{ leadId: string } | { stop: string }> {
+async function backOnDesk(input: { clinicId: string; customerId: string; phone: string; now: Date; step: number }): Promise<
+  { leadId: string; untouched?: boolean } | { stop: string }
+> {
   const customer = await prisma.customer.findUnique({ where: { id: input.customerId }, select: { firstName: true, lastName: true, email: true } });
   const existing = await prisma.lead.findUnique({ where: { clinicId_phone: { clinicId: input.clinicId, phone: input.phone } } });
   const rules = await loadRules(input.clinicId);
   const day = dayInTz(input.now, rules.timezone);
+  const outcome = input.step === 0 ? "winback" : "winback_followup";
   let leadId: string;
   if (existing) {
     if (existing.stage === "dnc") return { stop: "do_not_call" };
-    if (existing.stage === "booked" && existing.apptAt && existing.apptAt > input.now) return { stop: "booked" };
+    if (existing.apptAt && existing.apptAt > input.now && (existing.stage === "booked" || existing.stage === "resched")) return { stop: "booked" };
+    if (existing.callbackAt && existing.callbackAt > input.now) return { leadId: existing.id, untouched: true };
+    const before = [
+      `was ${existing.stage}`,
+      existing.lostReason && `lost reason: ${existing.lostReason}`,
+      existing.callbackAt && `call back ${existing.callbackAt.toISOString()}${existing.callbackReason ? ` (${existing.callbackReason})` : ""}`,
+      existing.apptAt && `appointment ${existing.apptAt.toISOString()}`,
+      existing.priority && "priority",
+      existing.attempts && `${existing.attempts} tries`,
+    ]
+      .filter(Boolean)
+      .join("; ");
+    await prisma.leadActivity.create({
+      data: {
+        leadId: existing.id,
+        clinicId: input.clinicId,
+        userId: null,
+        day,
+        at: input.now,
+        kind: "mark",
+        outcome,
+        scheduledAt: existing.apptAt ?? existing.callbackAt ?? null,
+        note: encryptField(`Before win-back: ${before}.`),
+      },
+    });
     await prisma.lead.update({
       where: { id: existing.id },
       data: {
@@ -127,10 +181,8 @@ async function backOnDesk(input: { clinicId: string; customerId: string; phone: 
       },
     });
     leadId = lead.id;
+    await prisma.leadActivity.create({ data: { leadId, clinicId: input.clinicId, userId: null, day, at: input.now, kind: "mark", outcome } });
   }
-  await prisma.leadActivity.create({
-    data: { leadId, clinicId: input.clinicId, userId: null, day, at: input.now, kind: "mark", outcome: input.step === 0 ? "winback" : "winback_followup" },
-  });
   return { leadId };
 }
 
@@ -164,8 +216,9 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     }
   }
 
+  // A paused clinic's steps wait without taking the others' places in the batch.
   const due = await prisma.flowEnrollment.findMany({
-    where: { flow: "winback", status: "active", nextAt: { lte: now } },
+    where: { flow: "winback", status: "active", nextAt: { lte: now }, ...(await notPausedWhere("winback")) },
     orderBy: { nextAt: "asc" },
     take: 200,
   });
@@ -197,7 +250,7 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
       await stop(desk.stop);
       continue;
     }
-    counts.onDesk++;
+    if (!desk.untouched) counts.onDesk++;
     const info = await clinicTextInfo(en.clinicId);
     if (info && texting.smsEnabled) {
       const key = en.step === 0 ? "winback" : "winback_followup";
@@ -228,7 +281,14 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
         ...(last ? { status: "done", stopReason: "all_sent" } : {}),
       },
     });
-    await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.desk", targetType: "Lead", targetId: desk.leadId, metadata: { step: en.step + 1, customerId: en.customerId } });
+    await logAudit({
+      actorRole: "SYSTEM",
+      clinicId: en.clinicId,
+      action: "flow.winback.desk",
+      targetType: "Lead",
+      targetId: desk.leadId,
+      metadata: { step: en.step + 1, customerId: en.customerId, ...(desk.untouched ? { untouched: "callback_ahead" } : {}) },
+    });
     if (last) counts.done++;
   }
   return { ...counts, texting: texting.smsEnabled ? ("on" as const) : ("off" as const) };

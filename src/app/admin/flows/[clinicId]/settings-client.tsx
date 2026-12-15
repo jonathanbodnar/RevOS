@@ -15,6 +15,7 @@ type TemplateRow = {
 };
 type NumberField =
   | "preChargeDays"
+  | "cardRequestLookbackDays"
   | "lateCancelHours"
   | "winBackDays"
   | "winBackSecondDays"
@@ -22,6 +23,7 @@ type NumberField =
 type Values = {
   preChargeDays: number | null;
   cardRequestDays: number[] | null;
+  cardRequestLookbackDays: number | null;
   lateCancelHours: number | null;
   noShowFeeCents: number | null;
   winBackDays: number | null;
@@ -34,6 +36,7 @@ type Values = {
 type Defaults = {
   preChargeDays: number;
   cardRequestDays: number[];
+  cardRequestLookbackDays: number;
   lateCancelHours: number;
   noShowFeeCents: number;
   winBackDays: number;
@@ -45,6 +48,12 @@ type Defaults = {
 
 const NUMBERS: { field: NumberField; label: string; unit: string; help: string }[] = [
   { field: "preChargeDays", label: "Renewal reminder", unit: "days before", help: "How many days before a renewal the reminder text goes." },
+  {
+    field: "cardRequestLookbackDays",
+    label: "Card requests for sales from the last",
+    unit: "days",
+    help: "Older sales with no card stay on the Push list but get no texts.",
+  },
   { field: "lateCancelHours", label: "Late cancel", unit: "hours before", help: "A cancel this close to the appointment can be charged the fee." },
   { field: "winBackDays", label: "Win-back starts", unit: "days after the plan ends", help: "Back on the desk, plus an offer text if they agreed to offers." },
   { field: "winBackSecondDays", label: "Win-back follow-up", unit: "days after that", help: "The second offer text and back at the top of the list." },
@@ -62,6 +71,7 @@ export function FlowSettingsClient({ clinicId, templates, values, defaults }: { 
   const [bodies, setBodies] = useState<Record<string, string>>(() => Object.fromEntries(templates.map((t) => [t.key, t.body])));
   const [nums, setNums] = useState<Record<NumberField, string>>(() => ({
     preChargeDays: values.preChargeDays?.toString() ?? "",
+    cardRequestLookbackDays: values.cardRequestLookbackDays?.toString() ?? "",
     lateCancelHours: values.lateCancelHours?.toString() ?? "",
     winBackDays: values.winBackDays?.toString() ?? "",
     winBackSecondDays: values.winBackSecondDays?.toString() ?? "",

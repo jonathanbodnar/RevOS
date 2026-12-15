@@ -22,9 +22,9 @@ import {
 import { usMobile } from "@/lib/phone";
 import { clientIp } from "@/lib/rate-limit";
 import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
-import { recordAccountConsent } from "@/lib/texting/consent";
+import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
 import { paymentTexts } from "@/lib/flows/billing-texts";
-import { safely } from "@/lib/flows/send";
+import { afterResponse, safely } from "@/lib/flows/send";
 
 /**
  * Public submit endpoint for a hosted payment link (reusable links, the Master
@@ -408,30 +408,30 @@ export async function POST(
 
     const closeIfSingleUse = () => finishLock("charged", customer.id);
 
-    // Account texts, once everything is saved: the page's box (its consent
-    // record comes first), then the welcome or a receipt. Never throws.
+    // Account texts, once everything is saved: the page's box is recorded now
+    // (database only), and the opt-in confirmation and the welcome or receipt
+    // go after the response, so the payer never waits on texting. Never throws.
     const flowTexts = async () => {
       const textPhone = phone ? usMobile(phone) : null;
-      if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
-        await safely("pay page text consent", () =>
-          recordAccountConsent({
-            phone: textPhone,
-            source: "web:/pay",
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            disclosure: ACCOUNT_DISCLOSURE,
-            disclosureVersion: ACCOUNT_DISCLOSURE_VERSION,
-            ip: clientIp(req),
-            userAgent: req.headers.get("user-agent"),
-          }),
-        );
-      }
-      await paymentTexts({
-        customerId: customer.id,
-        clinicId: resolvedClinicId,
-        source: "pay_link",
-        fortisTransactionId: charged?.fortisTransactionId ?? null,
-        amountCents: charged?.amountCents ?? 0,
+      const consent =
+        parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION
+          ? await safely("pay page text consent", () =>
+              recordAccountConsent({
+                phone: textPhone,
+                source: "web:/pay",
+                clinicId: resolvedClinicId,
+                customerId: customer.id,
+                disclosure: ACCOUNT_DISCLOSURE,
+                disclosureVersion: ACCOUNT_DISCLOSURE_VERSION,
+                ip: clientIp(req),
+                userAgent: req.headers.get("user-agent"),
+              }),
+            )
+          : null;
+      const paid = { fortisTransactionId: charged?.fortisTransactionId ?? null, amountCents: charged?.amountCents ?? 0 };
+      await afterResponse("pay page texts", async () => {
+        if (consent?.changed && textPhone) await accountOptInText({ phone: textPhone, clinicId: resolvedClinicId, customerId: customer.id });
+        await paymentTexts({ customerId: customer.id, clinicId: resolvedClinicId, source: "pay_link", ...paid });
       });
     };
 

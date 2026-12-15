@@ -6,11 +6,12 @@ import { decideFee } from "@/lib/flows/noshow";
 
 export const dynamic = "force-dynamic";
 
-const Body = z.object({ action: z.enum(["approve", "waive"]) });
+const Body = z.object({ action: z.enum(["approve", "waive", "check"]) });
 
 /**
- * Approve (charge the card on file, once) or waive a no-show / late-cancel
- * fee. Super admins only; the fee itself guards against charging twice.
+ * Approve (charge the card on file, once), waive, or check in Fortis (an
+ * unconfirmed or stuck try) a no-show / late-cancel fee. Super admins only;
+ * the fee itself guards against charging twice.
  */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const guard = await requireSuperAdminApi();

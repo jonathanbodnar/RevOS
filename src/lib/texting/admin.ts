@@ -24,6 +24,7 @@ import { loadTextingSettings, processQueue, queueText, textingNow } from "./send
 export type SettingsPatch = Partial<{
   smsEnabled: boolean;
   marketingEnabled: boolean;
+  accountTextsEnabled: boolean;
   smsFromNumber: string | null;
   smsHelpText: string | null;
 }>;
@@ -34,12 +35,14 @@ export async function updateTextingSettings(patch: SettingsPatch): Promise<{ ok:
   const next = { ...cur, ...patch };
   if (next.smsEnabled && !next.smsFromNumber) return { ok: false, error: "Pick the number texts go out from first." };
   if (patch.marketingEnabled && !next.smsEnabled) return { ok: false, error: "Turn texting on before offers." };
+  if (patch.accountTextsEnabled && !next.smsEnabled) return { ok: false, error: "Turn texting on before account texts." };
   const data: Record<string, unknown> = {};
-  for (const k of ["smsEnabled", "marketingEnabled", "smsFromNumber", "smsHelpText"] as const) {
+  for (const k of ["smsEnabled", "marketingEnabled", "accountTextsEnabled", "smsFromNumber", "smsHelpText"] as const) {
     if (patch[k] !== undefined && patch[k] !== cur[k]) data[k] = patch[k];
   }
-  // Turning texting off turns offers off too.
+  // Turning texting off turns offers and account texts off too.
   if (patch.smsEnabled === false && cur.marketingEnabled) data.marketingEnabled = false;
+  if (patch.smsEnabled === false && cur.accountTextsEnabled) data.accountTextsEnabled = false;
   if (Object.keys(data).length) {
     await prisma.callCenterSettings.upsert({ where: { id: "default" }, create: { id: "default", ...data }, update: data });
   }
@@ -145,6 +148,7 @@ export async function textingPageData() {
       prisma.smsConsent.count({ where: { appointments: true, optedOutAt: null } }),
       prisma.smsConsent.count({ where: { marketing: true, optedOutAt: null } }),
       prisma.smsConsent.count({ where: { optedOutAt: { not: null } } }),
+      prisma.smsConsent.count({ where: { billing: true, optedOutAt: null } }),
     ]),
   ]);
   return {
@@ -152,7 +156,7 @@ export async function textingPageData() {
     numbers: numbers.map((n) => ({ e164: n.e164, clinic: n.clinic.name })),
     outbound: outbound.map((m) => ({ ...m, createdAt: m.createdAt.toISOString(), sentAt: m.sentAt?.toISOString() ?? null, sendAfter: m.sendAfter?.toISOString() ?? null })),
     inbound: inbound.map((m) => ({ id: m.id, createdAt: m.createdAt.toISOString(), phone: m.phone, text: (decryptField(m.body) ?? "").slice(0, 200) })),
-    consent: { appointments: consentCounts[0], marketing: consentCounts[1], optedOut: consentCounts[2] },
+    consent: { appointments: consentCounts[0], marketing: consentCounts[1], optedOut: consentCounts[2], account: consentCounts[3] },
     optInText: OPT_IN_CONFIRMATION,
   };
 }

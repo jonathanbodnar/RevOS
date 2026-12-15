@@ -59,6 +59,8 @@ const SENT = ["sent", "delivered"];
 export type TextingSettings = {
   smsEnabled: boolean;
   marketingEnabled: boolean;
+  /** Account texts (the flows' welcome, receipts, reminders and card texts): their own switch. */
+  accountTextsEnabled: boolean;
   smsFromNumber: string | null;
   telnyxMessagingProfileId: string | null;
   /** The HELP reply in use (the saved one, else the default). */
@@ -72,6 +74,7 @@ export async function loadTextingSettings(): Promise<TextingSettings> {
   return {
     smsEnabled: !!s?.smsEnabled,
     marketingEnabled: !!s?.marketingEnabled,
+    accountTextsEnabled: !!s?.accountTextsEnabled,
     smsFromNumber: s?.smsFromNumber ?? null,
     telnyxMessagingProfileId: s?.telnyxMessagingProfileId ?? null,
     helpText: s?.smsHelpText?.trim() || defaultHelpText(),

@@ -24,7 +24,7 @@ import { clinicTextInfo } from "../texting/appointments";
 import { loadTextingSettings, type TextingSettings } from "../texting/send";
 import { flowSettingsCache } from "./config";
 import { money, preChargeDue, shortDate, shortDay, DAY_MS } from "./rules";
-import { saveCardLinkFor, safely, sendFlowText, type FlowTextResult } from "./send";
+import { accountTextsOn, saveCardLinkFor, safely, sendFlowText, type FlowTextResult } from "./send";
 import { isPaused } from "./settings";
 import { renderTemplate } from "./templates";
 
@@ -68,7 +68,7 @@ export async function paymentTexts(input: {
 }): Promise<{ welcome?: FlowTextResult; receipt?: FlowTextResult } | null> {
   return safely(`payment texts (${input.source})`, async () => {
     const texting = input.texting ?? (await loadTextingSettings());
-    if (!texting.smsEnabled) return {};
+    if (!accountTextsOn(texting)) return {};
     const at = input.at ?? new Date();
     const customer = await prisma.customer.findUnique({
       where: { id: input.customerId },
@@ -127,14 +127,15 @@ export async function paymentTexts(input: {
 type BillingRunResult = { kind: "subscription" | "installment"; targetId: string; periodKey: string; amountCents: number; outcome: string; chargeId?: string };
 
 /**
- * After a billing run (the billing cron calls this with the run's results):
- * a receipt for each payment, the card-declined text for each declined
- * renewal. Never throws; returns counts for the cron's log.
+ * After a billing run (the billing cron hands this to `afterResponse`, so the
+ * run never waits on texting): a receipt for each payment, the card-declined
+ * text for each declined renewal. Never throws; returns counts, and records
+ * them (`flow.billing_texts`) when it sent anything.
  */
 export async function billingRunTexts(results: BillingRunResult[], now: Date = new Date()) {
   const counts = { receipts: 0, failedCard: 0, skipped: 0 };
   const texting = await safely("texting settings", () => loadTextingSettings());
-  if (!texting?.smsEnabled) return { ...counts, texting: "off" as const };
+  if (!texting || !accountTextsOn(texting)) return { ...counts, texting: "off" as const };
   for (const r of results) {
     if (r.outcome === "paid" && r.chargeId) {
       const chargeId = r.chargeId;
@@ -158,6 +159,9 @@ export async function billingRunTexts(results: BillingRunResult[], now: Date = n
       if (res?.status === "sent" || res?.status === "queued") counts.failedCard++;
       else counts.skipped++;
     }
+  }
+  if (counts.receipts || counts.failedCard || counts.skipped) {
+    await logAudit({ actorRole: "CRON", action: "flow.billing_texts", targetType: "Billing", targetId: "ALL", metadata: counts });
   }
   return { ...counts, texting: "on" as const };
 }
@@ -206,7 +210,7 @@ const MAX_NOTICE_DAYS = 14;
 export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = () => false) {
   const counts = { checked: 0, sent: 0, skipped: 0, more: false };
   const texting = await loadTextingSettings();
-  if (!texting.smsEnabled) return { ...counts, texting: "off" as const };
+  if (!accountTextsOn(texting)) return { ...counts, texting: "off" as const };
   const subs = await prisma.subscription.findMany({
     where: { processor: "fortis", status: "active", nextPaymentOn: { gt: now, lte: new Date(now.getTime() + (MAX_NOTICE_DAYS + 1) * DAY_MS) } },
     select: { id: true, clinicId: true, customerId: true, amountCents: true, nextPaymentOn: true, paymentMethodId: true },

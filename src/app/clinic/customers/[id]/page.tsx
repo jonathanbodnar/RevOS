@@ -42,13 +42,20 @@ import { usMobile } from "@/lib/phone";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { CustomerTexts } from "./customer-texts";
 
-/** The patient's texts (flow texts, and their leads' appointment texts), newest first. */
-async function loadCustomerTexts(customer: { id: string; phone: string | null }) {
+/**
+ * The patient's texts in this clinic (flow texts, and their leads' appointment
+ * texts here), newest first. Another clinic's texts to the same person stay
+ * with that clinic.
+ */
+async function loadCustomerTexts(customer: { id: string; phone: string | null }, clinicId: string) {
   const phone = customer.phone ? usMobile(customer.phone) : null;
-  const leads = await prisma.lead.findMany({ where: { customerId: customer.id }, select: { id: true } });
+  const leads = await prisma.lead.findMany({ where: { customerId: customer.id, clinicId }, select: { id: true } });
   const [rows, consent] = await Promise.all([
     prisma.smsMessage.findMany({
-      where: { OR: [{ customerId: customer.id }, ...(leads.length ? [{ leadId: { in: leads.map((l) => l.id) } }] : [])] },
+      where: {
+        clinicId,
+        OR: [{ customerId: customer.id }, ...(leads.length ? [{ leadId: { in: leads.map((l) => l.id) } }] : [])],
+      },
       orderBy: { createdAt: "desc" },
       take: 50,
     }),
@@ -148,7 +155,7 @@ export default async function CustomerDetailPage({
     targetId: customer.id,
   });
   // Billing staff see the patient's texts; providers don't need them.
-  const customerTexts = isProviderRole ? null : await loadCustomerTexts(customer);
+  const customerTexts = isProviderRole ? null : await loadCustomerTexts(customer, customer.clinicId ?? clinicId);
 
   // Providers available to assign (clinic admins / super admin only),
   // including providers whose home is another clinic but who also work here.

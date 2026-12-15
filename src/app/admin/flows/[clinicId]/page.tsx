@@ -60,6 +60,7 @@ export default async function ClinicFlowSettingsPage({ params }: { params: Promi
         values={{
           preChargeDays: row?.preChargeDays ?? null,
           cardRequestDays: row?.cardRequestDays?.length ? row.cardRequestDays : null,
+          cardRequestLookbackDays: row?.cardRequestLookbackDays ?? null,
           lateCancelHours: row?.lateCancelHours ?? null,
           noShowFeeCents: row?.noShowFeeCents ?? null,
           winBackDays: row?.winBackDays ?? null,

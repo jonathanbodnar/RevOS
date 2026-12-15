@@ -1119,6 +1119,10 @@ model CallCenterSettings {
   smsEnabled                   Boolean  @default(false)
   /// Offers (marketing texts) need their own switch on top of smsEnabled.
   marketingEnabled             Boolean  @default(false)
+  /// Account texts (src/lib/flows/: welcome, receipts, renewal reminders,
+  /// card declined, card requests) need their own switch too: off until the
+  /// Telnyx campaign lists them.
+  accountTextsEnabled          Boolean  @default(false)
   /// The Premier Wellness number every text goes out from (E.164).
   smsFromNumber                String?
   telnyxMessagingProfileId     String?
@@ -1444,6 +1448,8 @@ model ClinicFlowSettings {
   preChargeDays      Int?
   /// Days after the sale for each card request (Push); empty = default.
   cardRequestDays    Int[]    @default([])
+  /// Card requests only for sales (flash report or plan) this recent, in days.
+  cardRequestLookbackDays Int?
   /// A cancel this close to the appointment counts as late (hours).
   lateCancelHours    Int?
   noShowFeeCents     Int?

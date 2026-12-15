@@ -33,16 +33,16 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
   });
-  // A no-show, or a cancel inside the late-cancel window: a fee waiting for a
-  // super admin's approval (src/lib/flows/noshow.ts). Never fails the request.
-  const mark = parsed.data.action === "mark" ? parsed.data.mark : null;
+  // The patient's no-show: a fee waiting for a super admin's approval
+  // (src/lib/flows/noshow.ts). "Clinic: cancelled" never makes one. Never
+  // fails the request.
   const fee =
-    mark === "noshow" || mark === "cancelled"
+    parsed.data.action === "mark" && parsed.data.mark === "noshow"
       ? await feeAfterDesk({
           clinicId: r.clinicId,
           leadId: r.params.leadId,
           userId: r.session.user.id,
-          action: mark === "noshow" ? "noshow" : "cancel",
+          action: "noshow",
           apptBefore: res.apptBefore,
           now: new Date(),
         })

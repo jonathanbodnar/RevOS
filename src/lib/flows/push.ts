@@ -4,10 +4,11 @@
  * card" means no active card at all. Lisa's Push list (Admin → Flows) and the
  * card requests both read `pushList`.
  *
- * Card requests (flow "card_request"): each Push patient is enrolled once per
- * sale (refKey push:<sold day>) and texted a save-card link on the clinic's
- * schedule (default: days 0, 2, 5 and 10 after enrolment), at most one text
- * per run, until a card arrives, they reply STOP, or the schedule ends.
+ * Card requests (flow "card_request"): each Push patient sold in the last
+ * `cardRequestLookbackDays` (default 60) is enrolled once per sale (refKey
+ * push:<sold day>) and texted a save-card link on the clinic's schedule
+ * (default: days 0, 2, 5 and 10 after enrolment), at most one text per run,
+ * until a card arrives, they reply STOP, or the schedule ends.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -17,9 +18,9 @@ import { SUPPORT_PHONE } from "../sms-program";
 import { dayKey } from "../billing";
 import { clinicTextInfo } from "../texting/appointments";
 import { loadTextingSettings } from "../texting/send";
-import { flowSettingsCache } from "./config";
+import { flowSettingsCache, notPausedWhere } from "./config";
 import { dueStep, DAY_MS } from "./rules";
-import { saveCardLinkFor, safely, sendFlowText } from "./send";
+import { accountTextsOn, saveCardLinkFor, safely, sendFlowText } from "./send";
 import { isPaused } from "./settings";
 import { renderTemplate } from "./templates";
 
@@ -99,7 +100,8 @@ export async function pushList(opts: { clinicId?: string | null; now?: Date } = 
 export async function runCardRequests(now: Date, outOfTime: () => boolean = () => false) {
   const counts = { push: 0, enrolled: 0, sent: 0, skipped: 0, done: 0, stopped: 0, more: false };
   const texting = await loadTextingSettings();
-  if (!texting.smsEnabled) return { ...counts, texting: "off" as const };
+  // Card requests are account texts: nothing is enrolled until they can go.
+  if (!accountTextsOn(texting)) return { ...counts, texting: "off" as const };
   const settingsFor = flowSettingsCache();
   const push = await pushList({ now });
   counts.push = push.length;
@@ -108,6 +110,8 @@ export async function runCardRequests(now: Date, outOfTime: () => boolean = () =
   for (const p of push) {
     const settings = await settingsFor(p.clinicId);
     if (isPaused(settings, "card_request")) continue;
+    // Only recent sales: turning this on doesn't text everyone ever sold.
+    if (p.soldAt.getTime() < now.getTime() - settings.cardRequestLookbackDays * DAY_MS) continue;
     const refKey = `push:${dayKey(p.soldAt)}`;
     const known = await prisma.flowEnrollment.findUnique({
       where: { flow_customerId_refKey: { flow: "card_request", customerId: p.customerId, refKey } },
@@ -132,8 +136,9 @@ export async function runCardRequests(now: Date, outOfTime: () => boolean = () =
     }
   }
 
+  // A paused clinic's requests wait without taking the others' places in the batch.
   const due = await prisma.flowEnrollment.findMany({
-    where: { flow: "card_request", status: "active", nextAt: { lte: now } },
+    where: { flow: "card_request", status: "active", nextAt: { lte: now }, ...(await notPausedWhere("card_request")) },
     orderBy: { nextAt: "asc" },
     take: 300,
   });

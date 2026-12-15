@@ -27,6 +27,21 @@ export function flowSettingsCache() {
   };
 }
 
+/** Clinics where this flow is paused. */
+export async function pausedClinicIds(flow: FlowKey): Promise<string[]> {
+  const rows = await prisma.clinicFlowSettings.findMany({ select: { clinicId: true, pausedFlows: true } });
+  return rows.filter((r) => (r.pausedFlows ?? []).includes(flow)).map((r) => r.clinicId);
+}
+
+/**
+ * A filter that leaves out paused clinics' enrolments, so they wait without
+ * filling a batch ahead of everyone else's (rows with no clinic stay in).
+ */
+export async function notPausedWhere(flow: FlowKey): Promise<{ OR?: ({ clinicId: null } | { clinicId: { notIn: string[] } })[] }> {
+  const paused = await pausedClinicIds(flow);
+  return paused.length ? { OR: [{ clinicId: null }, { clinicId: { notIn: paused } }] } : {};
+}
+
 /** The appointment reminder timing a clinic uses. */
 export function reminderTiming(s: FlowSettings): ReminderTiming {
   return {
@@ -99,6 +114,7 @@ export async function saveFlowSettings(input: {
   }
   for (const k of [
     "preChargeDays",
+    "cardRequestLookbackDays",
     "lateCancelHours",
     "noShowFeeCents",
     "winBackDays",

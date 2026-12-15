@@ -26,6 +26,8 @@ const ACTIONS = [
   "ui.desk.texts_error",
   "ui.texting.error",
   "ui.texting.dismiss",
+  // The account-texts switch tapped (reason = on/off); the change itself is sms_settings.update.
+  "ui.texting.account_toggle",
   "ui.texting_offers.error",
 ] as const;
 

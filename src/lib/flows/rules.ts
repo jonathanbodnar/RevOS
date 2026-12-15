@@ -30,15 +30,18 @@ export function dueStep(input: { startedAt: Date; days: number[]; step: number; 
 }
 
 /**
- * A late cancel or a no-show, as a fee kind (or null: no fee).
- *   - "noshow" (the clinic says they didn't come): a no-show.
- *   - "cancel" (they or the clinic cancelled): a late cancel when the
- *     appointment was less than `hours` away (or already past).
+ * A late cancel or a no-show, as a fee kind (or null: no fee). Only the
+ * patient's own no-show or cancel; the clinic cancelling never counts.
+ *   - "noshow" (they didn't come): a no-show, once the appointment time has
+ *     come (a mark entered after the appointment only ever means this).
+ *   - "cancel" (they cancelled): a late cancel only when the cancel is
+ *     recorded before the appointment and less than `hours` ahead of it.
  */
 export function feeKind(input: { action: "noshow" | "cancel"; apptAt: Date | null; at: Date; hours: number }): "no_show" | "late_cancel" | null {
   if (!input.apptAt) return null;
-  if (input.action === "noshow") return "no_show";
-  return input.apptAt.getTime() - input.at.getTime() < input.hours * 3600_000 ? "late_cancel" : null;
+  const ahead = input.apptAt.getTime() - input.at.getTime();
+  if (input.action === "noshow") return ahead <= 0 ? "no_show" : null;
+  return ahead > 0 && ahead < input.hours * 3600_000 ? "late_cancel" : null;
 }
 
 /** The two win-back steps after a plan ended: back on the desk (+ offer), then a follow-up. */

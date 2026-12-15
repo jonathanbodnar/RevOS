@@ -8,7 +8,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "crypto";
 import { prisma } from "../prisma";
-import { encryptField } from "../encryption";
+import { decryptField, encryptField } from "../encryption";
 import { isolatePrisma } from "../test-helpers/prisma";
 import { memoryDb, type MemoryDb } from "../test-helpers/memory-db";
 import { payments, PaymentError } from "../payments";
@@ -20,8 +20,10 @@ import { cardDaysProblem, resolveFlowSettings, FLOW_DEFAULTS } from "./settings"
 import { dueStep, feeKind, oneBusinessDayAfter, preChargeDue, winBackTimes, money } from "./rules";
 import { afterCardSaved, billingRunTexts, paymentTexts, runPreChargeNotices } from "./billing-texts";
 import { pushList, runCardRequests } from "./push";
-import { decideFee, feeAfterDesk, feeReference } from "./noshow";
-import { runWinBack } from "./winback";
+import { decideFee, feeAfterDesk, feeReference, STUCK_CHARGING_MS } from "./noshow";
+import { runWinBack, scheduleEndedAt } from "./winback";
+import { afterResponse } from "./send";
+import { optIn, optOut, recordAccountConsent } from "../texting/consent";
 import { flowChecks } from "../anomalies/flows";
 
 process.env.FIELD_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
@@ -60,7 +62,7 @@ beforeEach(() => {
       clinic: [{ id: "clinic-a", name: "Oak Clinic", address: "100 Main St", city: "Dallas", state: "TX", zip: "75201", phone: "2145550111" }],
       clinicPhoneNumber: [{ id: "num-a", clinicId: "clinic-a", e164: FROM, isDefault: true }],
       callRules: [{ clinicId: "clinic-a", timezone: "America/Chicago" }],
-      callCenterSettings: [{ id: "default", smsEnabled: true, marketingEnabled: true, smsFromNumber: FROM, telnyxMessagingProfileId: "mp-1" }],
+      callCenterSettings: [{ id: "default", smsEnabled: true, marketingEnabled: true, accountTextsEnabled: true, smsFromNumber: FROM, telnyxMessagingProfileId: "mp-1" }],
       customer: [{ id: "cust-1", clinicId: "clinic-a", firstName: "Pat", lastName: "Doe", phone: PAT, email: "pat@example.com" }],
     },
   });
@@ -309,9 +311,13 @@ test("no-show and late-cancel fees: made on the desk's mark, once per appointmen
   assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "cancel", apptBefore: later2, now: new Date("2026-12-10T20:00:00Z") })).created, false);
   assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "cancel", apptBefore: later2, now: new Date("2026-12-12T17:00:00Z") })).created, true);
   assert.equal(db.tables.noShowFee[1].kind, "late_cancel");
+  // A no-show marked before the appointment time, or a cancel recorded after it: no fee.
+  assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "noshow", apptBefore: new Date("2026-12-20T20:00:00Z"), now: clock })).created, false);
+  assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "cancel", apptBefore: new Date("2026-12-07T20:00:00Z"), now: clock })).created, false);
   // Paused at the clinic: none.
   db.tables.clinicFlowSettings.push({ clinicId: "clinic-a", pausedFlows: ["noshow_fee"], cardRequestDays: [] });
-  assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "noshow", apptBefore: new Date("2026-12-20T20:00:00Z"), now: clock })).created, false);
+  assert.equal((await feeAfterDesk({ clinicId: "clinic-a", leadId: "lead-1", userId: "u1", action: "noshow", apptBefore: new Date("2026-12-06T20:00:00Z"), now: clock })).created, false);
+  assert.equal(db.tables.noShowFee.length, 2);
 });
 
 test("a fee is charged only on approval, once; declines can be retried; a lost answer is looked up first", async () => {
@@ -425,4 +431,153 @@ test("unanswered texts: a patient texted and nobody answered within a business d
   // A person texted them back: answered.
   db.tables.smsMessage.push({ id: "out-1", direction: "out", kind: "test", purpose: "test", phone: PAT, body: "", status: "sent", sentById: "staff-1", createdAt: new Date("2026-12-11T18:00:00Z") });
   assert.equal((await check.run(new Date("2026-12-14T17:00:00Z"))).length, 0);
+});
+
+// ─────────────────────────────────────────────────────────────── review fixes
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("two admins approving the same unconfirmed fee at once: one charge, never two", async () => {
+  // The review's repro: B's request starts while A's is in flight, and B's
+  // Fortis lookup answers after A has charged.
+  db.tables.noShowFee.push({ id: "fee-u", clinicId: "clinic-a", leadId: "lead-1", customerId: "cust-1", apptAt: clock, kind: "no_show", amountCents: 10000, status: "unknown", attempts: 1, updatedAt: clock });
+  db.tables.paymentMethod.push({ id: "pm-1", customerId: "cust-1", isActive: true, isDefault: true, fortisAccountVaultId: "v1" });
+  let lookups = 0;
+  mock.method(payments, "findCharge", async () => {
+    const n = ++lookups;
+    await sleep(n === 1 ? 5 : 60);
+    return null;
+  });
+  const refs: string[] = [];
+  mock.method(payments, "charge", async (o: { amount: number; reference: string }) => {
+    refs.push(o.reference);
+    await sleep(10);
+    return { data: { id: `txn-${refs.length}`, amount: o.amount, status: "paid" as const, paymentMethod: "cc" as const }, reference: o.reference };
+  });
+  const a = decideFee({ feeId: "fee-u", action: "approve", userId: "admin-a", role: "SUPER_ADMIN", now: clock });
+  await sleep(1);
+  const b = decideFee({ feeId: "fee-u", action: "approve", userId: "admin-b", role: "SUPER_ADMIN", now: clock });
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.deepEqual(refs, [feeReference("fee-u", 2)], "charged once, as the second try");
+  assert.equal(db.tables.charge.length, 1);
+  assert.equal(db.tables.noShowFee[0].status, "charged");
+  assert.equal(db.tables.noShowFee[0].attempts, 2);
+  assert.deepEqual([ra.ok, rb.ok], [true, false]);
+  assert.equal(!rb.ok && rb.status, 409);
+});
+
+test("a fee stuck 'charging' can be checked in Fortis (no charge); a fresh one can't be touched", async () => {
+  db.tables.noShowFee.push({ id: "fee-c", clinicId: "clinic-a", leadId: "lead-9", customerId: "cust-1", apptAt: clock, kind: "no_show", amountCents: 10000, status: "charging", attempts: 1, updatedAt: clock });
+  const charge = mock.method(payments, "charge", async () => {
+    throw new Error("must not charge");
+  });
+  const find = mock.method(payments, "findCharge", async () => ({ id: "txn-found", amount: 10000, status: "paid" as const, paymentMethod: "cc" as const }));
+  const fresh = await decideFee({ feeId: "fee-c", action: "check", userId: "admin", role: "SUPER_ADMIN", now: new Date(clock.getTime() + 60_000) });
+  assert.equal(fresh.ok, false, "a charge may still be in flight");
+  assert.equal(find.mock.callCount(), 0);
+  const stale = await decideFee({ feeId: "fee-c", action: "check", userId: "admin", role: "SUPER_ADMIN", now: new Date(clock.getTime() + STUCK_CHARGING_MS + 60_000) });
+  assert.equal(stale.ok, true);
+  assert.equal(find.mock.calls[0].arguments[0], feeReference("fee-c", 1));
+  assert.equal(db.tables.noShowFee[0].status, "charged");
+  assert.equal(db.tables.charge.length, 1);
+  assert.equal(charge.mock.callCount(), 0);
+});
+
+test("the account-texts box after a STOP turns on account texts only; a win-back offer stays off", async () => {
+  consent({ appointments: true, marketing: true, billing: false });
+  await optOut(PAT, "STOP");
+  const r = await recordAccountConsent({ phone: PAT, source: "web:/pay", clinicId: "clinic-a", customerId: "cust-1", disclosure: "x", disclosureVersion: "v", ip: "1.2.3.4", userAgent: null });
+  assert.equal(r.changed, true);
+  const row = db.tables.smsConsent[0];
+  assert.deepEqual([row.billing, row.appointments, row.marketing, row.optedOutAt], [true, false, false, null]);
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+  const wb = await runWinBack(clock);
+  assert.equal(wb.texts, 0);
+  assert.equal(events("winback")[0].detail, "no_consent");
+  assert.equal(sent.length, 0);
+});
+
+test("START for a number that only agreed to account texts brings back only account texts", async () => {
+  consent({ appointments: false, marketing: false, billing: true });
+  await optOut(PAT, "STOP");
+  await optIn(PAT, "START");
+  const row = db.tables.smsConsent[0];
+  assert.deepEqual([row.billing, row.appointments, row.marketing, row.optedOutAt], [true, false, false, null]);
+  // A number we'd never seen still gets appointment texts on START.
+  await optIn("2145550199", "START");
+  assert.equal(db.tables.smsConsent.find((c) => c.phone === "2145550199")!.appointments, true);
+});
+
+test("account texts wait for their own switch, even with texting on", async () => {
+  consent({ billing: true });
+  db.tables.callCenterSettings[0].accountTextsEnabled = false;
+  assert.deepEqual(await paymentTexts({ customerId: "cust-1", clinicId: "clinic-a", source: "pay_link", fortisTransactionId: "tx-1", amountCents: 1000, at: clock }), {});
+  db.tables.flashReport.push({ id: "r1", clinicId: "clinic-a", day: "2026-12-07", userId: "u1" });
+  db.tables.flashConsult.push({ id: "fc1", reportId: "r1", customerId: "cust-1", status: "sold", firstName: "Pat", lastInitial: "D", position: 0 });
+  assert.equal((await runCardRequests(clock)).enrolled, 0);
+  assert.equal(events().length, 0);
+  assert.equal(sent.length, 0);
+});
+
+test("card requests skip sales older than the lookback; a paused clinic doesn't hold up the others", async () => {
+  db.tables.clinic.push({ id: "clinic-b", name: "Elm Clinic", isActive: true });
+  db.tables.callRules.push({ clinicId: "clinic-b", timezone: "America/Chicago" });
+  db.tables.customer.push({ id: "cust-2", clinicId: "clinic-b", firstName: "Lee", phone: "2145550124", isActive: true });
+  db.tables.smsConsent.push({ phone: "2145550124", appointments: false, marketing: false, billing: true, source: "web:/pay", optedOutAt: null, updatedAt: clock });
+  db.tables.flashReport.push({ id: "r-old", clinicId: "clinic-a", day: "2026-09-01", userId: "u1" }, { id: "r-b", clinicId: "clinic-b", day: "2026-12-07", userId: "u1" });
+  db.tables.flashConsult.push(
+    { id: "fc-old", reportId: "r-old", customerId: "cust-1", status: "sold", firstName: "Pat", lastInitial: "D", position: 0 },
+    { id: "fc-b", reportId: "r-b", customerId: "cust-2", status: "push", firstName: "Lee", lastInitial: "R", position: 0 },
+  );
+  const r = await runCardRequests(clock);
+  assert.equal(r.enrolled, 1, "the September sale is past the 60-day lookback");
+  assert.equal(db.tables.flowEnrollment[0].customerId, "cust-2");
+  // 300 due requests at a paused clinic don't take the batch from clinic-b's.
+  db.tables.clinicFlowSettings.push({ clinicId: "clinic-a", pausedFlows: ["card_request"], cardRequestDays: [] });
+  for (let i = 0; i < 300; i++) {
+    const at = new Date(clock.getTime() - 9 * DAY);
+    db.tables.flowEnrollment.push({ id: `p-${i}`, flow: "card_request", clinicId: "clinic-a", customerId: `x-${i}`, refKey: "push:x", startedAt: at, nextAt: at, status: "active", step: 1 });
+  }
+  later(2 * DAY);
+  const r2 = await runCardRequests(clock);
+  assert.equal(r2.sent, 1, "clinic-b's day-2 request still goes");
+});
+
+test("win-back keeps what the desk knew, never touches a lead with a call back ahead, and uses a plan's real end date", async () => {
+  consent({ marketing: true });
+  db.tables.lead.push({ id: "lead-w", clinicId: "clinic-a", phone: PAT, stage: "lost", lostReason: "Not interested", attempts: 3, priority: false, callbackAt: null, apptAt: null });
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+  await runWinBack(clock);
+  const before = db.tables.leadActivity.find((a) => a.leadId === "lead-w" && a.outcome === "winback")!;
+  assert.match(String(decryptField(before.note as string)), /^Before win-back: was lost; lost reason: Not interested; 3 tries\.$/);
+  assert.equal(db.tables.lead[0].stage, "new");
+
+  // The follow-up 30 days later: the desk set a call back for next week, so the lead is left alone.
+  db.tables.lead[0].stage = "nurture";
+  db.tables.lead[0].callbackAt = new Date(clock.getTime() + 37 * DAY);
+  later(30 * DAY);
+  const r = await runWinBack(clock);
+  assert.equal(r.onDesk, 0);
+  assert.equal(r.texts, 1, "the offer text still goes");
+  assert.equal(db.tables.lead[0].stage, "nurture");
+  assert.ok(db.tables.lead[0].callbackAt);
+
+  // An installment plan ends on its last item's date, not when its row last changed.
+  const items = JSON.stringify([
+    { id: "1", amount: 75000, date: "2026-10-01", status: "paid" },
+    { id: "2", amount: 75000, date: "2026-11-01", status: "paid" },
+  ]);
+  assert.equal(scheduleEndedAt({ paymentsJson: items, updatedAt: new Date("2026-12-05T00:00:00Z") }).toISOString(), "2026-11-01T00:00:00.000Z");
+  // Cancelled before its last item: when it was cancelled.
+  assert.equal(scheduleEndedAt({ paymentsJson: items, updatedAt: new Date("2026-10-15T00:00:00Z") }).toISOString(), "2026-10-15T00:00:00.000Z");
+});
+
+test("afterResponse runs the work right away outside a request, and never throws", async () => {
+  assert.equal(await afterResponse("t", async () => 7), 7);
+  assert.equal(
+    await afterResponse("t", async () => {
+      throw new Error("boom");
+    }),
+    null,
+  );
 });

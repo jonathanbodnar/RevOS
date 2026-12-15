@@ -10,6 +10,7 @@ import { calcFee } from "@/lib/fees";
 import { recordFailedCharge } from "@/lib/failed-charge";
 import { recordProcessorCharge } from "@/lib/charge-record";
 import { paymentTexts } from "@/lib/flows/billing-texts";
+import { afterResponse } from "@/lib/flows/send";
 
 const Body = z.object({
   paymentMethodId: z.string().min(1),
@@ -188,8 +189,10 @@ export async function POST(
     metadata: { baseCents: cents, totalCents },
   });
 
-  // The welcome text (their first payment) or a receipt; never fails this.
-  await paymentTexts({ customerId: customer.id, clinicId, source: "clinic_charge", chargeId: charge.id, amountCents: charge.amountCents });
+  // The welcome text (their first payment) or a receipt, after the response
+  // (this never waits on texting, and never fails).
+  const paid = { customerId: customer.id, chargeId: charge.id, amountCents: charge.amountCents };
+  await afterResponse("clinic charge texts", () => paymentTexts({ ...paid, clinicId, source: "clinic_charge" }));
 
   return NextResponse.json({ data: { id: charge.id } }, { status: 201 });
 }

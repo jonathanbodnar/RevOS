@@ -15,6 +15,11 @@ on:
     - cron: "7 * * * *"
   workflow_dispatch: {}
 
+# One run at a time: a slow run finishes before the next one starts.
+concurrency:
+  group: flows-cron
+  cancel-in-progress: false
+
 jobs:
   flows:
     runs-on: ubuntu-latest

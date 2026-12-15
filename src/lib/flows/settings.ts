@@ -36,6 +36,7 @@ export const FLOW_HELP: Record<FlowKey, string> = {
 export const FLOW_DEFAULTS = {
   preChargeDays: 3,
   cardRequestDays: [0, 2, 5, 10],
+  cardRequestLookbackDays: 60,
   lateCancelHours: 24,
   noShowFeeCents: 10000,
   winBackDays: 30,
@@ -50,6 +51,7 @@ export type FlowSettingsRow = {
   templatesJson: string | null;
   preChargeDays: number | null;
   cardRequestDays: number[];
+  cardRequestLookbackDays: number | null;
   lateCancelHours: number | null;
   noShowFeeCents: number | null;
   winBackDays: number | null;
@@ -88,6 +90,7 @@ export function resolveFlowSettings(row: Partial<FlowSettingsRow> | null | undef
   return {
     preChargeDays: row?.preChargeDays ?? FLOW_DEFAULTS.preChargeDays,
     cardRequestDays: days.length ? [...days].sort((a, b) => a - b) : FLOW_DEFAULTS.cardRequestDays,
+    cardRequestLookbackDays: row?.cardRequestLookbackDays ?? FLOW_DEFAULTS.cardRequestLookbackDays,
     lateCancelHours: row?.lateCancelHours ?? FLOW_DEFAULTS.lateCancelHours,
     noShowFeeCents: row?.noShowFeeCents ?? FLOW_DEFAULTS.noShowFeeCents,
     winBackDays: row?.winBackDays ?? FLOW_DEFAULTS.winBackDays,
@@ -115,6 +118,7 @@ export const FlowSettingsInput = z
     templates: z.partialRecord(z.enum(TEMPLATE_KEYS), z.string().max(600).nullable()).optional(),
     preChargeDays: z.number().int().min(1).max(14).nullable().optional(),
     cardRequestDays: z.array(z.number().int().min(0).max(60)).max(8).optional(),
+    cardRequestLookbackDays: z.number().int().min(1).max(365).nullable().optional(),
     lateCancelHours: z.number().int().min(1).max(168).nullable().optional(),
     noShowFeeCents: z.number().int().min(100).max(50000).nullable().optional(),
     winBackDays: z.number().int().min(7).max(365).nullable().optional(),

@@ -4,7 +4,7 @@ import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { loadTextingSettings } from "@/lib/texting/send";
 import { pushList } from "@/lib/flows/push";
-import { FEE_KIND_LABEL, FEE_STATUS_LABEL } from "@/lib/flows/noshow";
+import { canCheckFee, FEE_KIND_LABEL, FEE_STATUS_LABEL } from "@/lib/flows/noshow";
 import { FLOW_HELP, FLOW_KEYS, FLOW_LABEL, isFlowKey } from "@/lib/flows/settings";
 import { FlowsClient, type FlowsData } from "./flows-client";
 
@@ -107,6 +107,7 @@ export default async function FlowsPage() {
       status: f.status,
       statusLabel: FEE_STATUS_LABEL[f.status] ?? f.status,
       error: f.error,
+      canCheck: canCheckFee(f, now),
     })),
     events: events.map((e) => ({
       id: e.id,

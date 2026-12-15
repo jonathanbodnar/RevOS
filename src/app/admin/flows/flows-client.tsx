@@ -43,6 +43,8 @@ export type FlowsData = {
     status: string;
     statusLabel: string;
     error: string | null;
+    /** An unconfirmed try, or one stuck "charging": it can be looked up in Fortis. */
+    canCheck: boolean;
   }[];
   events: { id: string; flow: string; status: string; detail: string | null; at: string; name: string; clinic: string }[];
 };
@@ -109,7 +111,7 @@ export function FlowsClient({ data }: { data: FlowsData }) {
     }
   }
 
-  async function decide(feeId: string, action: "approve" | "waive") {
+  async function decide(feeId: string, action: "approve" | "waive" | "check") {
     if (action === "approve" && !window.confirm("Charge this fee to the card on file now?")) return;
     setBusy(feeId);
     setError(null);
@@ -327,7 +329,7 @@ export function FlowsClient({ data }: { data: FlowsData }) {
   );
 }
 
-function FeeTable({ fees, busy, onDecide }: { fees: FlowsData["fees"]; busy: string | null; onDecide: (id: string, a: "approve" | "waive") => void }) {
+function FeeTable({ fees, busy, onDecide }: { fees: FlowsData["fees"]; busy: string | null; onDecide: (id: string, a: "approve" | "waive" | "check") => void }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -343,7 +345,7 @@ function FeeTable({ fees, busy, onDecide }: { fees: FlowsData["fees"]; busy: str
         </thead>
         <tbody>
           {fees.map((f) => {
-            const canDecide = f.status === "pending" || f.status === "declined" || f.status === "unknown";
+            const canDecide = f.status === "pending" || f.status === "declined";
             return (
               <tr key={f.id} className="border-t border-slate-100 align-top">
                 <td className="py-2 pr-3 text-slate-800">
@@ -363,14 +365,17 @@ function FeeTable({ fees, busy, onDecide }: { fees: FlowsData["fees"]; busy: str
                   {canDecide && (
                     <>
                       <button className="btn-primary !py-1 text-xs" disabled={busy === f.id || !f.customerId} onClick={() => onDecide(f.id, "approve")}>
-                        {f.status === "unknown" ? "Check and charge" : "Approve and charge"}
+                        Approve and charge
                       </button>{" "}
-                      {f.status !== "unknown" && (
-                        <button className="btn-secondary !py-1 text-xs" disabled={busy === f.id} onClick={() => onDecide(f.id, "waive")}>
-                          Waive
-                        </button>
-                      )}
+                      <button className="btn-secondary !py-1 text-xs" disabled={busy === f.id} onClick={() => onDecide(f.id, "waive")}>
+                        Waive
+                      </button>
                     </>
+                  )}
+                  {f.canCheck && (
+                    <button className="btn-secondary !py-1 text-xs" disabled={busy === f.id} onClick={() => onDecide(f.id, "check")}>
+                      Check in Fortis
+                    </button>
                   )}
                 </td>
               </tr>

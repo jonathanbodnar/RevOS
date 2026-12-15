@@ -8,9 +8,9 @@ import { requireStringParams } from "@/lib/route-params";
 import { usMobile } from "@/lib/phone";
 import { clientIp } from "@/lib/rate-limit";
 import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
-import { recordAccountConsent } from "@/lib/texting/consent";
+import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
 import { afterCardSaved } from "@/lib/flows/billing-texts";
-import { safely } from "@/lib/flows/send";
+import { afterResponse, safely } from "@/lib/flows/send";
 
 const Body = z.object({
   // The Fortis account vault id from the tokenization intention.
@@ -87,7 +87,7 @@ export async function POST(
     await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId });
     const textPhone = customer.phone ? usMobile(customer.phone) : null;
     if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
-      await safely("save-card text consent", () =>
+      const consent = await safely("save-card text consent", () =>
         recordAccountConsent({
           phone: textPhone,
           source: "web:/pay/save-card",
@@ -99,6 +99,10 @@ export async function POST(
           userAgent: req.headers.get("user-agent"),
         }),
       );
+      // The opt-in confirmation goes after the response (never waits on texting).
+      if (consent?.changed) {
+        await afterResponse("save-card opt-in text", () => accountOptInText({ phone: textPhone, clinicId: sess.clinicId, customerId: customer.id }));
+      }
     }
     return NextResponse.json({ ok: true });
   } catch (e) {

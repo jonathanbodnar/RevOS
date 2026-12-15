@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { logAudit } from "@/lib/audit";
 import { runBilling } from "@/lib/billing";
 import { billingRunTexts } from "@/lib/flows/billing-texts";
+import { afterResponse } from "@/lib/flows/send";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -31,9 +32,11 @@ export async function GET(req: Request) {
   const dryRun = new URL(req.url).searchParams.get("dryRun") === "1";
 
   const summary = await runBilling({ dryRun });
-  // Receipts and card-declined texts (src/lib/flows/), after billing is done;
-  // they only read its results and never fail the run.
-  const texts = dryRun ? null : await billingRunTexts(summary.results);
+  // Receipts and card-declined texts (src/lib/flows/) go after the response,
+  // so this request keeps billing's own time budget; they only read its
+  // results and never fail the run ("deferred" here; counts in tests).
+  const results = summary.results;
+  const texts = dryRun ? null : await afterResponse("billing run texts", () => billingRunTexts(results));
 
   await logAudit({
     actorId: null,
