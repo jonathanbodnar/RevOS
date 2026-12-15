@@ -27,15 +27,25 @@ tab).
 
 1. Pick the status words the sheet uses (below), then **Make a sync key** and
    copy it. RevOS shows the key once.
-2. Open the clinic's Google Sheet, then **Extensions → Apps Script**.
-3. Select everything in **Code.gs**, paste the script from the card over it,
-   and click **Save**.
-4. Close Apps Script and reload the sheet. A **RevOS** menu appears.
-5. **RevOS → Connect…**, paste the key, and allow the permissions Google asks
-   for (the first time only).
-6. **RevOS → Set up status column**.
-7. **RevOS → Turn on automatic sync**. It syncs right away, then every 5
-   minutes. **Sync now** syncs any time and shows what it did.
+2. Open the clinic's Google Sheet. If its name has an **.XLSX** badge, use
+   **File → Save as Google Sheets** first and work in the new copy: Apps
+   Script doesn't run on Excel files.
+3. **Extensions → Apps Script**. In **Code.gs**, select everything and delete
+   it (including Google's `function myFunction() {}`), paste the script from
+   the card into the empty file, and click **Save**. A red error after saving
+   means the paste was cut short.
+4. In the editor's bar, **revosSetup** is picked (it's the first function).
+   Click **Run**. The first time, Google asks for permission: Review
+   permissions, your account, **Advanced → Go to … (unsafe) → Allow**.
+5. Switch to the sheet's tab and paste the key. Setup connects, sets up the
+   status column and turns on automatic sync: it syncs right away, then every
+   5 minutes. It doesn't need the RevOS menu, which shows after the next
+   reload (**Sync now** syncs any time and shows what it did).
+
+If setup says the script "isn't attached to a sheet", it was pasted into a
+project made at script.google.com: open Apps Script from the sheet's own
+**Extensions** menu instead. The script asks only for this spreadsheet
+(`@OnlyCurrentDoc`), outside requests (RevOS) and its own triggers.
 
 The card then shows the sheet's name (a link to it), the last push and pull,
 how many leads are linked to a row, and the last error.
