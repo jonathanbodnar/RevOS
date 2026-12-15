@@ -1449,7 +1449,7 @@ model CancellationRequest {
   receivedAt      DateTime  @default(now())
   /// Free text, encrypted.
   notes           String?
-  /// open | save_attempt | decided | closed
+  /// open | save_attempt | deciding (claimed, billing being stopped) | decided | closed
   status          String    @default("open")
   /// cancelled | kept (set when decided)
   outcome         String?

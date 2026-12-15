@@ -116,7 +116,7 @@ export async function POST(
     // A cancel request still waiting for a decision goes with the patient;
     // decided ones stay where they happened (the churn report counts them there).
     await tx.cancellationRequest.updateMany({
-      where: { customerId: { equals: id }, status: { in: ["open", "save_attempt"] } },
+      where: { customerId: { equals: id }, status: { in: ["open", "save_attempt", "deciding"] } },
       data,
     });
     // Provider assignments reference the OLD clinic's providers, who have no

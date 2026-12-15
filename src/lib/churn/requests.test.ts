@@ -225,6 +225,68 @@ test("two people deciding at once: the second gets a 409 and changes nothing", a
   const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "full", refundCents: null }, staff, NOW);
   assert.equal(!out.ok && out.status, 409);
   assert.equal(db.rows("cancellationRequest")[0].outcome, "kept", "the other decision stands");
+  assert.equal(db.rows("subscription", { id: "s1" })[0].status, "active", "billing wasn't touched: the claim failed first");
+});
+
+test("the decision is claimed before billing stops, and only the claimer stops it", async () => {
+  setup();
+  const res = await forward();
+  assert.ok(res.ok);
+  const seen: Row[] = [];
+  const subs = Reflect.get(prisma, "subscription") as { update: (a: unknown) => Promise<unknown> };
+  const stop = subs.update;
+  Reflect.set(subs, "update", async (a: unknown) => {
+    seen.push({ ...db.rows("cancellationRequest")[0] });
+    return stop(a);
+  });
+  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "partial", refundCents: 5000 }, staff, NOW);
+  assert.ok(out.ok);
+  assert.deepEqual([seen[0].status, seen[0].decidedById], ["deciding", "lisa"], "claimed while billing stopped");
+  assert.equal(db.rows("cancellationRequest")[0].status, "decided");
+});
+
+test("someone else's fresh claim refuses the decision; a claim over 10 minutes old can be taken over", async () => {
+  setup();
+  const res = await forward();
+  assert.ok(res.ok);
+  const claimedBy = (minutesAgo: number) =>
+    (db.tables.cancellationRequest[0] = {
+      ...db.tables.cancellationRequest[0],
+      status: "deciding",
+      decidedById: "someone",
+      decidedAt: new Date(NOW.getTime() - minutesAgo * 60_000),
+    });
+  const decision = { outcome: "cancelled" as const, plans: ["subscription:s1", "schedule:p1"], refundDecision: "none" as const, refundCents: null };
+
+  claimedBy(2);
+  const busy = await decideCancelRequest(res.id, decision, staff, NOW);
+  assert.equal(!busy.ok && busy.status, 409);
+  assert.match(!busy.ok ? busy.error : "", /Someone is deciding/);
+  assert.equal(db.rows("subscription", { id: "s1" })[0].status, "active");
+  assert.equal(!(await startSaveAttempt(res.id, staff, NOW)).ok, true, "no save attempt while it's being decided");
+
+  claimedBy(11);
+  const taken = await decideCancelRequest(res.id, decision, staff, NOW);
+  assert.ok(taken.ok);
+  const req = db.rows("cancellationRequest")[0];
+  assert.deepEqual([req.status, req.outcome, req.decidedById], ["closed", "cancelled", "lisa"]);
+  assert.equal(db.rows("subscription", { id: "s1" })[0].status, "cancelled");
+});
+
+test("if the claim is taken over mid-decision, this decision's outcome isn't written", async () => {
+  setup();
+  const res = await forward();
+  assert.ok(res.ok);
+  const subs = Reflect.get(prisma, "subscription") as { update: (a: unknown) => Promise<unknown> };
+  const stop = subs.update;
+  Reflect.set(subs, "update", async (a: unknown) => {
+    db.tables.cancellationRequest[0] = { ...db.tables.cancellationRequest[0], decidedById: "someone", decidedAt: new Date(NOW.getTime() + 1) };
+    return stop(a);
+  });
+  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "full", refundCents: null }, staff, NOW);
+  assert.equal(!out.ok && out.status, 409);
+  const req = db.rows("cancellationRequest")[0];
+  assert.deepEqual([req.status, req.decidedById, req.outcome ?? null], ["deciding", "someone", null]);
 });
 
 test("if billing won't stop for a plan, the request stays open and says so", async () => {
@@ -232,14 +294,36 @@ test("if billing won't stop for a plan, the request stays open and says so", asy
   const res = await forward();
   assert.ok(res.ok);
   const schedules = Reflect.get(prisma, "paymentSchedule") as { update: unknown };
+  const stop = schedules.update;
   Reflect.set(schedules, "update", async () => {
     throw new Error("LunarPay didn't confirm the cancel.");
   });
-  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1", "schedule:p1"], refundDecision: "none", refundCents: null }, staff, NOW);
+  const decision = { outcome: "cancelled" as const, plans: ["subscription:s1", "schedule:p1"], refundDecision: "none" as const, refundCents: null };
+  const out = await decideCancelRequest(res.id, decision, staff, NOW);
   assert.equal(!out.ok && out.status, 502);
   assert.match(!out.ok ? out.error : "", /LunarPay didn't confirm the cancel\. The request is still open/);
   const req = db.rows("cancellationRequest")[0];
-  assert.equal(req.status, "open");
+  assert.deepEqual([req.status, req.decidedById, req.decidedAt], ["open", null, null], "the claim is given back");
   assert.deepEqual(req.cancelledPlans, ["subscription:s1"], "what did stop is remembered");
   assert.equal(db.rows("customer", { id: "c1" })[0].isActive, true);
+
+  // Decided again once LunarPay answers.
+  Reflect.set(schedules, "update", stop);
+  const again = await decideCancelRequest(res.id, decision, staff, NOW);
+  assert.ok(again.ok);
+  assert.deepEqual(db.rows("cancellationRequest")[0].cancelledPlans, ["subscription:s1", "schedule:p1"]);
+});
+
+test("a failed decision after a save attempt goes back to save attempt", async () => {
+  setup();
+  const res = await forward();
+  assert.ok(res.ok);
+  assert.ok((await startSaveAttempt(res.id, staff, NOW)).ok);
+  const subs = Reflect.get(prisma, "subscription") as { update: unknown };
+  Reflect.set(subs, "update", async () => {
+    throw new Error("LunarPay didn't confirm the cancel.");
+  });
+  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "none", refundCents: null }, staff, NOW);
+  assert.equal(!out.ok && out.status, 502);
+  assert.equal(db.rows("cancellationRequest")[0].status, "save_attempt");
 });

@@ -71,7 +71,7 @@ test("moving a patient keeps all history together and clears old provider assign
     // Only requests still waiting for a decision move; decided ones stay put.
     cancellationRequest: { updateMany: async (args: unknown) => {
       assert.deepEqual(args, {
-        where: { customerId: { equals: "customer-1" }, status: { in: ["open", "save_attempt"] } },
+        where: { customerId: { equals: "customer-1" }, status: { in: ["open", "save_attempt", "deciding"] } },
         data: { clinicId: "new-clinic" },
       });
       updated.push("cancelRequests");

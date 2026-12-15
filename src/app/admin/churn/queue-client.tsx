@@ -164,7 +164,7 @@ export function CancelQueue({ rows, clinics }: { rows: QueueRow[]; clinics: Clin
                         Save attempt
                       </button>
                     )}
-                    {(r.status === "open" || r.status === "save_attempt") && (
+                    {(r.status === "open" || r.status === "save_attempt" || r.status === "deciding") && (
                       <button
                         className="btn-primary text-xs px-2 py-1"
                         disabled={busy === r.id}

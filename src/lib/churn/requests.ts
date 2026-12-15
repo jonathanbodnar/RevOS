@@ -37,10 +37,21 @@ export type Actor = { id: string; role: string };
 type Failure = { ok: false; status: number; error: string; requestId?: string };
 type Ok<T> = { ok: true } & T;
 
-const isUndecided = (s: string) => (UNDECIDED as readonly string[]).includes(s);
-/** Writes that decide a request only land while it's still undecided. */
-const stillUndecided = (id: string) => ({ id, status: { in: [...UNDECIDED] } });
+/** Waiting for a decision and nobody is deciding it. */
+const AWAITING = ["open", "save_attempt"];
+/** A "deciding" claim this old was abandoned (a crash mid-decision): it can be claimed again. */
+export const DECIDING_STALE_MS = 10 * 60_000;
+const staleBefore = (now: Date) => new Date(now.getTime() - DECIDING_STALE_MS);
+function claimable(req: { status: string; decidedAt: Date | null }, now: Date): boolean {
+  if (AWAITING.includes(req.status)) return true;
+  return req.status === "deciding" && !!req.decidedAt && req.decidedAt < staleBefore(now);
+}
+const claimableWhere = (id: string, now: Date) => ({
+  id,
+  OR: [{ status: { in: AWAITING } }, { status: "deciding", decidedAt: { lt: staleBefore(now) } }],
+});
 const LOST_RACE: Failure = { ok: false, status: 409, error: "Someone else decided this request just now. Reload to see it." };
+const BEING_DECIDED: Failure = { ok: false, status: 409, error: "Someone is deciding this request right now. Reload in a minute." };
 
 /** One dated line for the notes ("12/15: …"), appended to what's there. */
 function appendNote(stored: string | null, line: string, day: string): string | null {
@@ -149,7 +160,9 @@ export async function updateCancelRequest(
 export async function startSaveAttempt(id: string, actor: Actor, now: Date): Promise<Ok<{ leadId: string }> | Failure> {
   const req = await prisma.cancellationRequest.findUnique({ where: { id } });
   if (!req) return { ok: false, status: 404, error: "Cancel request not found." };
-  if (!isUndecided(req.status)) return { ok: false, status: 409, error: "This request is already decided." };
+  if (!AWAITING.includes(req.status)) {
+    return { ok: false, status: 409, error: req.status === "deciding" ? BEING_DECIDED.error : "This request is already decided." };
+  }
   if (!req.clinicId) return { ok: false, status: 409, error: "This patient has no clinic, so there's no call desk to put them on." };
   const customer = await prisma.customer.findUnique({
     where: { id: req.customerId },
@@ -245,7 +258,9 @@ export async function decideCancelRequest(
 ): Promise<Ok<{ status: RequestStatus; inactive: InactiveOutcome | null; cancelled: number }> | Failure> {
   const req = await prisma.cancellationRequest.findUnique({ where: { id } });
   if (!req) return { ok: false, status: 404, error: "Cancel request not found." };
-  if (!isUndecided(req.status)) return { ok: false, status: 409, error: "This request is already decided." };
+  if (!claimable(req, now)) {
+    return req.status === "deciding" ? BEING_DECIDED : { ok: false, status: 409, error: "This request is already decided." };
+  }
   const day = now.toISOString().slice(0, 10);
   let notes = req.notes;
   try {
@@ -255,9 +270,39 @@ export async function decideCancelRequest(
   }
   const notice = input.writtenNoticeOn !== undefined ? { writtenNoticeOn: input.writtenNoticeOn } : {};
 
+  // Check the input before claiming, so a refused decision changes nothing.
+  let picked: { ref: PlanRef; plan: { id: string; processor: string } }[] = [];
+  if (input.outcome === "cancelled") {
+    if (!input.refundDecision) return { ok: false, status: 400, error: "Pick a refund decision." };
+    if (input.refundDecision === "partial" && !(input.refundCents && input.refundCents > 0)) {
+      return { ok: false, status: 400, error: "Enter the partial refund amount." };
+    }
+    const [subs, schedules] = await Promise.all([
+      prisma.subscription.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
+      prisma.paymentSchedule.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
+    ]);
+    // Only this patient's plans that are still active count.
+    picked = [...new Set(input.plans)]
+      .map(parsePlanRef)
+      .filter((p): p is NonNullable<typeof p> => !!p)
+      .map((p) => ({ ref: p, plan: (p.kind === "subscription" ? subs : schedules).find((x) => x.id === p.id) }))
+      .filter((x): x is { ref: PlanRef; plan: { id: string; processor: string } } => !!x.plan);
+    if (!picked.length && subs.length + schedules.length > 0) {
+      return { ok: false, status: 400, error: "Pick the plans to stop. To leave billing running, choose Keep." };
+    }
+  }
+
+  // Claim it before touching billing: only the claimer stops plans, so the
+  // record can never say "kept" while someone else stopped billing.
+  const claim = { status: "deciding", decidedById: actor.id, decidedAt: now };
+  const claimed = await prisma.cancellationRequest.updateMany({ where: claimableWhere(id, now), data: claim });
+  if (claimed.count === 0) return LOST_RACE;
+  /** Later writes land only while this claim still holds. */
+  const ours = { id, ...claim };
+
   if (input.outcome === "kept") {
     const kept = await prisma.cancellationRequest.updateMany({
-      where: stillUndecided(id),
+      where: ours,
       data: {
         ...notice,
         notes,
@@ -283,24 +328,6 @@ export async function decideCancelRequest(
     return { ok: true, status: "closed", inactive: null, cancelled: 0 };
   }
 
-  if (!input.refundDecision) return { ok: false, status: 400, error: "Pick a refund decision." };
-  if (input.refundDecision === "partial" && !(input.refundCents && input.refundCents > 0)) {
-    return { ok: false, status: 400, error: "Enter the partial refund amount." };
-  }
-
-  const [subs, schedules] = await Promise.all([
-    prisma.subscription.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
-    prisma.paymentSchedule.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
-  ]);
-  // Only this patient's plans that are still active count.
-  const picked = [...new Set(input.plans)]
-    .map(parsePlanRef)
-    .filter((p): p is NonNullable<typeof p> => !!p)
-    .map((p) => ({ ref: p, plan: (p.kind === "subscription" ? subs : schedules).find((x) => x.id === p.id) }))
-    .filter((x): x is { ref: PlanRef; plan: { id: string; processor: string } } => !!x.plan);
-  if (!picked.length && subs.length + schedules.length > 0) {
-    return { ok: false, status: 400, error: "Pick the plans to stop. To leave billing running, choose Keep." };
-  }
   const done: string[] = [];
   const errors: string[] = [];
   for (const { ref: p, plan } of picked) {
@@ -324,7 +351,18 @@ export async function decideCancelRequest(
   const cancelledPlans = [...new Set([...req.cancelledPlans, ...done])];
 
   if (errors.length) {
-    await prisma.cancellationRequest.updateMany({ where: stillUndecided(id), data: { cancelledPlans, notes, ...notice } });
+    // Give the claim back so the request can be decided again.
+    await prisma.cancellationRequest.updateMany({
+      where: ours,
+      data: {
+        status: req.saveAttemptAt ? "save_attempt" : "open",
+        decidedById: null,
+        decidedAt: null,
+        cancelledPlans,
+        notes,
+        ...notice,
+      },
+    });
     await logAudit({
       actorId: actor.id,
       actorRole: actor.role,
@@ -342,9 +380,8 @@ export async function decideCancelRequest(
   }
 
   const status: RequestStatus = input.refundDecision === "none" ? "closed" : "decided";
-  // Only if nobody decided it meanwhile (the plans stopped either way).
   const saved = await prisma.cancellationRequest.updateMany({
-    where: stillUndecided(id),
+    where: ours,
     data: {
       ...notice,
       notes,

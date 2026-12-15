@@ -23,16 +23,18 @@ export const CANCEL_CHANNEL_LABEL: Record<CancelChannel, string> = {
   clinic: "Clinic",
 };
 
-export const REQUEST_STATUSES = ["open", "save_attempt", "decided", "closed"] as const;
+/** "deciding": someone has claimed it and is stopping billing right now. */
+export const REQUEST_STATUSES = ["open", "save_attempt", "deciding", "decided", "closed"] as const;
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 export const REQUEST_STATUS_LABEL: Record<RequestStatus, string> = {
   open: "Open",
   save_attempt: "Save attempt",
+  deciding: "Being decided",
   decided: "Refund to issue",
   closed: "Closed",
 };
-/** Still waiting for a decision. */
-export const UNDECIDED: readonly RequestStatus[] = ["open", "save_attempt"];
+/** Still waiting for a decision (including one being made right now). */
+export const UNDECIDED: readonly RequestStatus[] = ["open", "save_attempt", "deciding"];
 
 export const OUTCOMES = ["cancelled", "kept"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
