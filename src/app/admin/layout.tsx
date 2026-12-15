@@ -29,6 +29,7 @@ export default async function AdminLayout({
         { href: "/admin/subscriptions", label: "Recurring revenue", icon: "refresh" },
         { href: "/admin/churn", label: "Cancellations", icon: "list" },
         { href: "/admin/anomalies", label: "Anomalies", icon: "target" },
+        { href: "/admin/flows", label: "Flows", icon: "refresh" },
         { href: "/admin/reports", label: "Reports", icon: "receipt" },
         { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
         { href: "/admin/kpis", label: "KPIs", icon: "target" },

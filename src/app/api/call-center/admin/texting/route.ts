@@ -13,6 +13,8 @@ export const dynamic = "force-dynamic";
 const Body = z.object({
   smsEnabled: z.boolean().optional(),
   marketingEnabled: z.boolean().optional(),
+  /** Account texts (welcome, receipts, reminders, card texts): off until the Telnyx campaign lists them. */
+  accountTextsEnabled: z.boolean().optional(),
   smsFromNumber: z.string().max(20).nullable().optional(),
   /** Empty or null = the default HELP reply. */
   smsHelpText: z.string().max(400).nullable().optional(),
@@ -53,7 +55,13 @@ export async function PUT(req: Request) {
     targetType: "CallCenterSettings",
     targetId: "default",
     metadata: res.ok
-      ? { changed: res.changed, smsEnabled: settings.smsEnabled, marketingEnabled: settings.marketingEnabled, fromNumber: settings.smsFromNumber }
+      ? {
+          changed: res.changed,
+          smsEnabled: settings.smsEnabled,
+          marketingEnabled: settings.marketingEnabled,
+          accountTextsEnabled: settings.accountTextsEnabled,
+          fromNumber: settings.smsFromNumber,
+        }
       : { error: res.error, asked: Object.keys(patch) },
   });
   if (!res.ok) return bad(res.error, 409);

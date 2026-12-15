@@ -15,6 +15,7 @@
  *    impersonation), or any admin path.
  */
 import { churnChecks } from "./churn";
+import { flowChecks } from "./flows";
 import type { AnomalyCheck } from "./types";
 
-export const allChecks: AnomalyCheck[] = [...churnChecks];
+export const allChecks: AnomalyCheck[] = [...churnChecks, ...flowChecks];

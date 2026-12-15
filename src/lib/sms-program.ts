@@ -48,6 +48,21 @@ export const APPOINTMENT_DISCLOSURE = `${APPOINTMENT_DISCLOSURE_BODY} ${POLICIES
 export const MARKETING_DISCLOSURE = `${MARKETING_DISCLOSURE_BODY} ${POLICIES}`;
 
 /**
+ * Account texts: Premier Wellness as the patient's billing partner (the
+ * welcome at the sale, receipts, a reminder before each plan payment, and
+ * card-update requests; src/lib/flows/). Informational, with their own box
+ * and version on the pay page, the save-card page and the web form. The
+ * Telnyx campaign has to list them before texting is switched on for them.
+ */
+export const ACCOUNT_DISCLOSURE_VERSION = "2026-12-16";
+export const ACCOUNT_FREQUENCY = "usually 1 to 4 texts a month";
+export const ACCOUNT_DISCLOSURE_BODY =
+  `I agree to receive account texts from ${BRAND} about my plan, such as a welcome, receipts, payment reminders ` +
+  "and card updates, at the number provided. Message frequency varies. Msg & data rates may apply. " +
+  "Reply HELP for help or STOP to opt out at any time. Consent is not a condition of purchase.";
+export const ACCOUNT_DISCLOSURE = `${ACCOUNT_DISCLOSURE_BODY} ${POLICIES}`;
+
+/**
  * The spoken opt-in the scheduler reads on a booking call, word for word, as
  * approved in the Telnyx campaign. The desk shows it verbatim and the consent
  * record keeps the script and its version. A yes covers appointment texts

@@ -189,6 +189,10 @@ export const OUTCOME_LABEL: Record<string, string> = {
   sms_stop: "Replied STOP (no more texts)",
   sms_start: "Replied START (texts back on)",
   texts_ok: "Agreed to texts (script read)",
+  // The automated flows (src/lib/flows/).
+  winback: "Win-back: plan ended, back on the list",
+  winback_followup: "Win-back: follow-up",
+  fee_pending: "Fee waiting for approval",
 };
 
 export type OutcomeButton = {

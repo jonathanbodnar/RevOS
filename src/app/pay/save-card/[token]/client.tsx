@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { trackPublic } from "@/components/public/track";
+import { ACCOUNT_DISCLOSURE_BODY, ACCOUNT_DISCLOSURE_VERSION, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
 
 interface FortisElementsSDK {
   create(params: {
@@ -15,13 +17,27 @@ interface FortisElementsSDK {
   submit(): void;
 }
 
-export function SaveCardClient({ token }: { token: string }) {
+export function SaveCardClient({
+  token,
+  sessionId,
+  phoneLast4,
+}: {
+  token: string;
+  /** The checkout session's id (telemetry only, never the token). */
+  sessionId: string;
+  /** The last 4 of the mobile number on file, when there is one: the account-texts box is for that number. */
+  phoneLast4: string | null;
+}) {
   const [status, setStatus] = useState<
     "loading" | "ready" | "saving" | "done" | "error" | "sdk-missing"
   >("loading");
   const [error, setError] = useState<string | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const elementsRef = useRef<FortisElementsSDK | null>(null);
+  // The optional "text me about my plan" box; read when the card is submitted.
+  const [accountTexts, setAccountTexts] = useState(false);
+  const textsRef = useRef(false);
+  textsRef.current = accountTexts;
 
   useEffect(() => {
     let cancelled = false;
@@ -73,6 +89,7 @@ export function SaveCardClient({ token }: { token: string }) {
                 expMonth: expDate?.slice(0, 2),
                 expYear: expDate?.slice(2),
                 nameHolder,
+                ...(textsRef.current ? { accountTexts: true, accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION } : {}),
               }),
             });
             const body = (await saveRes.json().catch(() => ({}))) as {
@@ -199,6 +216,30 @@ export function SaveCardClient({ token }: { token: string }) {
         <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-md p-3">
           {error}
         </div>
+      )}
+      {phoneLast4 && (status === "ready" || status === "error") && (
+        <label className="flex items-start gap-2 text-xs text-slate-600">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={accountTexts}
+            onChange={(e) => {
+              setAccountTexts(e.target.checked);
+              trackPublic({ action: "ui.save_card.texts_toggle", session: sessionId, checked: e.target.checked });
+            }}
+          />
+          <span>
+            Text me at the number ending in {phoneLast4}. {ACCOUNT_DISCLOSURE_BODY} See our{" "}
+            <a className="underline" href={PRIVACY_PATH} target="_blank" rel="noreferrer">
+              Privacy Policy
+            </a>{" "}
+            and{" "}
+            <a className="underline" href={TERMS_PATH} target="_blank" rel="noreferrer">
+              Terms
+            </a>
+            .
+          </span>
+        </label>
       )}
       <div
         className={

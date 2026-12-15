@@ -91,6 +91,8 @@ type Detail = {
   source: string | null;
   leadSource: string | null;
   sourceStatus: string | null;
+  /** A former patient the win-back flow put back on the list. */
+  winBack?: boolean;
   customer: { id: string; name: string } | null;
   callsLast24h: number;
   texts: TextsState;
@@ -99,6 +101,8 @@ type Detail = {
 type Desk = {
   day: string;
   rules: CallRulesConfig;
+  /** The clinic's call script (Admin → Flows), if it has one. */
+  script?: string | null;
   plan: { off: boolean; offReason?: string; sections: Section[]; total: number; done: number; held: number; freshToday: number };
   leads: Record<string, Summary>;
   current: { leadId: string; kind: ItemKind; touch?: Touch } | null;
@@ -880,6 +884,7 @@ function Card(props: {
   if (c.callsLast24h >= rules.maxCallsPer24h) hints.push({ warn: true, text: `Already called ${c.callsLast24h} times in 24 hours. The limit is ${rules.maxCallsPer24h}.` });
   if (stage === "dnc") hints.push({ warn: true, text: "This person asked not to be called." });
   if (c.customer) hints.push({ text: `Already a patient here (${c.customer.name}).` });
+  if (c.winBack) hints.push({ text: "Win-back: a former patient whose plan ended. Invite them back in." });
 
   const set = outcomeSetFor(k);
   const inCall = props.callStatus === "dialing" || props.callStatus === "connected";
@@ -898,7 +903,19 @@ function Card(props: {
       <h2 className="mt-4 text-3xl font-semibold tracking-tight text-ink flex items-center gap-3">
         {c.name}
         {c.priority && <span className="badge-yellow">Priority</span>}
+        {c.winBack && <span className="badge-purple">Win-back</span>}
       </h2>
+      {desk.script && (
+        <details
+          className="mt-2"
+          onToggle={(e) =>
+            trackCallCenter("ui.call_desk.script_toggle", { clinicId: props.clinicId, detail: (e.currentTarget as HTMLDetailsElement).open ? "open" : "close" })
+          }
+        >
+          <summary className="text-sm text-ink-muted cursor-pointer">Call script</summary>
+          <p className="mt-2 whitespace-pre-wrap rounded-lg border-l-4 border-indigo-200 bg-indigo-50/50 px-4 py-3 text-sm text-ink">{desk.script}</p>
+        </details>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <span className="text-3xl tabular-nums text-ink">{formatPhone(c.phone)}</span>

@@ -163,6 +163,9 @@ model Clinic {
 
   // Patients' cancel requests (RevOS 2.0: churn).
   cancellationRequests CancellationRequest[]
+
+  // Automated patient flows (src/lib/flows/): this clinic's overrides.
+  flowSettings     ClinicFlowSettings?
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -239,6 +242,8 @@ model Customer {
   leads               Lead[]
   flashConsults       FlashConsult[]
   cancellationRequests CancellationRequest[]
+  /// Texts to and from this patient (welcome, receipts, card requests, ...).
+  smsMessages         SmsMessage[]
 
   @@index([clinicId])
   @@index([email])
@@ -918,6 +923,9 @@ model Lead {
   /// by a pull), and when the sheet last synced this lead (null = never linked).
   sheetStatus  String?
   sheetSyncedAt DateTime?
+  /// When the win-back flow (src/lib/flows/winback.ts) last put this former
+  /// patient back on the desk. The desk shows "Win-back" while it's set.
+  winBackAt    DateTime?
   importId     String?
   import       LeadImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
 
@@ -1122,6 +1130,10 @@ model CallCenterSettings {
   smsEnabled                   Boolean  @default(false)
   /// Offers (marketing texts) need their own switch on top of smsEnabled.
   marketingEnabled             Boolean  @default(false)
+  /// Account texts (src/lib/flows/: welcome, receipts, renewal reminders,
+  /// card declined, card requests) need their own switch too: off until the
+  /// Telnyx campaign lists them.
+  accountTextsEnabled          Boolean  @default(false)
   /// The Premier Wellness number every text goes out from (E.164).
   smsFromNumber                String?
   telnyxMessagingProfileId     String?
@@ -1344,6 +1356,9 @@ model SmsMessage {
   clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
   leadId          String?
   lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  /// The patient a text is about (flow texts), so it shows on their profile.
+  customerId      String?
+  customer        Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
   /// 10 digits (US).
   phone           String
   /// out | in
@@ -1361,7 +1376,7 @@ model SmsMessage {
   fromNumber      String?
   /// queued | sent | delivered | failed | skipped | received
   status          String    @default("queued")
-  /// texting_off | no_from_number | no_consent | opted_out | marketing_off |
+  /// texting_off | account_texts_off | no_from_number | no_consent | opted_out | marketing_off |
   /// monthly_cap | appointment_passed | appointment_changed | too_late | invalid_phone
   skipReason      String?
   /// Held by quiet hours or the Florida/Oklahoma cap until this time.
@@ -1379,6 +1394,7 @@ model SmsMessage {
   @@index([leadId, createdAt])
   @@index([status, sendAfter])
   @@index([clinicId, createdAt])
+  @@index([customerId, createdAt])
 }
 
 /// Current text consent per phone number. The AuditLog `sms_consent.*` rows
@@ -1389,6 +1405,9 @@ model SmsConsent {
   appointments Boolean   @default(false)
   /// Only ever set by the web form (prior express written consent).
   marketing    Boolean   @default(false)
+  /// Account texts about their plan (welcome, receipts, payment reminders,
+  /// card updates): the pay page, the save-card page or the web form.
+  billing      Boolean   @default(false)
   /// web:/text-reminders | desk:verbal | sms:START | sms:STOP
   source       String
   /// Replied STOP. The flags are kept; START clears this.
@@ -1555,4 +1574,125 @@ model ChurnSettings {
   lookbackDays         Int      @default(120)
   updatedById          String?
   updatedAt            DateTime @updatedAt
+}
+
+// ============================================================================
+// ── RevOS 2.0: flows ──
+// Automated patient texts and steps (src/lib/flows/): welcome, receipts,
+// notices before a renewal, failed-card and card requests (Push), win-back,
+// and late-cancel / no-show fees. Texting itself is src/lib/texting/.
+// ============================================================================
+
+/// One clinic's flow settings. Every field is an override: null (or empty)
+/// means the default in src/lib/flows/settings.ts.
+model ClinicFlowSettings {
+  clinicId           String   @id
+  clinic             Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Flows switched off at this clinic (FLOW_KEYS).
+  pausedFlows        String[] @default([])
+  /// Message templates by key, as a JSON object; a missing key uses the default.
+  templatesJson      String?
+  /// Days before a renewal the notice goes out.
+  preChargeDays      Int?
+  /// Days after the sale for each card request (Push); empty = default.
+  cardRequestDays    Int[]    @default([])
+  /// Card requests only for sales (flash report or plan) this recent, in days.
+  cardRequestLookbackDays Int?
+  /// A cancel this close to the appointment counts as late (hours).
+  lateCancelHours    Int?
+  noShowFeeCents     Int?
+  /// Days after a plan ends before the first win-back step, then the second.
+  winBackDays        Int?
+  winBackSecondDays  Int?
+  /// Appointment reminders: the first one's days before, and the send times
+  /// (minutes after midnight, clinic time) of the earlier ones and the same-day one.
+  reminderDaysBefore Int?
+  reminderMinute     Int?
+  dayOfMinute        Int?
+  /// The call script the desk shows for this clinic.
+  callScript         String?
+  updatedById        String?
+  updatedAt          DateTime @updatedAt
+}
+
+/// One automated step, done once: its key is the never-twice guard
+/// ("welcome:<customer>", "receipt:<charge>", "precharge:<sub>:<day>", ...).
+model FlowEvent {
+  id         String   @id @default(cuid())
+  /// welcome | receipt | precharge | failed_card | card_request | winback
+  flow       String
+  key        String   @unique
+  clinicId   String?
+  customerId String?
+  leadId     String?
+  smsId      String?
+  /// queued | sent | skipped | failed | done
+  status     String
+  /// Why it was skipped, or a short note. Never patient data.
+  detail     String?
+  createdAt  DateTime @default(now())
+
+  @@index([flow, createdAt])
+  @@index([customerId, createdAt])
+}
+
+/// A patient in a flow with several steps over days: card requests while a
+/// sale has no card (Push), and win-back after a plan ends.
+model FlowEnrollment {
+  id          String    @id @default(cuid())
+  /// card_request | winback
+  flow        String
+  clinicId    String?
+  customerId  String
+  leadId      String?
+  /// What started it (the sale, or the plan that ended): never enrolled twice for one.
+  refKey      String
+  /// When the clock started (sold, or the plan ended).
+  startedAt   DateTime
+  /// Steps done so far.
+  step        Int       @default(0)
+  /// When the next step is due (null once it's over).
+  nextAt      DateTime?
+  /// active | done | stopped
+  status      String    @default("active")
+  /// card_added | booked | opted_out | new_plan | no_phone | ...
+  stopReason  String?
+  lastTouchAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([flow, customerId, refKey])
+  @@index([flow, status, nextAt])
+  @@index([clinicId, flow])
+}
+
+/// A late-cancel or no-show fee. The desk's mark creates it (pending); it is
+/// charged only after a super admin approves, and never twice for one
+/// appointment (leadId + apptAt).
+model NoShowFee {
+  id                  String    @id @default(cuid())
+  clinicId            String
+  leadId              String
+  customerId          String?
+  apptAt              DateTime
+  /// no_show | late_cancel
+  kind                String
+  amountCents         Int
+  /// pending | charging | charged | declined | unknown | waived
+  status              String    @default("pending")
+  /// Charge tries (each gets its own Fortis reference).
+  attempts            Int       @default(0)
+  markedById          String?
+  decidedById         String?
+  decidedAt           DateTime?
+  paymentMethodId     String?
+  chargeId            String?
+  fortisTransactionId String?
+  error               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([leadId, apptAt])
+  @@index([status, createdAt])
+  @@index([clinicId, status])
 }

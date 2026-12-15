@@ -48,7 +48,12 @@ export async function POST(req: Request) {
   // The texting state and the opt-in confirmation text. The consent record
   // above is what counts, so a texting problem never fails the form.
   try {
-    await recordWebConsent({ phone: check.phone, appointments: check.input.appointments, marketing: check.input.marketing });
+    await recordWebConsent({
+      phone: check.phone,
+      appointments: check.input.appointments,
+      marketing: check.input.marketing,
+      ...(check.input.billing !== undefined ? { billing: check.input.billing } : {}),
+    });
   } catch (e) {
     console.error("[sms-consent] texting update failed", e instanceof Error ? e.message : e);
   }
@@ -56,6 +61,7 @@ export async function POST(req: Request) {
     ok: true,
     appointments: check.input.appointments,
     marketing: check.input.marketing,
+    ...(check.input.billing !== undefined ? { billing: check.input.billing } : {}),
     phone: formatPhone(check.phone),
   });
 }

@@ -209,6 +209,8 @@ export async function leadDetail(clinicId: string, leadId: string, now: Date) {
     source: lead.source,
     leadSource: lead.leadSource,
     sourceStatus: lead.sourceStatus,
+    // A former patient the win-back flow put back on the list (last 90 days).
+    winBack: !!lead.winBackAt && now.getTime() - lead.winBackAt.getTime() < 90 * 86400_000,
     customer: lead.customer ? { id: lead.customer.id, name: leadName(lead.customer) } : null,
     callsLast24h,
     texts: textsState(smsConsent),
@@ -260,10 +262,13 @@ export async function buildDesk(input: {
 
   const detail = current ? await leadDetail(clinicId, current.leadId, now) : null;
   if (current && !detail) current = null;
+  // The clinic's call script (Admin → Flows → clinic settings), if it has one.
+  const flowSettings = await prisma.clinicFlowSettings.findUnique({ where: { clinicId }, select: { callScript: true } });
 
   return {
     day,
     rules,
+    script: flowSettings?.callScript?.trim() || null,
     plan: stripPlan(plan),
     leads: summaries,
     current,

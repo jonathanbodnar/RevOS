@@ -59,6 +59,8 @@ const SENT = ["sent", "delivered"];
 export type TextingSettings = {
   smsEnabled: boolean;
   marketingEnabled: boolean;
+  /** Account texts (the flows' welcome, receipts, reminders and card texts): their own switch. */
+  accountTextsEnabled: boolean;
   smsFromNumber: string | null;
   telnyxMessagingProfileId: string | null;
   /** The HELP reply in use (the saved one, else the default). */
@@ -72,6 +74,7 @@ export async function loadTextingSettings(): Promise<TextingSettings> {
   return {
     smsEnabled: !!s?.smsEnabled,
     marketingEnabled: !!s?.marketingEnabled,
+    accountTextsEnabled: !!s?.accountTextsEnabled,
     smsFromNumber: s?.smsFromNumber ?? null,
     telnyxMessagingProfileId: s?.telnyxMessagingProfileId ?? null,
     helpText: s?.smsHelpText?.trim() || defaultHelpText(),
@@ -87,6 +90,8 @@ export type QueueInput = {
   purpose?: Purpose;
   clinicId?: string | null;
   leadId?: string | null;
+  /** The patient the text is about (flow texts), so it shows on their profile. */
+  customerId?: string | null;
   /** The appointment the text is about. */
   refAt?: Date | null;
   sentById?: string | null;
@@ -114,6 +119,7 @@ export async function queueText(input: QueueInput, ctx: Ctx = {}): Promise<SendR
       body: encryptField(plainText(input.body)) ?? "",
       clinicId: input.clinicId ?? null,
       leadId: input.leadId ?? null,
+      customerId: input.customerId ?? null,
       refAt: input.refAt ?? null,
       sentById: input.sentById ?? null,
       status: phone ? "queued" : "skipped",
@@ -164,6 +170,9 @@ async function decide(row: SmsMessage, settings: TextingSettings, now: Date, ctx
   if (!settings.smsFromNumber) return { skip: "no_from_number" };
   const kind = row.kind as OutKind;
   const purpose = row.purpose as Purpose;
+  // Account texts have their own switch, checked at every try: a text held by
+  // quiet hours or a cap doesn't go once it's been turned off.
+  if (purpose === "billing" && !settings.accountTextsEnabled) return { skip: "account_texts_off" };
 
   if (APPT_KINDS.has(kind) && row.refAt && row.refAt <= now) return { skip: "appointment_passed" };
   if (BOOKED_KINDS.has(kind) && row.leadId) {
@@ -264,7 +273,7 @@ function audit(row: SmsMessage, action: string, extra: Record<string, unknown>) 
     action,
     targetType: "Phone",
     targetId: row.phone,
-    metadata: { smsId: row.id, kind: row.kind, purpose: row.purpose, leadId: row.leadId, ...extra },
+    metadata: { smsId: row.id, kind: row.kind, purpose: row.purpose, leadId: row.leadId, ...(row.customerId ? { customerId: row.customerId } : {}), ...extra },
   });
 }
 

@@ -23,9 +23,9 @@ export const OK_AREA_CODES = ["405", "539", "572", "580", "918"];
 const CAPPED_AREA_CODES = new Set([...FL_AREA_CODES, ...OK_AREA_CODES]);
 export const CAP_PER_24H = 3;
 /** Purposes held by the cap; keyword replies and opt-in confirmations never are. */
-const CAPPED_PURPOSES = new Set<Purpose>(["appointments", "marketing"]);
+const CAPPED_PURPOSES = new Set<Purpose>(["appointments", "marketing", "billing"]);
 /** Purposes that count toward it (sent texts only). */
-export const CAP_COUNTED_PURPOSES: Purpose[] = ["appointments", "marketing", "optin"];
+export const CAP_COUNTED_PURPOSES: Purpose[] = ["appointments", "marketing", "optin", "billing"];
 
 /** The web disclosure promises "Up to 4 msgs/month". */
 export const MARKETING_MONTHLY_CAP = 4;
@@ -74,7 +74,8 @@ export function nextWindowOpen(now: Date, zones: string[]): Date {
  * be in. Replies, opt-in confirmations and tests go any time.
  */
 export function quietHoursUntil(now: Date, purpose: Purpose, clinicTz: string, phone: string): Date | null {
-  if (purpose === "appointments") {
+  // Account texts keep the appointment hours (the clinic's 8 AM to 8 PM).
+  if (purpose === "appointments" || purpose === "billing") {
     const next = nextWindowOpen(now, [clinicTz]);
     return next.getTime() === now.getTime() ? null : next;
   }
@@ -105,10 +106,11 @@ export function marketingMonthStart(now: Date): Date {
   return zonedTimeToUtc(`${day.slice(0, 8)}01T00:00`, MARKETING_MONTH_TZ)!;
 }
 
-export type ConsentRow = { appointments: boolean; marketing: boolean; optedOutAt: Date | null } | null;
+export type ConsentRow = { appointments: boolean; marketing: boolean; billing?: boolean; optedOutAt: Date | null } | null;
 
 export type SkipReason =
   | "texting_off"
+  | "account_texts_off"
   | "no_from_number"
   | "no_consent"
   | "opted_out"
@@ -121,6 +123,7 @@ export type SkipReason =
 
 export const SKIP_LABEL: Record<SkipReason, string> = {
   texting_off: "Texting is off",
+  account_texts_off: "Account texts are off",
   no_from_number: "No texting number set",
   no_consent: "No consent for this kind of text",
   opted_out: "Replied STOP",
@@ -134,7 +137,8 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
 
 /**
  * Consent for this text, or why not. Appointment texts need appointment
- * consent; offers need marketing consent and offers switched on; replies,
+ * consent; account texts (billing) need account-text consent; offers need
+ * marketing consent and offers switched on; replies,
  * opt-in confirmations and tests only need the person not to have replied
  * STOP. The STOP confirmation itself, and HELP (carriers expect HELP to be
  * answered whatever the opt-in state), always go.
@@ -145,6 +149,10 @@ export function consentBlock(purpose: Purpose, kind: OutKind, consent: ConsentRo
     if (consent?.optedOutAt) return "opted_out";
     return consent?.appointments ? null : "no_consent";
   }
+  if (purpose === "billing") {
+    if (consent?.optedOutAt) return "opted_out";
+    return consent?.billing ? null : "no_consent";
+  }
   if (purpose === "marketing") {
     if (!marketingEnabled) return "marketing_off";
     if (consent?.optedOutAt) return "opted_out";
@@ -153,8 +161,20 @@ export function consentBlock(purpose: Purpose, kind: OutKind, consent: ConsentRo
   return consent?.optedOutAt ? "opted_out" : null;
 }
 
+/** When a clinic's reminders go (each clinic can change it: src/lib/flows/settings.ts). */
+export type ReminderTiming = {
+  /** The first reminder goes this many days before (2 to 7). */
+  daysBefore: number;
+  /** The earlier reminders go from this minute of the clinic's day. */
+  minute: number;
+  /** The same-day reminder goes from this minute. */
+  dayOfMinute: number;
+};
+export const DEFAULT_REMINDER_TIMING: ReminderTiming = { daysBefore: 2, minute: 10 * 60, dayOfMinute: SEND_START_MINUTE };
+
 /**
- * Which appointment reminder (if any) is due for a booked lead right now:
+ * Which appointment reminder (if any) is due for a booked lead right now
+ * (the default timing; a clinic's `timing` changes the days and times):
  *   - appt_d2 on the clinic-local day two days before, from 10 AM, unless
  *     they booked in the last 24 hours;
  *   - appt_d1 the day before, from 10 AM, unless booked in the last 12 hours;
@@ -163,18 +183,19 @@ export function consentBlock(purpose: Purpose, kind: OutKind, consent: ConsentRo
  * None after 8 PM (it would wait overnight and read wrong the next day).
  * `bookedAt` = when the current appointment time was set, if known.
  */
-export function reminderDue(input: { now: Date; apptAt: Date; tz: string; bookedAt: Date | null }): ReminderKind | null {
+export function reminderDue(input: { now: Date; apptAt: Date; tz: string; bookedAt: Date | null; timing?: ReminderTiming }): ReminderKind | null {
   const { now, apptAt, tz, bookedAt } = input;
+  const timing = input.timing ?? DEFAULT_REMINDER_TIMING;
   if (apptAt <= now) return null;
   const today = dayInTz(now, tz);
   const diff = diffDays(today, dayInTz(apptAt, tz));
   const m = minutesInTz(now, tz);
   if (m >= SEND_END_MINUTE) return null;
   const sinceBooked = bookedAt ? now.getTime() - bookedAt.getTime() : Infinity;
-  if (diff === 2) return m >= 10 * 60 && sinceBooked >= 24 * 3600_000 ? "appt_d2" : null;
-  if (diff === 1) return m >= 10 * 60 && sinceBooked >= 12 * 3600_000 ? "appt_d1" : null;
+  if (diff === Math.max(2, timing.daysBefore)) return m >= timing.minute && sinceBooked >= 24 * 3600_000 ? "appt_d2" : null;
+  if (diff === 1) return m >= timing.minute && sinceBooked >= 12 * 3600_000 ? "appt_d1" : null;
   if (diff === 0) {
-    if (m < SEND_START_MINUTE || apptAt.getTime() - now.getTime() < 60 * 60_000) return null;
+    if (m < Math.max(SEND_START_MINUTE, timing.dayOfMinute) || apptAt.getTime() - now.getTime() < 60 * 60_000) return null;
     if (bookedAt && dayInTz(bookedAt, tz) === today) return null;
     return "appt_d0";
   }
