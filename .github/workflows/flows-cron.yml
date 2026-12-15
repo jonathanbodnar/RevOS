@@ -1,0 +1,37 @@
+# The automated patient flows (src/lib/flows/), every hour: renewal reminders,
+# card requests for sold patients with no card (Push), and win-back.
+#
+# Texts only go out while texting is switched on (Call center → Texting) and
+# to people who agreed to that kind of text; quiet hours hold the rest until
+# morning (the 15-minute texting cron sends them). Win-back still puts
+# patients back on the call desk while texting is off. Each call works for
+# about 50 seconds and returns "more":true when there's work left, so this
+# keeps calling (Cloudflare cuts a request at 100 seconds). Uses the same
+# CRON_SECRET as the other jobs.
+name: Flows
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch: {}
+
+# One run at a time: a slow run finishes before the next one starts.
+concurrency:
+  group: flows-cron
+  cancel-in-progress: false
+
+jobs:
+  flows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run due flow steps
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            resp=$(curl -sS --max-time 100 \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              "https://revosportal.com/api/cron/flows")
+            echo "$resp"
+            echo "$resp" | grep -q '"ok":true'
+            echo "$resp" | grep -q '"more":true' || break
+          done

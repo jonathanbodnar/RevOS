@@ -28,7 +28,25 @@ export type AppEvent =
   | "ui.outside_payment.error"
   | "ui.clinic_api_key.copy"
   | "ui.clinic_api.error"
-  | "ui.open_patient.error";
+  | "ui.cancel_request.open"
+  | "ui.cancel_request.cancel"
+  | "ui.cancel_request.error"
+  | "ui.admin_cancel_requests.action"
+  | "ui.admin_cancel_requests.error"
+  | "ui.admin_churn_report.download"
+  | "ui.admin_churn_import.action"
+  | "ui.admin_churn_import.error"
+  | "ui.admin_anomalies.action"
+  | "ui.admin_anomalies.error"
+  | "ui.admin_flows.pause"
+  | "ui.admin_flows.fee"
+  | "ui.admin_flows.section"
+  | "ui.admin_flows.error"
+  | "ui.admin_flow_settings.save"
+  | "ui.admin_flow_settings.reset"
+  | "ui.admin_flow_settings.preview"
+  | "ui.admin_flow_settings.error"
+  | "ui.customer_texts.open";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

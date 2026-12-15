@@ -139,7 +139,7 @@ and sends only the Members, Payout and Invoices tabs.
 
 ## Anomaly checks (`src/lib/anomalies/money.ts`)
 
-`moneyChecks` for the anomaly queue:
+`moneyChecks`, in `allChecks` (Admin → Anomalies), one item per patient:
 - `outside_payment_not_invoiced`: money a clinic collected itself, a week old,
   on no settled payout run (since the clinic's first run, or 60 days).
 - `plan_without_implementor`: an active plan for a patient no implementor is
@@ -150,11 +150,11 @@ and sends only the Members, Payout and Invoices tabs.
 Views: `ui.admin_payouts.view`, `ui.admin_payout_run.view`,
 `ui.admin_invoice.view`, `ui.admin_payroll.view`, `ui.admin_payroll_run.view`,
 `ui.admin_payout_import.view`, `ui.admin_payout_import_report.view`,
-`ui.admin_open_patient.view`, `ui.clinic_earnings.view`, `ui.clinic_api.view`.
+`ui.clinic_earnings.view`, `ui.clinic_api.view`.
 Taps and errors (`/api/events`): `ui.payouts.open|cancel|csv|error`,
 `ui.payout_import.file|error`, `ui.automations.error`,
-`ui.outside_payment.error`, `ui.clinic_api_key.copy`, `ui.clinic_api.error`,
-`ui.open_patient.error`. Actions (routes): `payout_run.create|refresh|settle|
+`ui.outside_payment.error`, `ui.clinic_api_key.copy`, `ui.clinic_api.error`.
+Actions (routes): `payout_run.create|refresh|settle|
 reopen|delete` (and `*_failed`), `clinic_invoice.create|payment|void`,
 `payroll_run.create|refresh|bonus_add|bonus_remove|pay|reopen|delete`,
 `clinic.automations.update`, `outside_payment.create|delete`,

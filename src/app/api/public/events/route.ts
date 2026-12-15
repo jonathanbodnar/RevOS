@@ -14,9 +14,12 @@ const PAY_MODE = z.enum(PAY_MODES);
 const Event = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ui.text_reminders.consent_toggle"),
-    box: z.enum(["appointments", "marketing"]),
+    box: z.enum(["appointments", "marketing", "billing"]),
     checked: z.boolean(),
   }),
+  // The "text me about my plan" box on the pay page and the save-card page.
+  z.object({ action: z.literal("ui.pay.texts_toggle"), session: SESSION, mode: PAY_MODE, checked: z.boolean() }),
+  z.object({ action: z.literal("ui.save_card.texts_toggle"), session: SESSION, checked: z.boolean() }),
   z.object({
     action: z.literal("ui.text_reminders.error"),
     reason: z.enum(["missing_name", "invalid_phone", "rate_limited", "stale_page", "server", "network"]),

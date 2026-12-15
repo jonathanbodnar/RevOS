@@ -34,12 +34,60 @@ import { ProgramChart, type ChartWeekRow } from "./program-chart";
 import { formatDateOnly, parsePaymentsJson } from "@/lib/csv";
 import { kgToLbs } from "@/lib/inbody-display";
 import { NOTE_MAX_LENGTH, toNoteViews } from "@/lib/customer-notes";
+import { loadClinicNotes, notesSourceFor } from "@/lib/schedule/clinic-notes-server";
+import { CancelRequestCard } from "./cancel-request";
+import { UNDECIDED, requestOutcomeText } from "@/lib/churn/vocab";
+import { logPageView } from "@/lib/page-view";
 import {
   programWeekOf,
   weekBounds,
   weeksToShow,
   startOfUtcDay,
 } from "@/lib/program-week";
+import { usMobile } from "@/lib/phone";
+import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
+import { CustomerTexts } from "./customer-texts";
+
+/**
+ * The patient's texts in this clinic (flow texts, and their leads' appointment
+ * texts here), newest first. Another clinic's texts to the same person stay
+ * with that clinic.
+ */
+async function loadCustomerTexts(customer: { id: string; phone: string | null }, clinicId: string) {
+  const phone = customer.phone ? usMobile(customer.phone) : null;
+  const leads = await prisma.lead.findMany({ where: { customerId: customer.id, clinicId }, select: { id: true } });
+  const [rows, consent] = await Promise.all([
+    prisma.smsMessage.findMany({
+      where: {
+        clinicId,
+        OR: [{ customerId: customer.id }, ...(leads.length ? [{ leadId: { in: leads.map((l) => l.id) } }] : [])],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    }),
+    phone ? prisma.smsConsent.findUnique({ where: { phone } }) : Promise.resolve(null),
+  ]);
+  const agreed = consent && !consent.optedOutAt
+    ? [consent.billing && "account texts", consent.appointments && "appointment texts", consent.marketing && "offers"].filter(Boolean).join(", ")
+    : "";
+  return {
+    consent: !phone
+      ? "No mobile number on file, so no texts."
+      : consent?.optedOutAt
+        ? "They replied STOP: no texts."
+        : agreed
+          ? `Agreed to: ${agreed}.`
+          : "They haven't agreed to texts yet (the box on the pay page or the save-card link).",
+    texts: rows.map((r) => ({
+      id: r.id,
+      at: r.createdAt.toISOString(),
+      direction: r.direction === "in" ? ("in" as const) : ("out" as const),
+      label: TEXT_KIND_LABEL[r.kind as TextKind] ?? r.kind,
+      status: r.status === "skipped" && r.skipReason ? `skipped: ${r.skipReason.replace(/_/g, " ")}` : r.status,
+      body: decryptField(r.body) ?? "",
+    })),
+  };
+}
 
 const TX_FILTERS = ["paid", "pending", "failed", "refunded"] as const;
 type TxFilter = (typeof TX_FILTERS)[number];
@@ -113,6 +161,8 @@ export default async function CustomerDetailPage({
     targetType: "Customer",
     targetId: customer.id,
   });
+  // Billing staff see the patient's texts; providers don't need them.
+  const customerTexts = isProviderRole ? null : await loadCustomerTexts(customer, customer.clinicId ?? clinicId);
 
   // Providers available to assign (clinic admins / super admin only),
   // including providers whose home is another clinic but who also work here.
@@ -181,6 +231,28 @@ export default async function CustomerDetailPage({
     "Customer";
 
   const notes = await toNoteViews(customer.notes, session.user);
+  // Visit notes from the clinic's CRM (read-only), and whether it can send more.
+  const [clinicNotes, notesSource] = await Promise.all([loadClinicNotes(customer.id, clinicId), notesSourceFor(clinicId)]);
+
+  // Cancel request card: one waiting for a decision, else the latest.
+  const cancelRequest =
+    (await prisma.cancellationRequest.findFirst({
+      where: { customerId: customer.id, status: { in: [...UNDECIDED] } },
+      orderBy: { receivedAt: "desc" },
+    })) ??
+    (await prisma.cancellationRequest.findFirst({
+      where: { customerId: customer.id },
+      orderBy: { receivedAt: "desc" },
+    }));
+  const canForwardCancel = ["SUPER_ADMIN", "CLINIC_ADMIN", "PROVIDER"].includes(session.user.originalRole);
+  if (cancelRequest) {
+    await logPageView(
+      session,
+      "ui.customer_cancel_request.view",
+      { targetType: "CancellationRequest", targetId: cancelRequest.id, clinicId },
+      { status: cancelRequest.status, outcome: cancelRequest.outcome },
+    );
+  }
 
   const inbodyTests = customer.inbodyTests.map((t) => ({
     id: t.id,
@@ -345,12 +417,14 @@ export default async function CustomerDetailPage({
 
       <CustomerTabs
         initialTab={tab}
-        notesCount={notes.length}
+        notesCount={notes.length + clinicNotes.length}
         notes={
           <NotesFeed
             customerId={customer.id}
             initialNotes={notes}
             maxLength={NOTE_MAX_LENGTH}
+            clinicNotes={clinicNotes}
+            notesSource={notesSource?.label ?? null}
           />
         }
         inbodyCount={inbodyTests.length}
@@ -683,6 +757,13 @@ export default async function CustomerDetailPage({
         </div>
 
         <div className="space-y-6">
+          <CancelRequestCard
+            customerId={customer.id}
+            statusText={cancelRequest ? requestOutcomeText(cancelRequest) : null}
+            undecided={!!cancelRequest && (UNDECIDED as readonly string[]).includes(cancelRequest.status)}
+            canForward={canForwardCancel}
+            isStaff={canPerformSensitiveActions}
+          />
           {!isProviderRole && (
             <AssignProviders
               customerId={customer.id}
@@ -744,6 +825,9 @@ export default async function CustomerDetailPage({
               label: formatMethodLabel(m),
             }))}
           />
+          {customerTexts && (
+            <CustomerTexts customerId={customer.id} texts={customerTexts.texts} consent={customerTexts.consent} />
+          )}
         </div>
           </div>
         }

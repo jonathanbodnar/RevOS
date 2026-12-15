@@ -108,6 +108,16 @@ async function leadsForPhone(phone: string, now: Date): Promise<{ id: string; cl
   return prisma.lead.findMany({ where: { phone }, orderBy: { updatedAt: "desc" }, take: 3, select: { id: true, clinicId: true } });
 }
 
+/** The patient an incoming text is about: the one a flow text last went to (30 days), if any. */
+async function customerForPhone(phone: string, now: Date): Promise<{ customerId: string; clinicId: string | null } | null> {
+  const last = await prisma.smsMessage.findFirst({
+    where: { phone, direction: "out", customerId: { not: null }, createdAt: { gte: new Date(now.getTime() - 30 * 86400_000) } },
+    orderBy: { createdAt: "desc" },
+    select: { customerId: true, clinicId: true },
+  });
+  return last?.customerId ? { customerId: last.customerId, clinicId: last.clinicId ?? null } : null;
+}
+
 async function onReceived(p: MessagePayload) {
   if (!p.id) return;
   if (p.direction && p.direction !== "inbound") return;
@@ -120,6 +130,7 @@ async function onReceived(p: MessagePayload) {
   const text = String(p.text ?? "").slice(0, 2000);
   const keyword = classifyReply(text);
   const leads = await leadsForPhone(phone, now);
+  const patient = await customerForPhone(phone, now);
   try {
     await prisma.smsMessage.create({
       data: {
@@ -131,8 +142,9 @@ async function onReceived(p: MessagePayload) {
         status: "received",
         telnyxMessageId: p.id,
         fromNumber: fromRaw ?? null,
-        clinicId: leads[0]?.clinicId ?? null,
+        clinicId: leads[0]?.clinicId ?? patient?.clinicId ?? null,
         leadId: leads[0]?.id ?? null,
+        ...(patient ? { customerId: patient.customerId } : {}),
         sentAt: now,
       },
     });
@@ -150,7 +162,12 @@ async function onReceived(p: MessagePayload) {
     metadata: { keyword: keyword ?? "message", messageId: p.id, leads: leads.length },
   });
 
-  const reply = { phone, clinicId: leads[0]?.clinicId ?? null, leadId: leads[0]?.id ?? null };
+  const reply = {
+    phone,
+    clinicId: leads[0]?.clinicId ?? patient?.clinicId ?? null,
+    leadId: leads[0]?.id ?? null,
+    ...(patient ? { customerId: patient.customerId } : {}),
+  };
   if (keyword === "stop") {
     const { changed } = await optOut(phone, text.trim());
     for (const l of leads) await leadTextActivity({ leadId: l.id, outcome: "sms_stop", now });

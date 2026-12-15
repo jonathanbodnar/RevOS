@@ -123,6 +123,7 @@ RevOS/
 | `call-center/access.ts` / `rules.ts` / `time.ts` | Call-center guards (incl. directors), per-clinic rules, clinic-local time helpers. |
 | `call-center/team.ts` / `team-server.ts` | Team report: monthly goal pace, per-caller totals and coaching notes (pure) / loading it. |
 | `call-center/morning-report.ts` | The directors' morning report to Slack (cron). |
+| `schedule/` | RevOS 2.0: team schedule and its sheet import, calendar links (ICS), desk bookings sent to the clinic's CRM, clinic notes from CRMs, past-records importers. See [`docs/schedule.md`](./docs/schedule.md). |
 | `flash/report.ts` / `lead-sync.ts` | Flash report rules: totals, close ratio, RMR, Slack text, CSV (pure) / what a result does to the call-center lead (pure). |
 | `flash/server.ts` / `admin.ts` / `access.ts` | Load a day (pre-filled), autosave, submit (leads + Slack) / the admin view and CSV / guards (`IMPLEMENTOR`, super admin, billing). |
 | `call-center/sheet-sync*.ts` | Google Sheet sync: shapes (pure), keys + push/pull (server), the Apps Script text. |

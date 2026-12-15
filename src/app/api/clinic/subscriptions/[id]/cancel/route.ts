@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
-import { cancelAtLunarPay } from "@/lib/fortis-migration";
+import { cancelSubscriptionBilling } from "@/lib/deactivate-billing";
+import { markInactiveIfPlansEnded } from "@/lib/churn/inactive";
 
 export async function POST(
   _req: Request,
@@ -20,20 +21,9 @@ export async function POST(
     return NextResponse.json({ error: "Subscription not found" }, { status: 404 });
   }
   try {
-    if (sub.processor === "fortis") {
-      // RevOS bills it, so cancelling is just stopping the billing cron for it.
-      await prisma.subscription.update({
-        where: { id: sub.id },
-        data: {
-          status: "cancelled",
-          cancelledAt: new Date(),
-          cancelReason: "manual",
-        },
-      });
-    } else {
-      // Still at LunarPay (or mid-move): cancel it there and confirm.
-      await cancelAtLunarPay("subscription", sub.id);
-    }
+    // RevOS bills a Fortis row, so cancelling stops the billing cron for it;
+    // one still at LunarPay (or mid-move) is cancelled there and confirmed.
+    await cancelSubscriptionBilling(sub);
     await logAudit({
       actorId: session.user.id,
       actorRole: session.user.originalRole,
@@ -43,7 +33,20 @@ export async function POST(
       targetId: sub.id,
       metadata: { processor: sub.processor },
     });
-    return NextResponse.json({ ok: true });
+    // Their last plan ended: the patient goes inactive (src/lib/churn/inactive).
+    // Billing has already stopped, so a failure here never fails the cancel;
+    // the nightly pass picks it up.
+    let inactive: string;
+    try {
+      inactive = await markInactiveIfPlansEnded(sub.customerId, {
+        trigger: "subscription.cancel",
+        actor: { id: session.user.id, role: session.user.originalRole },
+      });
+    } catch (e) {
+      console.error("[churn] marking inactive after a cancel failed", e);
+      inactive = "error";
+    }
+    return NextResponse.json({ ok: true, inactive });
   } catch (e) {
     const status = 500;
     const msg = e instanceof Error ? e.message : "Cancel failed.";

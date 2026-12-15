@@ -1,6 +1,7 @@
 /**
- * Money checks for the anomaly queue. No patient names in titles or details:
- * the item carries the patient's id and the link opens them.
+ * Money checks for the anomaly queue (index.ts rules: one item per kind per
+ * patient, absolute dates and amounts, no patient names; the queue shows and
+ * opens the patient).
  */
 import { prisma } from "../prisma";
 import { formatMoneyCents } from "../format";
@@ -13,13 +14,13 @@ export const OUTSIDE_GRACE_DAYS = 7;
 /** Without any payout run yet, only look this far back (older ones were settled in the workbook). */
 export const OUTSIDE_LOOKBACK_DAYS = 60;
 
-export const openPatientHref = (clinicId: string | null, customerId: string) =>
-  `/admin/open-patient?customerId=${encodeURIComponent(customerId)}${clinicId ? `&clinicId=${encodeURIComponent(clinicId)}` : ""}`;
+const patientHref = (customerId: string) => `/clinic/customers/${customerId}`;
 
 /**
  * Money the clinic collected itself (Care Credit, cash, Cherry, PatientNow)
  * that hasn't been settled: no paid, invoiced or closed payout run holds it a
- * week later, so RevOS's share was never invoiced or deducted.
+ * week later, so RevOS's share was never invoiced or deducted. One item per
+ * patient, listing each payment.
  */
 const outsideNotInvoiced: AnomalyCheck = {
   kind: "outside_payment_not_invoiced",
@@ -45,43 +46,52 @@ const outsideNotInvoiced: AnomalyCheck = {
       }),
     ]);
     const done = new Set(onRuns.flatMap((l) => [l.outsidePaymentId, l.careCreditId].filter((x): x is string => !!x)));
-    const items: AnomalyItem[] = [];
-    const push = (id: string, clinicId: string, customerId: string, cents: number, on: Date, method: string) => {
+    const byPatient = new Map<string, { clinicId: string; payments: { cents: number; on: Date; method: string }[] }>();
+    const add = (id: string, clinicId: string, customerId: string, cents: number, on: Date, method: string) => {
       if (done.has(id) || on < (since.get(clinicId) ?? lookback)) return;
+      const p = byPatient.get(customerId) ?? { clinicId, payments: [] };
+      p.payments.push({ cents, on, method });
+      byPatient.set(customerId, p);
+    };
+    for (const op of outside) add(op.id, op.clinicId, op.customerId, op.amountCents, op.collectedOn, isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method);
+    for (const cc of careCredits) if (cc.clinicId) add(cc.id, cc.clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit);
+    const items: AnomalyItem[] = [];
+    for (const [customerId, p] of byPatient) {
+      const payments = p.payments.sort((a, b) => a.on.getTime() - b.on.getTime());
       items.push({
         kind: "outside_payment_not_invoiced",
-        clinicId,
+        clinicId: p.clinicId,
         customerId,
         title: "Paid at the clinic, not invoiced",
-        detail: `${formatMoneyCents(cents)} ${method} on ${centralDay(on)}: RevOS's share and the implementor fee aren't on a settled payout run or invoice.`,
-        since: on,
-        href: `/admin/payouts?clinicId=${encodeURIComponent(clinicId)}`,
+        detail: `${payments.map((x) => `${formatMoneyCents(x.cents)} ${x.method} on ${centralDay(x.on)}`).join("; ")}: RevOS's share and the implementor fee aren't on a settled payout run yet (Admin → Payouts).`,
+        since: payments[0].on,
+        href: patientHref(customerId),
       });
-    };
-    for (const op of outside) push(op.id, op.clinicId, op.customerId, op.amountCents, op.collectedOn, isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method);
-    for (const cc of careCredits) if (cc.clinicId) push(cc.id, cc.clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit);
+    }
     return items.sort((a, b) => a.since.getTime() - b.since.getTime());
   },
 };
 
-/** A plan that's billing for a patient no implementor is credited with. */
+/** A plan that's billing for a patient no implementor is credited with. One item per patient. */
 const planWithoutImplementor: AnomalyCheck = {
   kind: "plan_without_implementor",
   label: "Plan billing with no implementor",
   async run() {
     const subs = await prisma.subscription.findMany({
       where: { status: "active", customer: { implementorId: null } },
-      select: { id: true, clinicId: true, customerId: true, amountCents: true, frequency: true, createdAt: true },
+      select: { clinicId: true, customerId: true, amountCents: true, frequency: true, createdAt: true },
       orderBy: { createdAt: "asc" },
     });
-    return subs.map((s) => ({
+    const first = new Map<string, (typeof subs)[number]>();
+    for (const s of subs) if (!first.has(s.customerId)) first.set(s.customerId, s);
+    return [...first.values()].map((s) => ({
       kind: "plan_without_implementor",
       clinicId: s.clinicId,
       customerId: s.customerId,
       title: "Plan billing with no implementor",
       detail: `${formatMoneyCents(s.amountCents)} ${s.frequency} plan with no implementor credited, so no commission is counted for the sale.`,
       since: s.createdAt,
-      href: openPatientHref(s.clinicId, s.customerId),
+      href: patientHref(s.customerId),
     }));
   },
 };

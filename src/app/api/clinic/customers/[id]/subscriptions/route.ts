@@ -10,6 +10,8 @@ import { formatMoneyCents, parseMoneyInputToCents } from "@/lib/format";
 import { calcFee } from "@/lib/fees";
 import { recordFailedCharge } from "@/lib/failed-charge";
 import { recordProcessorCharge } from "@/lib/charge-record";
+import { paymentTexts } from "@/lib/flows/billing-texts";
+import { afterResponse } from "@/lib/flows/send";
 
 /**
  * Start a subscription for a customer.
@@ -124,6 +126,7 @@ export async function POST(
     // Set once the first cycle is charged, so a later failure isn't retried
     // into a second charge.
     let chargedCents = 0;
+    let firstTxnId: string | null = null;
     try {
       if (chargeFirstNow) {
         let first: Awaited<ReturnType<typeof payments.charge>>;
@@ -149,6 +152,7 @@ export async function POST(
           throw e;
         }
         chargedCents = first.data.amount;
+        firstTxnId = first.data.id;
         await recordProcessorCharge({
           clinicId,
           customerId: customer.id,
@@ -188,6 +192,11 @@ export async function POST(
           firstChargeDeferred: !chargeFirstNow,
         },
       });
+
+      // The welcome text (a new patient) or a receipt for the first cycle,
+      // after the response (never waits on texting, never throws).
+      const paid = { customerId: customer.id, fortisTransactionId: firstTxnId, amountCents: chargedCents };
+      await afterResponse("new subscription texts", () => paymentTexts({ ...paid, clinicId, source: "subscription" }));
 
       return NextResponse.json(
         { data: { id: subscription.id } },

@@ -1,5 +1,8 @@
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/audit";
+import { usMobile } from "@/lib/phone";
 import { SaveCardClient } from "./client";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +20,25 @@ export default async function SaveCardPage({
   if (!session || session.mode !== "save_card" || !session.customer) {
     notFound();
   }
+  // One view per open (link previews and prefetches skipped); which flow sent the link, if any.
+  const h = await headers();
+  if (!h.get("next-router-prefetch") && h.get("purpose") !== "prefetch") {
+    let flow: string | null = null;
+    try {
+      flow = (JSON.parse(session.metadataJson ?? "{}") as { flow?: string }).flow ?? null;
+    } catch {
+      flow = null;
+    }
+    await logAudit({
+      actorRole: "PUBLIC",
+      clinicId: session.clinicId,
+      action: "ui.save_card.view",
+      targetType: "CheckoutSession",
+      targetId: session.id,
+      metadata: { status: session.status, flow },
+    });
+  }
+  const mobile = session.customer.phone ? usMobile(session.customer.phone) : null;
 
   return (
     <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
@@ -53,7 +75,7 @@ export default async function SaveCardPage({
               <p className="text-xs text-slate-500 mt-1">You can close this window.</p>
             </div>
           ) : (
-            <SaveCardClient token={token} />
+            <SaveCardClient token={token} sessionId={session.id} phoneLast4={mobile ? mobile.slice(-4) : null} />
           )}
           <div className="flex items-center justify-center gap-1.5 mt-4 text-[11px] text-slate-400">
             <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">

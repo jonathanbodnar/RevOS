@@ -42,7 +42,6 @@ Guard legend:
 | `/admin/payouts/import/[id]` | An import's match report. |
 | `/admin/payroll` | Implementor payroll runs (super admin and billing). |
 | `/admin/payroll/[id]` | One payroll run by implementor: commissions, bonuses, mark paid, CSV. |
-| `/admin/open-patient` | Opens a patient from a link (`?customerId=`): switches into their clinic first. |
 
 ### Clinic workspace — layout guard `requireClinicContext` (`/clinic/*`)
 | Path | Purpose |

@@ -45,8 +45,36 @@ const ACTIONS = [
   // Clinic → API: a new key copied, and errors shown.
   "ui.clinic_api_key.copy",
   "ui.clinic_api.error",
-  // Admin → open a patient from a link (anomaly queue): errors.
-  "ui.open_patient.error",
+  // Patient profile → "Forward cancel request" dialog; the request itself is
+  // logged by its route as cancel_request.create.
+  "ui.cancel_request.open",
+  "ui.cancel_request.cancel",
+  "ui.cancel_request.error",
+  // Admin → Cancellations: each button (detail = which) and its errors; the
+  // changes are logged by their routes as cancel_request.*.
+  "ui.admin_cancel_requests.action",
+  "ui.admin_cancel_requests.error",
+  "ui.admin_churn_report.download",
+  "ui.admin_churn_import.action",
+  "ui.admin_churn_import.error",
+  // Admin → Anomalies: each button (detail = which) and its errors.
+  "ui.admin_anomalies.action",
+  "ui.admin_anomalies.error",
+  // Admin → Flows: a flow paused or resumed at a clinic (detail = "<flow>:on|off"),
+  // a fee approved or waived (detail = the action), a section opened, and errors.
+  // The changes themselves are logged by their routes (flow.pause/resume, noshow_fee.*).
+  "ui.admin_flows.pause",
+  "ui.admin_flows.fee",
+  "ui.admin_flows.section",
+  "ui.admin_flows.error",
+  // Admin → Flows → a clinic's settings: save, a template reset to the default,
+  // the preview opened (detail = template key), and errors.
+  "ui.admin_flow_settings.save",
+  "ui.admin_flow_settings.reset",
+  "ui.admin_flow_settings.preview",
+  "ui.admin_flow_settings.error",
+  // Patient profile → the Texts card opened.
+  "ui.customer_texts.open",
 ] as const;
 
 const Body = z.object({

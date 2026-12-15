@@ -77,6 +77,10 @@ model User {
   // work there (checked), else at home. A hint only, so no foreign key.
   lastClinicId      String?
 
+  // RevOS 2.0 schedule: their days on the team schedule and their calendar link.
+  teamShifts    TeamShift[]    @relation("TeamShifts")
+  calendarFeeds CalendarFeed[] @relation("CalendarFeeds")
+
   @@index([clinicId])
 }
 
@@ -169,6 +173,17 @@ model Clinic {
   paymentImports     PaymentImport[]
   apiKeys            ClinicApiKey[]
   automationsPeriods ClinicAutomationsPeriod[]
+  // RevOS 2.0 schedule
+  teamShifts       TeamShift[]
+  sheetImports     SheetImport[]
+  consultBookings  ConsultBooking[]
+  crmNotes         CrmNote[]
+  calendarFeeds    CalendarFeed[]
+  // Patients' cancel requests (RevOS 2.0: churn).
+  cancellationRequests CancellationRequest[]
+
+  // Automated patient flows (src/lib/flows/): this clinic's overrides.
+  flowSettings     ClinicFlowSettings?
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -189,6 +204,8 @@ model Implementor {
   // Sales paid outside RevOS credited to them, and their payroll lines.
   outsidePayments OutsidePayment[]
   payrollLines    PayrollLine[]
+  // Their days on the team schedule (RevOS 2.0), when no login matched.
+  teamShifts   TeamShift[]
 }
 
 // A customer belongs to a single clinic.
@@ -213,6 +230,13 @@ model Customer {
   // Soft-inactive: hidden from default lists, still reachable by direct URL /
   // cross-clinic search, and retained for reporting history.
   isActive Boolean @default(true)
+  // Set when RevOS marked them inactive itself because their last plan ended
+  // (src/lib/churn/inactive.ts); cleared when anyone changes isActive. Only
+  // these patients are made active again automatically by a new plan.
+  autoInactiveAt DateTime?
+  // When a person last set isActive (either way). RevOS doesn't mark the
+  // patient inactive again for plans that ended before then.
+  activeSetByPersonAt DateTime?
 
   // Date the customer signed onto the program — anchors the weekly program
   // chart (week 1 = signed week). Falls back to first paid charge when unset.
@@ -241,6 +265,11 @@ model Customer {
   leads               Lead[]
   flashConsults       FlashConsult[]
   outsidePayments     OutsidePayment[]
+  // Notes read from the clinic's CRM (RevOS 2.0), shown read-only on the Notes tab.
+  crmNotes            CrmNote[]
+  cancellationRequests CancellationRequest[]
+  /// Texts to and from this patient (welcome, receipts, card requests, ...).
+  smsMessages         SmsMessage[]
 
   @@index([clinicId])
   @@index([email])
@@ -926,6 +955,9 @@ model Lead {
   /// by a pull), and when the sheet last synced this lead (null = never linked).
   sheetStatus  String?
   sheetSyncedAt DateTime?
+  /// When the win-back flow (src/lib/flows/winback.ts) last put this former
+  /// patient back on the desk. The desk shows "Win-back" while it's set.
+  winBackAt    DateTime?
   importId     String?
   import       LeadImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
 
@@ -1130,6 +1162,10 @@ model CallCenterSettings {
   smsEnabled                   Boolean  @default(false)
   /// Offers (marketing texts) need their own switch on top of smsEnabled.
   marketingEnabled             Boolean  @default(false)
+  /// Account texts (src/lib/flows/: welcome, receipts, renewal reminders,
+  /// card declined, card requests) need their own switch too: off until the
+  /// Telnyx campaign lists them.
+  accountTextsEnabled          Boolean  @default(false)
   /// The Premier Wellness number every text goes out from (E.164).
   smsFromNumber                String?
   telnyxMessagingProfileId     String?
@@ -1190,6 +1226,8 @@ model FlashReport {
   notes         String?
   /// Last time "Submit report" was pressed (null = draft). Corrections the same day re-stamp it.
   submittedAt   DateTime?
+  /// The flash history import (SheetImport) that made it; undoing the import deletes it.
+  importId      String?
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -1287,6 +1325,13 @@ model ClinicIntegration {
   connectedVia String?
   lastSyncAt   DateTime?
   lastError    String?
+  /// Consult bookings go into this CRM (RevOS 2.0). A super admin turns it on
+  /// once bookingConfig is set; until then bookings go on the clinic's
+  /// "Bookings to enter" list.
+  bookingsEnabled Boolean @default(false)
+  /// Non-secret ids a booking needs. Zenoti: serviceId (+ therapistId).
+  /// Mindbody: locationId, sessionTypeId, staffId.
+  bookingConfig   Json?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -1352,6 +1397,9 @@ model SmsMessage {
   clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
   leadId          String?
   lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  /// The patient a text is about (flow texts), so it shows on their profile.
+  customerId      String?
+  customer        Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
   /// 10 digits (US).
   phone           String
   /// out | in
@@ -1369,7 +1417,7 @@ model SmsMessage {
   fromNumber      String?
   /// queued | sent | delivered | failed | skipped | received
   status          String    @default("queued")
-  /// texting_off | no_from_number | no_consent | opted_out | marketing_off |
+  /// texting_off | account_texts_off | no_from_number | no_consent | opted_out | marketing_off |
   /// monthly_cap | appointment_passed | appointment_changed | too_late | invalid_phone
   skipReason      String?
   /// Held by quiet hours or the Florida/Oklahoma cap until this time.
@@ -1387,6 +1435,7 @@ model SmsMessage {
   @@index([leadId, createdAt])
   @@index([status, sendAfter])
   @@index([clinicId, createdAt])
+  @@index([customerId, createdAt])
 }
 
 /// Current text consent per phone number. The AuditLog `sms_consent.*` rows
@@ -1397,6 +1446,9 @@ model SmsConsent {
   appointments Boolean   @default(false)
   /// Only ever set by the web form (prior express written consent).
   marketing    Boolean   @default(false)
+  /// Account texts about their plan (welcome, receipts, payment reminders,
+  /// card updates): the pay page, the save-card page or the web form.
+  billing      Boolean   @default(false)
   /// web:/text-reminders | desk:verbal | sms:START | sms:STOP
   source       String
   /// Replied STOP. The flags are kept; START clears this.
@@ -1426,6 +1478,458 @@ model ClinicMembership {
 
   @@id([userId, clinicId])
   @@index([clinicId])
+}
+
+// ============================================================================
+// ── RevOS 2.0: schedule ──
+// The team schedule, calendar links, consult bookings sent to the clinic's
+// CRM, clinic notes read from the CRM, and the sheet importers for the team
+// schedule, Consults Booked, flash history and clinic notes exports.
+// See docs/schedule.md.
+// ============================================================================
+
+/// One line on the team schedule: a person at a clinic on a day (on site or
+/// remote), a person out of the office, or a note for a day.
+model TeamShift {
+  id            String       @id @default(cuid())
+  /// Calendar day, YYYY-MM-DD (the schedule is kept in Central time).
+  day           String
+  /// on_site | remote | out | note
+  kind          String       @default("on_site")
+  /// The RevOS login this line is for (matched on import, or picked).
+  userId        String?
+  user          User?        @relation("TeamShifts", fields: [userId], references: [id], onDelete: SetNull)
+  /// The implementor this line is for when no login matched.
+  implementorId String?
+  implementor   Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// The name as written on the schedule, or a note's text. Shown when no login matched.
+  label         String
+  /// Null for out of office, and for notes that aren't at a clinic.
+  clinicId      String?
+  clinic        Clinic?      @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Hours as written ("9-3", "1:30pm", "AM").
+  hours         String?
+  /// "?" or "(tent)" on the sheet.
+  tentative     Boolean      @default(false)
+  /// The import (SheetImport) that made it; null when added by hand. Undo deletes it.
+  importId      String?
+  createdById   String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([day])
+  @@index([userId, day])
+  @@index([clinicId, day])
+  @@index([importId])
+}
+
+/// One run of a sheet importer. Each one shows a preview first, is safe to
+/// run again (rows already in RevOS are skipped) and can be undone as a batch.
+model SheetImport {
+  id          String    @id @default(cuid())
+  /// team_schedule | consults_booked | flash_history | clinic_notes
+  kind        String
+  /// Null for the team schedule (it covers every clinic).
+  clinicId    String?
+  clinic      Clinic?   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  fileName    String?
+  /// done | undone
+  status      String    @default("done")
+  rowsTotal   Int       @default(0)
+  created     Int       @default(0)
+  skipped     Int       @default(0)
+  flagged     Int       @default(0)
+  /// The match report: row numbers, reason codes and ids only (never names, phones or notes).
+  report      Json?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  undoneAt    DateTime?
+  undoneById  String?
+
+  @@index([kind, createdAt])
+  @@index([clinicId, createdAt])
+}
+
+/// A consult booked for a lead (on the call desk, or from the Consults Booked
+/// sheet) and whether it reached the clinic's CRM.
+model ConsultBooking {
+  id            String    @id @default(cuid())
+  clinicId      String
+  clinic        Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// The lead (a plain column, like FlashConsult.leadId).
+  leadId        String
+  apptAt        DateTime
+  /// desk | sheet
+  source        String    @default("desk")
+  /// Who booked it: a RevOS login, or the name the sheet gives.
+  bookedById    String?
+  bookedByName  String?
+  bookedAt      DateTime  @default(now())
+  /// The CRM it goes to (zenoti | mindbody | aesthetic_record), or null when none is connected.
+  crmProvider   String?
+  /// pending | sent | failed | to_enter | entered | not_needed (past bookings from a sheet)
+  crmStatus     String    @default("pending")
+  /// The CRM's appointment id, once sent.
+  crmExternalId String?
+  /// Short message from the last failed send (never a vendor response).
+  crmError      String?
+  crmAttempts   Int       @default(0)
+  crmSentAt     DateTime?
+  /// "Entered in CRM" on the clinic's list.
+  enteredAt     DateTime?
+  enteredById   String?
+  /// The time moved after it reached the CRM: the clinic changes it there.
+  changedAt     DateTime?
+  /// Cancelled in RevOS after it was booked.
+  cancelledAt   DateTime?
+  /// False when a no-show or a cancel the clinic reported ended it: the
+  /// clinic has nothing to cancel in its CRM (also once a send in flight lands).
+  cancelNeedsCrm Boolean  @default(true)
+  /// The Consults Booked import that made it; undo deletes it.
+  importId      String?
+  /// Imported rows only: clinic|lead|day, so importing the same sheet twice
+  /// at once can't add a consult twice.
+  importKey     String?   @unique
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([clinicId, crmStatus])
+  @@index([clinicId, apptAt])
+  @@index([leadId])
+  @@index([importId])
+  @@index([bookedById, apptAt])
+}
+
+/// A clinic note read from the clinic's CRM or its notes export, shown
+/// read-only on the patient's Notes tab. The text is encrypted.
+model CrmNote {
+  id         String   @id @default(cuid())
+  clinicId   String
+  clinic     Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// zenoti | mindbody | aesthetic_record (an uploaded export)
+  source     String
+  /// The CRM's id for the note (a hash of the row for an export), so pulling
+  /// or importing again never adds it twice.
+  externalId String
+  /// When it was written in the CRM.
+  notedAt    DateTime
+  /// Who wrote it, as the CRM gives it.
+  author     String?
+  /// Encrypted (encryptField).
+  body       String
+  /// The notes import that made it; undo deletes it.
+  importId   String?
+  createdAt  DateTime @default(now())
+
+  @@unique([clinicId, source, externalId])
+  @@index([customerId, notedAt])
+  @@index([importId])
+}
+
+/// A secret calendar link (ICS) that Google Calendar subscribes to: one
+/// person's days and consults, or one clinic's consults and team for one
+/// person (each person has their own clinic link, so it stops working when
+/// they lose access). Lookups use a sha256 of the token; an encrypted copy
+/// lets its owner copy it again.
+model CalendarFeed {
+  id            String    @id @default(cuid())
+  /// user | clinic
+  kind          String
+  /// Whose link it is (both kinds).
+  userId        String?
+  user          User?     @relation("CalendarFeeds", fields: [userId], references: [id], onDelete: Cascade)
+  clinicId      String?
+  clinic        Clinic?   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  tokenHash     String    @unique
+  tokenEnc      String
+  /// kind|userId|clinicId while the link works, null once it's off: at most
+  /// one working link per person and clinic, even if "New link" is pressed twice.
+  liveKey       String?   @unique
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+  lastFetchedAt DateTime?
+
+  @@index([userId])
+  @@index([clinicId])
+}
+
+/// Settings for the schedule, bookings and their checks: one row, id "default".
+model ScheduleSettings {
+  id                      String   @id @default("default")
+  /// A desk booking that hasn't reached the CRM after this many hours shows as an anomaly.
+  crmBookingGraceHours    Int      @default(24)
+  /// A sale on a flash report with no plan in RevOS after this many days.
+  saleNoPlanGraceDays     Int      @default(3)
+  /// A sale paid outside RevOS that isn't logged after this many days.
+  outsidePaymentGraceDays Int      @default(7)
+  /// How far back those checks look.
+  checkLookbackDays       Int      @default(60)
+  /// Calendar links cover this many days back and ahead.
+  feedDaysBack            Int      @default(30)
+  feedDaysAhead           Int      @default(120)
+  updatedById             String?
+  updatedAt               DateTime @updatedAt
+}
+
+// ============================================================================
+// ── RevOS 2.0: churn ──
+// Premiere Wellness (the RevOS team) runs every cancellation: a clinic
+// forwards the request, a super admin decides it, billing stops and the
+// patient goes inactive. The anomaly queue lists what nightly checks find.
+// src/lib/churn/*, src/lib/anomalies/*; prisma/sql/2026-12-v2-churn.sql.
+// ============================================================================
+
+/// A patient asked to cancel. Clinics forward it from the patient page,
+/// Premiere Wellness logs it, or it comes from the revenue workbook's
+/// Cancelled tab. Only a super admin decides it; clinics see the outcome.
+model CancellationRequest {
+  id              String    @id @default(cuid())
+  clinicId        String?
+  clinic          Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  customerId      String
+  customer        Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// The patient's active plans when the request came in.
+  subscriptionIds String[]  @default([])
+  scheduleIds     String[]  @default([])
+  /// push | seven_day_clause | cancellation | never_paid | other
+  reason          String
+  /// How it arrived: text | email | phone | clinic
+  channel         String
+  /// The day it arrived in writing (the workbook's "In writing?").
+  writtenNoticeOn DateTime?
+  receivedAt      DateTime  @default(now())
+  /// Free text, encrypted.
+  notes           String?
+  /// open | save_attempt | deciding (claimed, billing being stopped) | decided | closed
+  status          String    @default("open")
+  /// cancelled | kept (set when decided)
+  outcome         String?
+  /// none | partial | full. Refunds themselves go through the refund route.
+  refundDecision  String?
+  refundCents     Int?
+  /// What the decision cancelled: "subscription:<id>" / "schedule:<id>".
+  cancelledPlans  String[]  @default([])
+  decidedById     String?
+  decidedAt       DateTime?
+  closedAt        DateTime?
+  /// Save attempt: when it went on the call desk, and the lead it used.
+  saveAttemptAt   DateTime?
+  saveLeadId      String?
+  /// clinic (forwarded from the patient page) | staff (logged by Premiere Wellness) | import
+  source          String    @default("clinic")
+  requestedById   String?
+  /// Workbook import: the batch, and the row's key ("<clinicId>:<hash>") so a
+  /// re-run changes nothing twice.
+  importId        String?
+  importKey       String?   @unique
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status])
+  @@index([customerId])
+  @@index([clinicId, receivedAt])
+  @@index([importId])
+}
+
+/// One upload of a revenue workbook's Cancelled tab. Undo removes the rows it
+/// created (unless someone has changed them since).
+model CancellationImport {
+  id          String    @id @default(cuid())
+  clinicId    String
+  fileName    String?
+  createdById String?
+  rowsTotal   Int       @default(0)
+  created     Int       @default(0)
+  updated     Int       @default(0)
+  skipped     Int       @default(0)
+  unmatched   Int       @default(0)
+  /// Match report: sheet row numbers and what happened, no patient details.
+  report      Json?
+  undoneAt    DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([clinicId, createdAt])
+}
+
+/// One item on the anomaly queue: what a check (src/lib/anomalies) found about
+/// one patient (or one record), kept across nightly runs. Resolved items stay
+/// resolved until the facts change (a new fingerprint).
+model Anomaly {
+  id           String    @id @default(cuid())
+  /// The check that found it (AnomalyCheck.kind).
+  kind         String
+  /// "customer:<id>", else "href:<href>": one item per kind per patient.
+  targetKey    String
+  clinicId     String?
+  customerId   String?
+  title        String
+  detail       String
+  href         String
+  since        DateTime
+  /// Hash of title + detail: a change reopens a resolved item.
+  fingerprint  String
+  /// open | snoozed | resolved | cleared (the check stopped finding it)
+  status       String    @default("open")
+  snoozedUntil DateTime?
+  /// Encrypted.
+  note         String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  firstSeenAt  DateTime  @default(now())
+  lastSeenAt   DateTime  @default(now())
+  clearedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([kind, targetKey])
+  @@index([status])
+  @@index([customerId])
+}
+
+/// Settings for the churn work and the anomaly checks (one row, id "default").
+model ChurnSettings {
+  id                   String   @id @default("default")
+  /// Mark a patient inactive when their last plan ends (and active again when
+  /// such a patient gets a new plan).
+  autoInactive         Boolean  @default(true)
+  /// Days a failed payment may wait with no follow-up.
+  failedUnresolvedDays Int      @default(7)
+  /// Days after a sale (or a plan starting) with no card on file.
+  pushNoCardDays       Int      @default(3)
+  /// How far the first monthly payment may be from 30 days after the down payment.
+  rmrToleranceDays     Int      @default(5)
+  /// Days a cancel request may wait undecided while billing continues.
+  cancelOpenDays       Int      @default(3)
+  /// Days a card may sit on file with no plan running.
+  cardNoPlanDays       Int      @default(7)
+  /// How far back the checks look.
+  lookbackDays         Int      @default(120)
+  updatedById          String?
+  updatedAt            DateTime @updatedAt
+}
+
+// ============================================================================
+// ── RevOS 2.0: flows ──
+// Automated patient texts and steps (src/lib/flows/): welcome, receipts,
+// notices before a renewal, failed-card and card requests (Push), win-back,
+// and late-cancel / no-show fees. Texting itself is src/lib/texting/.
+// ============================================================================
+
+/// One clinic's flow settings. Every field is an override: null (or empty)
+/// means the default in src/lib/flows/settings.ts.
+model ClinicFlowSettings {
+  clinicId           String   @id
+  clinic             Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Flows switched off at this clinic (FLOW_KEYS).
+  pausedFlows        String[] @default([])
+  /// Message templates by key, as a JSON object; a missing key uses the default.
+  templatesJson      String?
+  /// Days before a renewal the notice goes out.
+  preChargeDays      Int?
+  /// Days after the sale for each card request (Push); empty = default.
+  cardRequestDays    Int[]    @default([])
+  /// Card requests only for sales (flash report or plan) this recent, in days.
+  cardRequestLookbackDays Int?
+  /// A cancel this close to the appointment counts as late (hours).
+  lateCancelHours    Int?
+  noShowFeeCents     Int?
+  /// Days after a plan ends before the first win-back step, then the second.
+  winBackDays        Int?
+  winBackSecondDays  Int?
+  /// Appointment reminders: the first one's days before, and the send times
+  /// (minutes after midnight, clinic time) of the earlier ones and the same-day one.
+  reminderDaysBefore Int?
+  reminderMinute     Int?
+  dayOfMinute        Int?
+  /// The call script the desk shows for this clinic.
+  callScript         String?
+  updatedById        String?
+  updatedAt          DateTime @updatedAt
+}
+
+/// One automated step, done once: its key is the never-twice guard
+/// ("welcome:<customer>", "receipt:<charge>", "precharge:<sub>:<day>", ...).
+model FlowEvent {
+  id         String   @id @default(cuid())
+  /// welcome | receipt | precharge | failed_card | card_request | winback
+  flow       String
+  key        String   @unique
+  clinicId   String?
+  customerId String?
+  leadId     String?
+  smsId      String?
+  /// queued | sent | skipped | failed | done
+  status     String
+  /// Why it was skipped, or a short note. Never patient data.
+  detail     String?
+  createdAt  DateTime @default(now())
+
+  @@index([flow, createdAt])
+  @@index([customerId, createdAt])
+}
+
+/// A patient in a flow with several steps over days: card requests while a
+/// sale has no card (Push), and win-back after a plan ends.
+model FlowEnrollment {
+  id          String    @id @default(cuid())
+  /// card_request | winback
+  flow        String
+  clinicId    String?
+  customerId  String
+  leadId      String?
+  /// What started it (the sale, or the plan that ended): never enrolled twice for one.
+  refKey      String
+  /// When the clock started (sold, or the plan ended).
+  startedAt   DateTime
+  /// Steps done so far.
+  step        Int       @default(0)
+  /// When the next step is due (null once it's over).
+  nextAt      DateTime?
+  /// active | done | stopped
+  status      String    @default("active")
+  /// card_added | booked | opted_out | new_plan | no_phone | ...
+  stopReason  String?
+  lastTouchAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([flow, customerId, refKey])
+  @@index([flow, status, nextAt])
+  @@index([clinicId, flow])
+}
+
+/// A late-cancel or no-show fee. The desk's mark creates it (pending); it is
+/// charged only after a super admin approves, and never twice for one
+/// appointment (leadId + apptAt).
+model NoShowFee {
+  id                  String    @id @default(cuid())
+  clinicId            String
+  leadId              String
+  customerId          String?
+  apptAt              DateTime
+  /// no_show | late_cancel
+  kind                String
+  amountCents         Int
+  /// pending | charging | charged | declined | unknown | waived
+  status              String    @default("pending")
+  /// Charge tries (each gets its own Fortis reference).
+  attempts            Int       @default(0)
+  markedById          String?
+  decidedById         String?
+  decidedAt           DateTime?
+  paymentMethodId     String?
+  chargeId            String?
+  fortisTransactionId String?
+  error               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([leadId, apptAt])
+  @@index([status, createdAt])
+  @@index([clinicId, status])
 }
 
 // ============================================================================

@@ -19,7 +19,12 @@ export default async function ClinicCallCenterLayout({
   return (
     <PhoneProvider clinicId={clinic.id}>
       <div className="space-y-5">
-        <ClinicTabs clinicId={clinic.id} clinicName={clinic.name} clinics={clinics.map((c) => ({ id: c.id, name: c.name }))} />
+        <ClinicTabs
+          clinicId={clinic.id}
+          clinicName={clinic.name}
+          clinics={clinics.map((c) => ({ id: c.id, name: c.name }))}
+          isSuper={session.user.originalRole === "SUPER_ADMIN"}
+        />
         {children}
       </div>
     </PhoneProvider>

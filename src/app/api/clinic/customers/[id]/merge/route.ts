@@ -136,6 +136,43 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Cancel requests cascade-delete too; losing an open one would leave the
+    // patient billed with nobody deciding it.
+    await tx.cancellationRequest.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
+    // Clinic notes read from the CRM or an export cascade-delete too.
+    await tx.crmNote.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
+    // Money (src/lib/payouts/): sales paid at the clinic cascade-delete too,
+    // which would drop what the clinic owes RevOS. Payout and payroll lines
+    // only point at the patient, but follow so they still trace to one.
+    await tx.outsidePayment.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.payoutLine.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.payrollLine.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    // The flows (src/lib/flows/): texts, done steps and fees follow the
+    // patient, so nothing is sent twice or left pointing nowhere. Their
+    // enrolments (running or finished) move too, so the kept patient can't
+    // go through win-back or card requests twice for the same plan or sale;
+    // where the kept patient already has one for the same thing, theirs
+    // stays and the duplicate's stops.
+    await tx.smsMessage.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.flowEvent.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.noShowFee.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    const keptKeys = new Set(
+      (await tx.flowEnrollment.findMany({ where: { customerId: primary.id }, select: { flow: true, refKey: true } })).map((e) => `${e.flow}|${e.refKey}`),
+    );
+    for (const en of await tx.flowEnrollment.findMany({ where: { customerId: source.id }, select: { id: true, flow: true, refKey: true, status: true } })) {
+      if (!keptKeys.has(`${en.flow}|${en.refKey}`)) {
+        await tx.flowEnrollment.update({ where: { id: en.id }, data: { customerId: primary.id } });
+        keptKeys.add(`${en.flow}|${en.refKey}`);
+      } else if (en.status === "active") {
+        await tx.flowEnrollment.update({ where: { id: en.id }, data: { status: "stopped", stopReason: "merged", nextAt: null } });
+      }
+    }
 
     // Carry over attribution / notes / contact gaps from the duplicate.
     await tx.customer.update({

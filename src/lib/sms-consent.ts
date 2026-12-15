@@ -11,6 +11,8 @@
 import { z } from "zod";
 import { usMobile } from "./phone";
 import {
+  ACCOUNT_DISCLOSURE,
+  ACCOUNT_DISCLOSURE_VERSION,
   APPOINTMENT_DISCLOSURE,
   DISCLOSURE_VERSION,
   MARKETING_DISCLOSURE,
@@ -33,6 +35,9 @@ export const ConsentBody = z.object({
   phone: z.string().max(40),
   appointments: z.boolean(),
   marketing: z.boolean(),
+  /** Account texts (ACCOUNT_DISCLOSURE): its own box, with its own version. */
+  billing: z.boolean().optional(),
+  accountDisclosureVersion: z.string().max(20).optional(),
   disclosureVersion: z.string().max(20),
   // Hidden field; people never see it, so anything in it came from a bot.
   website: z.string().max(200).optional(),
@@ -50,6 +55,7 @@ export function checkConsent(raw: unknown): ConsentCheck {
   const input = parsed.data;
   if (input.website) return { ok: false, reason: "bot" };
   if (input.disclosureVersion !== DISCLOSURE_VERSION) return { ok: false, reason: "stale_page" };
+  if (input.billing !== undefined && input.accountDisclosureVersion !== ACCOUNT_DISCLOSURE_VERSION) return { ok: false, reason: "stale_page" };
   const phone = usMobile(input.phone);
   if (!phone) return { ok: false, reason: "invalid_phone" };
   return { ok: true, phone, input };
@@ -57,9 +63,11 @@ export function checkConsent(raw: unknown): ConsentCheck {
 
 /** The AuditLog row for an accepted submission. */
 export function consentRecord(c: { phone: string; input: ConsentInput }, ip: string, userAgent: string | null) {
+  // The account box only on pages that showed it (its own version).
+  const account = c.input.billing !== undefined;
   return {
     actorRole: "PUBLIC",
-    action: c.input.appointments || c.input.marketing ? SMS_CONSENT_ACTIONS.optIn : SMS_CONSENT_ACTIONS.declined,
+    action: c.input.appointments || c.input.marketing || c.input.billing ? SMS_CONSENT_ACTIONS.optIn : SMS_CONSENT_ACTIONS.declined,
     targetType: "Phone",
     targetId: c.phone,
     metadata: JSON.stringify({
@@ -67,10 +75,15 @@ export function consentRecord(c: { phone: string; input: ConsentInput }, ip: str
       lastName: c.input.lastName,
       appointments: c.input.appointments,
       marketing: c.input.marketing,
+      ...(account ? { billing: c.input.billing, accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION } : {}),
       source: `web:${OPT_IN_PATH}`,
       disclosureVersion: DISCLOSURE_VERSION,
-      // Both boxes' wording, as shown; the two booleans say which were checked.
-      disclosures: { appointments: APPOINTMENT_DISCLOSURE, marketing: MARKETING_DISCLOSURE },
+      // Each box's wording, as shown; the booleans say which were checked.
+      disclosures: {
+        appointments: APPOINTMENT_DISCLOSURE,
+        marketing: MARKETING_DISCLOSURE,
+        ...(account ? { billing: ACCOUNT_DISCLOSURE } : {}),
+      },
       privacyUrl: SITE_ORIGIN + PRIVACY_PATH,
       termsUrl: SITE_ORIGIN + TERMS_PATH,
       ip,

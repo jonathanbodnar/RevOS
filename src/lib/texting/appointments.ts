@@ -23,6 +23,7 @@ import { addressLine, appointmentText, REMINDER_KINDS, type ApptTextKind, type C
 import { consentBlock, reminderDue } from "./schedule";
 import { loadTextingSettings, processQueue, queueText, textingNow, type SendResult, type TextingSettings } from "./send";
 import { recordVerbalConsent } from "./consent";
+import { flowSettingsCache, reminderTiming } from "../flows/config";
 
 /** Name, one-line address, call-back number and time zone for a clinic's texts. */
 export async function clinicTextInfo(clinicId: string): Promise<ClinicTextInfo | null> {
@@ -151,7 +152,8 @@ export async function textsAfterMark(input: {
 
 /** Outcomes that set the current appointment time (the "booked at" for reminders). */
 const BOOKING_OUTCOMES = ["book", "resch", "appt"];
-const LOOK_AHEAD_MS = 3.5 * 86400_000;
+// A clinic's first reminder can be up to 7 days ahead (src/lib/flows/settings.ts).
+const LOOK_AHEAD_MS = 7.5 * 86400_000;
 
 /** The reminders cron: queue what's due, then retry everything queued. */
 export async function runReminders() {
@@ -195,6 +197,7 @@ async function queueDueReminders(now: Date, settings: TextingSettings): Promise<
   // Once per (lead, kind, appointment time): a moved appointment gets its own.
   const done = new Set(sent.map((x) => `${x.leadId}|${x.kind}|${x.refAt?.toISOString()}`));
   const infos = new Map<string, ClinicTextInfo | null>();
+  const flowSettings = flowSettingsCache();
 
   let queued = 0;
   for (const lead of leads) {
@@ -202,7 +205,8 @@ async function queueDueReminders(now: Date, settings: TextingSettings): Promise<
     if (!infos.has(lead.clinicId)) infos.set(lead.clinicId, await clinicTextInfo(lead.clinicId));
     const info = infos.get(lead.clinicId);
     if (!info) continue;
-    const kind = reminderDue({ now, apptAt: lead.apptAt, tz: info.tz, bookedAt: bookedAt.get(lead.id) ?? null });
+    const timing = reminderTiming(await flowSettings(lead.clinicId));
+    const kind = reminderDue({ now, apptAt: lead.apptAt, tz: info.tz, bookedAt: bookedAt.get(lead.id) ?? null, timing });
     if (!kind || done.has(`${lead.id}|${kind}|${lead.apptAt.toISOString()}`)) continue;
     const r = await safely("reminder", () => queueApptText(kind, lead, lead.apptAt!, { info, settings }));
     if (r) queued++;

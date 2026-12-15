@@ -35,6 +35,7 @@ export default async function ClinicLayout({
     : [
         { href: "/clinic", label: "Overview", icon: "home" as const },
         { href: "/clinic/customers", label: "Customers", icon: "users" as const },
+        { href: "/clinic/bookings", label: "Bookings to enter", icon: "calendar" as const },
         { href: "/clinic/reports", label: "At-risk patients", icon: "target" as const },
         { href: "/clinic/leaderboard", label: "Leaderboard", icon: "trophy" as const },
         { href: "/clinic/charges", label: "Transactions", icon: "receipt" as const },
