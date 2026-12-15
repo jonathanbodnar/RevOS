@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 3;
+export const SCRIPT_VERSION = 4;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -47,7 +47,7 @@ const SCRIPT = String.raw`/**
  */
 
 var REVOS_URL = "__REVOS_BASE_URL__";
-var P_KEY = "REVOS_KEY", P_URL = "REVOS_URL", P_CURSOR = "REVOS_CURSOR", P_TAB = "REVOS_TAB";
+var P_KEY = "REVOS_KEY", P_URL = "REVOS_URL", P_CURSOR = "REVOS_CURSOR", P_TAB = "REVOS_TAB", P_FILL = "REVOS_FILL";
 var ID_HEADER = "RevOS ID", EDITED_HEADER = "RevOS edited";
 var PUSH_CHUNK = 400;
 // Apps Script stops a run at 6 minutes; stop early and continue next time.
@@ -67,9 +67,27 @@ var ALIASES = {
   revosId: ["revos id"], edited: ["revos edited"]
 };
 
-// When no header matches exactly: any header with these words (first one wins).
-var LOOSE_PHONE = /mobile|cell|phone|telephone|^tel\b|contact number/;
-var LOOSE_STATUS = /status|disposition|outcome/;
+// When no header matches exactly (a sheet pasted from a CRM export:
+// "Firstname", "Client Name", "Phone #", "Lead Status", "Comments"), the same
+// rules as RevOS's file importer: [field, patterns, deny, prefer]. Each field
+// takes the first free column the first matching pattern finds.
+var GUESS = [
+  ["mobile", [/phone/, /mobile/, /cell/, /number/, /telephone|^tel\b/],
+    /type|\bext\b|extension|country|opt.?(in|out)|consent|permission|verified|status|date|member|invoice|account|card|record|zip|postal|\bid\b|count/, /mobile|cell/],
+  ["email", [/^e-?mail( address)?$/, /e-?mail/], /opt|consent|status|verified|bounce|unsub/],
+  ["firstName", [/^first/, /first ?name/], /visit|seen|date|appoint|call|contact|time/],
+  ["lastName", [/^last ?name$/, /last ?name/, /surname/, /family ?name/]],
+  ["fullName", [/^name$/, /full ?name/, /name/, /patient/, /client/, /^(guest|lead|contact|customer)$/],
+    /clinic|cent(er|re)|location|provider|staff|employee|campaign|business|company|practice|referr|form|ad ?set|user ?name|file|\b(id|code|number|no)\b|#|date|status|first|last|e-?mail|phone/],
+  ["status", [/^status$/, /status/, /stage/, /disposition/, /outcome/], /marital|e-?mail|sms|text|payment|invoice|membership|account/],
+  ["lastCall", [/last.*call/, /call.*date/, /date.*call/, /last contact/, /last ?(attempt|dial)/]],
+  ["notes", [/^notes?$/, /^call notes?/, /comment/, /note/]],
+  ["externalId", [/^id$/, /^(guest|client|patient|lead|contact|customer|member) ?(id|code|#|number)$/, /external ?id/, /crm ?id/, /record ?(id|#)/, /^code$/, /\bid$/],
+    /phone|e-?mail|cent(er|re)|location|provider|staff|invoice|appointment|card/]
+];
+// Fields RevOS fills blanks from on a lead it already has. When a newer
+// script reads more of them, every linked row is sent once more.
+var FILL_FIELDS = ["firstName", "lastName", "fullName", "email", "externalId", "notes"];
 // How far down a tab the header row may be (title or totals rows above it).
 var HEADER_ROWS = 30;
 
@@ -187,7 +205,7 @@ function revosDisconnect() {
   removeTriggers_(["revosAutoSync", "revosOnEdit"]);
   track_("disconnect");
   var p = props_();
-  [P_KEY, P_URL, P_CURSOR, P_TAB].forEach(function (k) { p.deleteProperty(k); });
+  [P_KEY, P_URL, P_CURSOR, P_TAB, P_FILL].forEach(function (k) { p.deleteProperty(k); });
   toast_("Disconnected from RevOS.");
 }
 
@@ -300,20 +318,29 @@ function summary_(s) {
   return s.early ? out + " Not finished: the next sync continues." : out;
 }
 
-/** New rows (a phone, no RevOS ID) and rows people changed, 400 at a time. */
+/**
+ * New rows (a phone, no RevOS ID) and rows people changed, 400 at a time.
+ * When this script reads more of the fill-in columns than the last full send
+ * did (names, email, CRM ID, notes), every linked row goes once more, so
+ * RevOS fills those blanks on leads it already has (it never overwrites).
+ */
 function push_(tab, data, stats, deadline) {
-  var c = tab.cols, todo = [];
+  var c = tab.cols, todo = [], p = props_();
+  var fill = FILL_FIELDS.filter(function (k) { return c[k]; }), had = (p.getProperty(P_FILL) || "").split(",");
+  var grew = fill.filter(function (k) { return had.indexOf(k) < 0; });
+  var resend = grew.length > 0, newNotes = grew.indexOf("notes") >= 0;
   for (var i = 0; i < data.length; i++) {
     var v = data[i], id = cellText_(v[c.revosId - 1]).trim(), mark = cellText_(v[c.edited - 1]);
     var phones = phonesOf_(c, v);
-    if (id ? !mark : !phones.length) continue;
+    if (id ? !mark && !resend : !phones.length) continue;
     var l = markLetters_(mark), get = function (col) { return col ? cellText_(v[col - 1]) : null; };
-    var notes = get(c.notes);
+    var notes = get(c.notes), first = get(c.firstName), last = get(c.lastName);
+    if (!c.firstName && !c.lastName && c.fullName) { var nm = splitName_(get(c.fullName)); first = nm.first; last = nm.last; }
     todo.push({ i: i, mark: mark, key: phoneKey_(phones[0]), body: {
       row: tab.headerRow + 1 + i, leadId: id || null, phones: phones,
-      firstName: get(c.firstName), lastName: get(c.lastName), email: get(c.email), externalId: get(c.externalId),
+      firstName: first, lastName: last, email: get(c.email), externalId: get(c.externalId),
       status: get(c.status), notes: notes && notes.length > 4000 ? notes.slice(-4000) : notes,
-      statusEdited: l.indexOf("S") >= 0, notesEdited: l.indexOf("N") >= 0,
+      statusEdited: l.indexOf("S") >= 0, notesEdited: l.indexOf("N") >= 0 || (id !== "" && newNotes),
       appointmentEdited: l.indexOf("A") >= 0, callbackEdited: l.indexOf("C") >= 0,
       appointment: get(c.appointment), callback: get(c.callback), lastCalled: get(c.lastCall)
     } });
@@ -328,6 +355,18 @@ function push_(tab, data, stats, deadline) {
     stats.changed += res.counts.updated;
     writeBack_(tab, chunk, res.rows);
   }
+  // Every row went: the fill-in columns are sent from now on only when they change.
+  p.setProperty(P_FILL, fill.join(","));
+}
+
+/** "Jane Doe" → Jane / Doe; "Doe, Jane" → Jane / Doe; "Jane" → Jane. */
+function splitName_(full) {
+  var s = String(full == null ? "" : full).replace(/\s+/g, " ").trim();
+  if (!s) return { first: null, last: null };
+  var comma = s.indexOf(",");
+  if (comma >= 0) return { first: s.slice(comma + 1).trim() || null, last: s.slice(0, comma).trim() || null };
+  var parts = s.split(" ");
+  return { first: parts[0] || null, last: parts.slice(1).join(" ") || null };
 }
 
 /**
@@ -504,22 +543,33 @@ function describeTop_(top) {
   return "no header row in the top " + top.length + " rows";
 }
 
+/** Header row → column (1-based) per field: exact names first (ALIASES), then GUESS. */
 function mapColumns_(header) {
-  var names = header.map(norm_), cols = {};
+  var names = header.map(norm_), cols = {}, taken = {};
   Object.keys(ALIASES).forEach(function (field) {
     for (var a = 0; a < ALIASES[field].length; a++) {
       var at = names.indexOf(ALIASES[field][a]);
-      if (at >= 0) { cols[field] = at + 1; return; }
+      if (at >= 0 && !taken[at + 1]) { cols[field] = at + 1; taken[at + 1] = true; return; }
     }
   });
-  // Headers like "Phone #", "Cell Number" or "Lead Status".
-  var loose = function (re, skip) {
-    for (var i = 0; i < names.length; i++) if (names[i] && re.test(names[i]) && skip.indexOf(i + 1) < 0) return i + 1;
-    return 0;
-  };
-  var taken = Object.keys(cols).map(function (k) { return cols[k]; });
-  if (!cols.mobile && !cols.home && !cols.work) { var ph = loose(LOOSE_PHONE, taken); if (ph) { cols.mobile = ph; taken.push(ph); } }
-  if (!cols.status) { var st = loose(LOOSE_STATUS, taken); if (st) cols.status = st; }
+  GUESS.forEach(function (g) {
+    var field = g[0], patterns = g[1], deny = g[2], prefer = g[3];
+    if (cols[field]) return;
+    if (field === "mobile" && (cols.home || cols.work)) return;
+    if (field === "fullName" && (cols.firstName || cols.lastName)) return;
+    for (var k = 0; k < patterns.length; k++) {
+      var hits = [];
+      for (var i = 0; i < names.length; i++) {
+        if (names[i] && !taken[i + 1] && patterns[k].test(names[i]) && !(deny && deny.test(names[i]))) hits.push(i + 1);
+      }
+      if (!hits.length) continue;
+      var pick = hits[0];
+      if (prefer) for (var h = 0; h < hits.length; h++) if (prefer.test(names[hits[h] - 1])) { pick = hits[h]; break; }
+      cols[field] = pick;
+      taken[pick] = true;
+      return;
+    }
+  });
   return cols;
 }
 
