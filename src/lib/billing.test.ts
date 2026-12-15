@@ -309,3 +309,11 @@ test("month ends clamp without drifting: Jan 31 → Feb 28 → Mar 31; a deliber
   assert.equal(addFrequency(new Date("2027-01-08T00:00:00Z"), "weekly").toISOString().slice(0, 10), "2027-01-15");
   assert.equal(nextDueAfter(new Date("2026-10-31T00:00:00Z"), "monthly", NOW).toISOString().slice(0, 10), "2027-01-31");
 });
+
+test("a run stops starting new charges when its time budget is used up, and says more", async () => {
+  setup({ subs: [dueSub(), dueSub({ id: "sub-2" })] });
+  const charge = approved();
+  const sum = await runBilling({ now: NOW, timeBudgetMs: -1 });
+  assert.equal(charge.mock.callCount(), 0);
+  assert.equal(sum.more, true);
+});
