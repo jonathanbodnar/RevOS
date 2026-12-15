@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 5;
+export const SCRIPT_VERSION = 6;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -128,6 +128,32 @@ function savedKeyWorks_() {
   }
 }
 
+/**
+ * Merged cells stop rows being moved or sorted. RevOS > Find merged cells
+ * lists them on the tab that's open (by address only) and offers to unmerge
+ * them all; each area's text stays in its first cell.
+ */
+function revosFindMerged() {
+  var ui = SpreadsheetApp.getUi();
+  try {
+    var sh = SpreadsheetApp.getActiveSheet();
+    var merged = sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).getMergedRanges();
+    track_("find_merged");
+    if (!merged.length) {
+      ui.alert("No merged cells on \"" + sh.getName() + "\". If rows still won't move, check Data > Protect sheets and ranges, and that whole rows are selected (click the row numbers).");
+      return;
+    }
+    var where = merged.slice(0, 40).map(function (r) { return r.getA1Notation(); }).join(", ") + (merged.length > 40 ? ", …" : "");
+    var msg = merged.length + " merged area" + (merged.length === 1 ? "" : "s") + " on \"" + sh.getName() + "\": " + where +
+      "\n\nUnmerge them all? The text stays in the first cell of each area.";
+    if (ui.alert("Merged cells", msg, ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+    merged.forEach(function (r) { r.breakApart(); });
+    toast_("Unmerged " + merged.length + " area" + (merged.length === 1 ? "" : "s") + ". Rows can be moved now.");
+  } catch (e) {
+    alert_(e.message);
+  }
+}
+
 /** Which column each field is read from: RevOS > Check columns. */
 function revosCheckColumns() {
   try {
@@ -172,6 +198,7 @@ function onOpen() {
     .addItem("Turn off automatic sync", "revosTurnOff")
     .addItem("Set up status column", "revosSetUpStatus")
     .addItem("Check columns", "revosCheckColumns")
+    .addItem("Find merged cells", "revosFindMerged")
     .addSeparator()
     .addItem("Disconnect", "revosDisconnect")
     .addToUi();
