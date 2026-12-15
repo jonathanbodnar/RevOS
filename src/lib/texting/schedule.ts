@@ -110,6 +110,7 @@ export type ConsentRow = { appointments: boolean; marketing: boolean; billing?: 
 
 export type SkipReason =
   | "texting_off"
+  | "account_texts_off"
   | "no_from_number"
   | "no_consent"
   | "opted_out"
@@ -122,6 +123,7 @@ export type SkipReason =
 
 export const SKIP_LABEL: Record<SkipReason, string> = {
   texting_off: "Texting is off",
+  account_texts_off: "Account texts are off",
   no_from_number: "No texting number set",
   no_consent: "No consent for this kind of text",
   opted_out: "Replied STOP",

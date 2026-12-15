@@ -36,6 +36,8 @@ import { isPaused } from "./settings";
 import { renderTemplate } from "./templates";
 
 export const WINBACK_LOOKBACK_DAYS = 90;
+/** At most this many new win-back enrolments per cron call (the rest wait for the next). */
+export const WINBACK_ENROL_PER_RUN = 200;
 
 type Ended = { customerId: string; clinicId: string | null; endedAt: Date; planId: string };
 
@@ -105,65 +107,88 @@ async function stopReason(en: { customerId: string; startedAt: Date; leadId: str
   return null;
 }
 
+/** Stages the win-back never resets: the desk has them booked, rebooking, or they came in. */
+const NEVER_RESET = new Set(["booked", "resched", "showed"]);
+
 /**
- * Put a former patient back on the desk in their clinic: their lead (by
- * phone) back to "new" with priority, or a new lead. Returns the lead id, or
- * a reason it can't (booked ahead, or do not call). A lead with a call back
- * still ahead is being worked already: it's left exactly as it is
- * (`untouched`). Before a lead changes, its stage, call back, lost reason and
- * appointment go into its history, so nothing the desk knew is lost.
+ * Put a former patient back on the desk in their clinic: their lead (the one
+ * linked to them, else the one with their number) back to "new" with
+ * priority, or a new lead. Returns the lead id, or a reason to stop (do not
+ * call on any of their leads, or booked / came in).
+ *
+ * Left exactly as it is (`untouched`): a lead the desk is rebooking, or one
+ * with a call back still ahead. Before a lead changes, its stage, call back,
+ * lost reason, appointment and next due day go into its history, in the same
+ * transaction as the change, and the change only applies to the lead as it
+ * was read: a booking made meanwhile wins.
  */
 async function backOnDesk(input: { clinicId: string; customerId: string; phone: string; now: Date; step: number }): Promise<
   { leadId: string; untouched?: boolean } | { stop: string }
 > {
   const customer = await prisma.customer.findUnique({ where: { id: input.customerId }, select: { firstName: true, lastName: true, email: true } });
-  const existing = await prisma.lead.findUnique({ where: { clinicId_phone: { clinicId: input.clinicId, phone: input.phone } } });
+  // Do not call on any of their leads (any clinic, linked or by number) is final.
+  const theirs = await prisma.lead.findMany({
+    where: { OR: [{ customerId: input.customerId }, { phone: input.phone }] },
+    select: { id: true, clinicId: true, customerId: true, stage: true },
+  });
+  if (theirs.some((l) => l.stage === "dnc")) return { stop: "do_not_call" };
+  const linked = theirs.find((l) => l.clinicId === input.clinicId && l.customerId === input.customerId);
+  const existing = linked
+    ? await prisma.lead.findUnique({ where: { id: linked.id } })
+    : await prisma.lead.findUnique({ where: { clinicId_phone: { clinicId: input.clinicId, phone: input.phone } } });
   const rules = await loadRules(input.clinicId);
   const day = dayInTz(input.now, rules.timezone);
   const outcome = input.step === 0 ? "winback" : "winback_followup";
   let leadId: string;
   if (existing) {
-    if (existing.stage === "dnc") return { stop: "do_not_call" };
-    if (existing.apptAt && existing.apptAt > input.now && (existing.stage === "booked" || existing.stage === "resched")) return { stop: "booked" };
+    if (existing.stage === "booked" || existing.stage === "showed") return { stop: "booked" };
+    if (NEVER_RESET.has(existing.stage)) return { leadId: existing.id, untouched: true };
     if (existing.callbackAt && existing.callbackAt > input.now) return { leadId: existing.id, untouched: true };
     const before = [
       `was ${existing.stage}`,
       existing.lostReason && `lost reason: ${existing.lostReason}`,
       existing.callbackAt && `call back ${existing.callbackAt.toISOString()}${existing.callbackReason ? ` (${existing.callbackReason})` : ""}`,
       existing.apptAt && `appointment ${existing.apptAt.toISOString()}`,
+      existing.nextDueDay && `next due ${existing.nextDueDay}`,
       existing.priority && "priority",
       existing.attempts && `${existing.attempts} tries`,
     ]
       .filter(Boolean)
       .join("; ");
-    await prisma.leadActivity.create({
-      data: {
-        leadId: existing.id,
-        clinicId: input.clinicId,
-        userId: null,
-        day,
-        at: input.now,
-        kind: "mark",
-        outcome,
-        scheduledAt: existing.apptAt ?? existing.callbackAt ?? null,
-        note: encryptField(`Before win-back: ${before}.`),
-      },
+    const changed = await prisma.$transaction(async (tx) => {
+      // Only the lead as it was read: if the desk changed it meanwhile (a booking), that wins.
+      const r = await tx.lead.updateMany({
+        where: { id: existing.id, updatedAt: existing.updatedAt, stage: existing.stage },
+        data: {
+          stage: "new",
+          priority: true,
+          attempts: 0,
+          nextDueDay: null,
+          lostReason: null,
+          callbackAt: null,
+          callbackReason: null,
+          apptAt: null,
+          winBackAt: input.now,
+          customerId: existing.customerId ?? input.customerId,
+        },
+      });
+      if (!r.count) return false;
+      await tx.leadActivity.create({
+        data: {
+          leadId: existing.id,
+          clinicId: input.clinicId,
+          userId: null,
+          day,
+          at: input.now,
+          kind: "mark",
+          outcome,
+          scheduledAt: existing.apptAt ?? existing.callbackAt ?? null,
+          note: encryptField(`Before win-back: ${before}.`),
+        },
+      });
+      return true;
     });
-    await prisma.lead.update({
-      where: { id: existing.id },
-      data: {
-        stage: "new",
-        priority: true,
-        attempts: 0,
-        nextDueDay: null,
-        lostReason: null,
-        callbackAt: null,
-        callbackReason: null,
-        apptAt: null,
-        winBackAt: input.now,
-        customerId: existing.customerId ?? input.customerId,
-      },
-    });
+    if (!changed) return { leadId: existing.id, untouched: true };
     leadId = existing.id;
   } else {
     const lead = await prisma.lead.create({
@@ -194,7 +219,13 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
 
   const ended = await endedPlans(now);
   counts.ended = ended.length;
+  let enrolledThisRun = 0;
   for (const e of ended) {
+    // Bounded: the rest are enrolled on the next call or run.
+    if (outOfTime() || enrolledThisRun >= WINBACK_ENROL_PER_RUN) {
+      counts.more = true;
+      break;
+    }
     const customer = await prisma.customer.findUnique({ where: { id: e.customerId }, select: { clinicId: true } });
     const clinicId = e.clinicId ?? customer?.clinicId ?? null;
     if (!clinicId) continue;
@@ -210,6 +241,7 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
         data: { flow: "winback", clinicId, customerId: e.customerId, refKey: `ended:${e.planId}`, startedAt: e.endedAt, nextAt: first },
       });
       counts.enrolled++;
+      enrolledThisRun++;
       await logAudit({ actorRole: "SYSTEM", clinicId, action: "flow.winback.enrolled", targetType: "Customer", targetId: e.customerId, metadata: { planId: e.planId } });
     } catch (err) {
       if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) throw err;
@@ -269,7 +301,11 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
       );
       if (res?.status === "sent" || res?.status === "queued") counts.texts++;
     }
+    // The follow-up comes at least `winBackSecondDays` after this step: for a
+    // plan that ended long ago its planned date has already passed, and it
+    // mustn't follow the first step an hour later.
     const [, second] = winBackTimes(en.startedAt, settings.winBackDays, settings.winBackSecondDays);
+    const followUpAt = new Date(Math.max(second.getTime(), now.getTime() + settings.winBackSecondDays * DAY_MS));
     const last = en.step >= 1;
     await prisma.flowEnrollment.update({
       where: { id: en.id },
@@ -277,7 +313,7 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
         step: en.step + 1,
         leadId: desk.leadId,
         lastTouchAt: now,
-        nextAt: last ? null : second,
+        nextAt: last ? null : followUpAt,
         ...(last ? { status: "done", stopReason: "all_sent" } : {}),
       },
     });

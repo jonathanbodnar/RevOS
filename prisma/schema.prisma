@@ -1376,7 +1376,7 @@ model SmsMessage {
   fromNumber      String?
   /// queued | sent | delivered | failed | skipped | received
   status          String    @default("queued")
-  /// texting_off | no_from_number | no_consent | opted_out | marketing_off |
+  /// texting_off | account_texts_off | no_from_number | no_consent | opted_out | marketing_off |
   /// monthly_cap | appointment_passed | appointment_changed | too_late | invalid_phone
   skipReason      String?
   /// Held by quiet hours or the Florida/Oklahoma cap until this time.

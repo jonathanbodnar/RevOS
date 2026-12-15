@@ -106,7 +106,7 @@ export async function accountOptInText(input: { phone: string; clinicId: string 
  * A spoken yes to the approved script on a call. The AuditLog record is
  * written first and must save (it's the proof); then the state, a line in the
  * lead's history, and the opt-in confirmation. Marketing is never turned on
- * here, and an old marketing yes doesn't come back after a STOP.
+ * here, and an old marketing or account-texts yes doesn't come back after a STOP.
  */
 export async function recordVerbalConsent(input: {
   phone: string;
@@ -138,11 +138,14 @@ export async function recordVerbalConsent(input: {
     },
   });
   const existing = await prisma.smsConsent.findUnique({ where: { phone: input.phone } });
+  // The script covers appointment texts only: after a STOP, offers and
+  // account texts stay off until they agree to those again.
   const keepMarketing = !!existing && !existing.optedOutAt && existing.marketing;
+  const keepBilling = !!existing && !existing.optedOutAt && existing.billing;
   await prisma.smsConsent.upsert({
     where: { phone: input.phone },
     create: { phone: input.phone, appointments: true, marketing: false, source: DESK_SOURCE },
-    update: { appointments: true, marketing: keepMarketing, optedOutAt: null, source: DESK_SOURCE },
+    update: { appointments: true, marketing: keepMarketing, billing: keepBilling, optedOutAt: null, source: DESK_SOURCE },
   });
   await prisma.leadActivity.create({
     data: {

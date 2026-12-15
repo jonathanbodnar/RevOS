@@ -170,6 +170,9 @@ async function decide(row: SmsMessage, settings: TextingSettings, now: Date, ctx
   if (!settings.smsFromNumber) return { skip: "no_from_number" };
   const kind = row.kind as OutKind;
   const purpose = row.purpose as Purpose;
+  // Account texts have their own switch, checked at every try: a text held by
+  // quiet hours or a cap doesn't go once it's been turned off.
+  if (purpose === "billing" && !settings.accountTextsEnabled) return { skip: "account_texts_off" };
 
   if (APPT_KINDS.has(kind) && row.refAt && row.refAt <= now) return { skip: "appointment_passed" };
   if (BOOKED_KINDS.has(kind) && row.leadId) {

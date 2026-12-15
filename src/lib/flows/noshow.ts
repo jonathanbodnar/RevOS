@@ -158,11 +158,18 @@ export async function decideFee(input: { feeId: string; action: "approve" | "wai
     const found = await payments.findCharge(feeReference(fee.id, fee.attempts)).catch(() => undefined);
     if (found === undefined) return { ok: false, status: 502, error: "Couldn't reach Fortis to check the earlier try. Try again in a minute." };
     if (found) {
+      // Fortis has the money for this try: the fee is charged, whatever a
+      // check that ran at the same time concluded.
       const won = await prisma.noShowFee.updateMany({
-        where: { id: fee.id, status: fee.status, attempts: fee.attempts },
+        where: { id: fee.id, attempts: fee.attempts, status: { not: "charged" } },
         data: { status: "charged", fortisTransactionId: found.id, error: null },
       });
-      if (!won.count) return changed;
+      if (!won.count) {
+        const latest = await prisma.noShowFee.findUnique({ where: { id: fee.id }, select: { fortisTransactionId: true } });
+        // Another check already recorded this same charge.
+        if (latest?.fortisTransactionId === found.id) return changed;
+        await markChargedAnyway(fee.id, found.id, audit, fee.attempts);
+      }
       return recordCharged({ ...fee }, found, input.userId, audit, "found");
     }
     const r = await prisma.noShowFee.updateMany({
@@ -208,12 +215,9 @@ export async function decideFee(input: { feeId: string; action: "approve" | "wai
       reference: feeReference(fee.id, attempt),
     });
     const won = await prisma.noShowFee.updateMany({ where: mine, data: { status: "charged", fortisTransactionId: res.data.id, error: null } });
-    if (!won.count) {
-      // Someone checked it as stuck while this charge was in flight: the money
-      // moved, so record the charge anyway and say so.
-      console.error(`[flows] no-show fee ${fee.id}: charged (Fortis ${res.data.id}) after its row changed`);
-      await audit("noshow_fee.charged_row_changed", { fortisTransactionId: res.data.id, attempt });
-    }
+    // Someone checked it as stuck while this charge was in flight: the money
+    // moved, so it's charged (never left "declined" with a charge on it).
+    if (!won.count) await markChargedAnyway(fee.id, res.data.id, audit, attempt);
     return recordCharged({ ...fee, paymentMethodId: card.id }, res.data, input.userId, audit, "charged");
   } catch (e) {
     const err = e instanceof PaymentError ? e : null;
@@ -228,6 +232,27 @@ export async function decideFee(input: { feeId: string; action: "approve" | "wai
     await audit(err?.kind === "declined" ? "noshow_fee.declined" : "noshow_fee.failed", { attempt, error: message.slice(0, 120) });
     return { ok: false, status: err?.status && err.status < 500 ? 402 : 502, error: message };
   }
+}
+
+/**
+ * A charge went through in Fortis but the fee's row had moved on meanwhile
+ * (a check ran at the same time). Unless it's already "charged", it is now,
+ * with this transaction. Returns false when it was already charged (nothing
+ * left to record here).
+ */
+async function markChargedAnyway(
+  feeId: string,
+  fortisTransactionId: string,
+  audit: (action: string, metadata?: Record<string, unknown>) => Promise<void>,
+  attempt: number,
+): Promise<boolean> {
+  const r = await prisma.noShowFee.updateMany({
+    where: { id: feeId, status: { not: "charged" } },
+    data: { status: "charged", fortisTransactionId, error: null },
+  });
+  console.error(`[flows] no-show fee ${feeId}: charged (Fortis ${fortisTransactionId}) after its row changed`);
+  await audit("noshow_fee.charged_row_changed", { fortisTransactionId, attempt, alreadyCharged: !r.count });
+  return r.count > 0;
 }
 
 /** The fee is "charged" (this request moved it): record the Charge, log it, and the receipt goes after the response. */

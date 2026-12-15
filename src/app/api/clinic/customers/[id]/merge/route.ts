@@ -143,17 +143,25 @@ export async function POST(
       data: { customerId: primary.id },
     });
     // The flows (src/lib/flows/): texts, done steps and fees follow the
-    // patient, so nothing is sent twice or left pointing nowhere. The
-    // duplicate's running card-request / win-back steps stop (the kept
-    // patient is enrolled afresh if they still apply; moving them could clash
-    // with the kept patient's own).
+    // patient, so nothing is sent twice or left pointing nowhere. Their
+    // enrolments (running or finished) move too, so the kept patient can't
+    // go through win-back or card requests twice for the same plan or sale;
+    // where the kept patient already has one for the same thing, theirs
+    // stays and the duplicate's stops.
     await tx.smsMessage.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
     await tx.flowEvent.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
     await tx.noShowFee.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
-    await tx.flowEnrollment.updateMany({
-      where: { customerId: source.id, status: "active" },
-      data: { status: "stopped", stopReason: "merged", nextAt: null },
-    });
+    const keptKeys = new Set(
+      (await tx.flowEnrollment.findMany({ where: { customerId: primary.id }, select: { flow: true, refKey: true } })).map((e) => `${e.flow}|${e.refKey}`),
+    );
+    for (const en of await tx.flowEnrollment.findMany({ where: { customerId: source.id }, select: { id: true, flow: true, refKey: true, status: true } })) {
+      if (!keptKeys.has(`${en.flow}|${en.refKey}`)) {
+        await tx.flowEnrollment.update({ where: { id: en.id }, data: { customerId: primary.id } });
+        keptKeys.add(`${en.flow}|${en.refKey}`);
+      } else if (en.status === "active") {
+        await tx.flowEnrollment.update({ where: { id: en.id }, data: { status: "stopped", stopReason: "merged", nextAt: null } });
+      }
+    }
 
     // Carry over attribution / notes / contact gaps from the duplicate.
     await tx.customer.update({

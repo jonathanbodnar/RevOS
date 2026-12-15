@@ -108,6 +108,10 @@ export async function runCardRequests(now: Date, outOfTime: () => boolean = () =
   const inPush = new Set(push.map((p) => p.customerId));
 
   for (const p of push) {
+    if (outOfTime()) {
+      counts.more = true;
+      break;
+    }
     const settings = await settingsFor(p.clinicId);
     if (isPaused(settings, "card_request")) continue;
     // Only recent sales: turning this on doesn't text everyone ever sold.

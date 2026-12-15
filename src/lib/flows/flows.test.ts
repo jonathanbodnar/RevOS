@@ -12,7 +12,7 @@ import { decryptField, encryptField } from "../encryption";
 import { isolatePrisma } from "../test-helpers/prisma";
 import { memoryDb, type MemoryDb } from "../test-helpers/memory-db";
 import { payments, PaymentError } from "../payments";
-import { setTextingDeps } from "../texting/send";
+import { processQueue, queueText, setTextingDeps } from "../texting/send";
 import { consentBlock, reminderDue } from "../texting/schedule";
 import { textProblems } from "../texting/messages";
 import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_KIND, renderTemplate, templateProblems, previewTemplate } from "./templates";
@@ -23,7 +23,7 @@ import { pushList, runCardRequests } from "./push";
 import { decideFee, feeAfterDesk, feeReference, STUCK_CHARGING_MS } from "./noshow";
 import { runWinBack, scheduleEndedAt } from "./winback";
 import { afterResponse } from "./send";
-import { optIn, optOut, recordAccountConsent } from "../texting/consent";
+import { optIn, optOut, recordAccountConsent, recordVerbalConsent } from "../texting/consent";
 import { flowChecks } from "../anomalies/flows";
 
 process.env.FIELD_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
@@ -581,4 +581,116 @@ test("afterResponse runs the work right away outside a request, and never throws
     }),
     null,
   );
+});
+
+// ─────────────────────────────────────────────────────────────── verification fixes
+
+test("an account text held overnight doesn't go once account texts are switched off", async () => {
+  consent({ billing: true });
+  // 3 AM Central: held until 8 AM by quiet hours.
+  clock = new Date("2026-12-08T09:00:00Z");
+  const held = await queueText({ phone: PAT, kind: "receipt", body: "Premier Wellness: Thanks, we got your payment. Reply STOP to opt out.", clinicId: "clinic-a", customerId: "cust-1" });
+  assert.equal(held.status, "queued");
+  assert.equal(sent.length, 0);
+  db.tables.callCenterSettings[0].accountTextsEnabled = false;
+  clock = new Date("2026-12-08T15:00:00Z");
+  await processQueue();
+  assert.equal(sent.length, 0);
+  assert.deepEqual([outTexts()[0].status, outTexts()[0].skipReason], ["skipped", "account_texts_off"]);
+});
+
+test("a spoken yes after STOP turns appointment texts back on, never account texts or offers", async () => {
+  consent({ appointments: true, marketing: true, billing: true });
+  await optOut(PAT, "STOP");
+  db.tables.lead.push({ id: "lead-v", clinicId: "clinic-a", phone: PAT, stage: "new" });
+  await recordVerbalConsent({ phone: PAT, clinicId: "clinic-a", leadId: "lead-v", staffId: "u1", staffRole: "CALL_AGENT" });
+  const row = db.tables.smsConsent[0];
+  assert.deepEqual([row.appointments, row.marketing, row.billing, row.optedOutAt], [true, false, false, null]);
+});
+
+test("a stuck-charge check that runs while the charge goes through: the fee ends charged, with its Charge row", async () => {
+  db.tables.noShowFee.push({ id: "fee-r", clinicId: "clinic-a", leadId: "lead-r", customerId: "cust-1", apptAt: clock, kind: "no_show", amountCents: 10000, status: "pending", attempts: 0 });
+  db.tables.paymentMethod.push({ id: "pm-1", customerId: "cust-1", isActive: true, isDefault: true, fortisAccountVaultId: "v1" });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  mock.method(payments, "charge", async (o: { amount: number; reference: string }) => {
+    await gate;
+    return { data: { id: "txn-late", amount: o.amount, status: "paid" as const, paymentMethod: "cc" as const }, reference: o.reference };
+  });
+  mock.method(payments, "findCharge", async () => null);
+  const a = decideFee({ feeId: "fee-r", action: "approve", userId: "admin-a", role: "SUPER_ADMIN", now: clock });
+  await sleep(5);
+  // Someone presses "Check in Fortis" on it as stuck; Fortis hasn't got it yet.
+  const b = await decideFee({ feeId: "fee-r", action: "check", userId: "admin-b", role: "SUPER_ADMIN", now: new Date(clock.getTime() + STUCK_CHARGING_MS + 60_000) });
+  assert.equal(b.ok, true);
+  assert.equal(db.tables.noShowFee[0].status, "declined");
+  release();
+  const ra = await a;
+  assert.equal(ra.ok, true);
+  const fee = db.tables.noShowFee[0];
+  assert.deepEqual([fee.status, fee.fortisTransactionId], ["charged", "txn-late"]);
+  assert.equal(db.tables.charge.length, 1);
+  assert.equal(fee.chargeId, db.tables.charge[0].id);
+});
+
+test("win-back for a plan that ended long ago: the follow-up still waits its 30 days after the first step", async () => {
+  consent({ marketing: true });
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 75 * DAY), cancelReason: "manual" });
+  const r1 = await runWinBack(clock);
+  assert.equal(r1.onDesk, 1);
+  const en = db.tables.flowEnrollment[0];
+  assert.equal((en.nextAt as Date).toISOString(), new Date(clock.getTime() + 30 * DAY).toISOString());
+  later(60 * 60_000);
+  const r2 = await runWinBack(clock);
+  assert.deepEqual([r2.onDesk, r2.texts], [0, 0], "nothing an hour later");
+  assert.equal(sent.length, 1);
+});
+
+test("win-back never resets a lead the desk has booked, is rebooking or saw, prefers the patient's own lead, and respects DNC anywhere", async () => {
+  consent({ marketing: true });
+  const ended = (id: string, customerId = "cust-1") =>
+    db.tables.subscription.push({ id, customerId, clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+
+  // Booked with a past appointment (no-show never marked): stops, untouched.
+  db.tables.lead.push({ id: "lead-b", clinicId: "clinic-a", phone: PAT, stage: "booked", apptAt: new Date(clock.getTime() - 5 * DAY), customerId: "cust-1" });
+  ended("sub-1");
+  await runWinBack(clock);
+  assert.equal(db.tables.lead[0].stage, "booked");
+  assert.equal(db.tables.flowEnrollment[0].stopReason, "booked");
+
+  // Rebooking: left as it is (the offer text still goes).
+  db.tables.customer.push({ id: "cust-r", clinicId: "clinic-a", firstName: "Rae", phone: "2145550126" });
+  db.tables.smsConsent.push({ phone: "2145550126", appointments: false, marketing: true, billing: false, source: "web:/text-reminders", optedOutAt: null, updatedAt: clock });
+  db.tables.lead.push({ id: "lead-r", clinicId: "clinic-a", phone: "2145550126", stage: "resched", apptAt: null, nextDueDay: "2026-12-09", customerId: "cust-r" });
+  ended("sub-2", "cust-r");
+  const r = await runWinBack(clock);
+  assert.equal(db.tables.lead.find((l) => l.id === "lead-r")!.stage, "resched");
+  assert.equal(r.onDesk, 0);
+
+  // Their own (linked) lead wins over another lead with their number; its next due day goes into the history line.
+  db.tables.customer.push({ id: "cust-l", clinicId: "clinic-a", firstName: "Lou", phone: "2145550127" });
+  db.tables.lead.push(
+    { id: "lead-own", clinicId: "clinic-a", phone: "2145550199", stage: "cycle", nextDueDay: "2026-12-10", attempts: 2, customerId: "cust-l" },
+    { id: "lead-num", clinicId: "clinic-a", phone: "2145550127", stage: "lost", customerId: null },
+  );
+  ended("sub-3", "cust-l");
+  await runWinBack(clock);
+  assert.equal(db.tables.lead.find((l) => l.id === "lead-own")!.stage, "new");
+  assert.equal(db.tables.lead.find((l) => l.id === "lead-num")!.stage, "lost");
+  const line = db.tables.leadActivity.find((a) => a.leadId === "lead-own" && a.outcome === "winback")!;
+  assert.match(String(decryptField(line.note as string)), /next due 2026-12-10/);
+
+  // Do not call on a lead at another clinic: stops.
+  db.tables.customer.push({ id: "cust-d", clinicId: "clinic-a", firstName: "Dee", phone: "2145550128" });
+  db.tables.lead.push({ id: "lead-dnc", clinicId: "clinic-z", phone: "2145550128", stage: "dnc" });
+  ended("sub-4", "cust-d");
+  await runWinBack(clock);
+  assert.equal(db.tables.flowEnrollment.find((e) => e.customerId === "cust-d")!.stopReason, "do_not_call");
+  assert.equal(db.tables.lead.filter((l) => l.phone === "2145550128").length, 1, "no new lead made");
+});
+
+test("win-back enrolment stops when the run is out of time, and says there's more", async () => {
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+  const r = await runWinBack(clock, () => true);
+  assert.deepEqual([r.enrolled, r.more], [0, true]);
 });
