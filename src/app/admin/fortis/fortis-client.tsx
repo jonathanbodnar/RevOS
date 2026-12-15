@@ -22,6 +22,7 @@ type Action =
   | { action: "recheck_moving"; kind: "subscription" | "schedule"; id: string }
   | { action: "link_cards"; dryRun: boolean }
   | { action: "move"; dryRun: boolean; limit: number }
+  | { action: "move_one"; subscriptionId: string; dryRun: boolean }
   | { action: "billing_preview" }
   | { action: "scan"; from: string; to: string };
 
@@ -50,6 +51,7 @@ export function FortisMoveClient({
   const today = new Date().toISOString().slice(0, 10);
   const [from, setFrom] = useState("2026-08-01");
   const [to, setTo] = useState(today);
+  const [oneId, setOneId] = useState("");
 
   async function run(label: string, body: Action) {
     setBusy(label);
@@ -189,6 +191,16 @@ export function FortisMoveClient({
           </button>
           <button className="btn-primary" disabled={!!busy || !configured} onClick={() => run("Move 25", { action: "move", dryRun: false, limit: 25 })}>
             {busy === "Move 25" ? "Moving…" : "Move 25"}
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+          <span className="text-sm text-slate-600">Move one subscription (can be due as soon as 2 hours out):</span>
+          <input className="input w-72" placeholder="RevOS subscription id" value={oneId} onChange={(e) => setOneId(e.target.value.trim())} />
+          <button className="btn-secondary" disabled={!!busy || !configured || !oneId} onClick={() => run("Move one (dry run)", { action: "move_one", subscriptionId: oneId, dryRun: true })}>
+            {busy === "Move one (dry run)" ? "Checking…" : "Dry run"}
+          </button>
+          <button className="btn-primary" disabled={!!busy || !configured || !oneId} onClick={() => run("Move one", { action: "move_one", subscriptionId: oneId, dryRun: false })}>
+            {busy === "Move one" ? "Moving…" : "Move this one"}
           </button>
         </div>
       </section>

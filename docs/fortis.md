@@ -21,7 +21,7 @@ down after the Dec 14 LunarPay leak.
 
 ## Billing rules (`src/lib/billing.ts`)
 
-- **Daily** at 15:00 UTC (`.github/workflows/billing-cron.yml` → `GET /api/cron/billing`, `CRON_SECRET`). `?dryRun=1` lists what's due.
+- **Twice daily**: 02:00 UTC (8 PM Central, LunarPay's old time) and a 15:00 UTC catch-up (`.github/workflows/billing-cron.yml` → `GET /api/cron/billing`, `CRON_SECRET`, in ≤60 s batches the workflow repeats). `?dryRun=1` lists what's due.
 - **Never twice.** Each period writes a `BillingAttempt` (unique on kind + target + period + attempt) **before** Fortis is called. Overlapping runs, crashes and reruns hit that key and skip.
 - **Declines** (JB's retry ladder from Aligned, Dec 11; `RETRY_LADDER_DAYS`): each decline goes to collections (a failed Charge row + the failed-payment alert). A declined renewal is tried again 3, 7 and 14 days after its original due date (same period); if the last try is declined too, the subscription is cancelled (`cancelReason = auto_failed`). A paid try moves on one period from the original due date. Subscriptions people cancelled themselves are never touched. Installments aren't retried. If staff collect a declined renewal by hand, reschedule the subscription's next date too, or the next retry charges that period again. (LunarPay retried nightly and cancelled on the 4th night.)
 - **No answer** (timeout / 5xx): the attempt is `unknown` and blocks that period. The next run looks the charge up by its `transaction_api_id`; if Fortis approved it, it's recorded and settled. If Fortis has no record, it stays blocked for a person (the run reports `ok: false`, so the workflow fails and emails).
