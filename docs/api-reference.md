@@ -35,6 +35,13 @@ Guard legend:
 | `/admin/audit` | Audit log viewer. |
 | `/admin/flash-reports` | Implementors' daily flash reports: list, monthly summaries, outside payments, CSV (super admin and billing; guard `requireFlashReportsPage`). |
 | `/admin/flash-reports/[id]` | One flash report, read-only. |
+| `/admin/payouts` | Clinic balances, payout runs, invoices to clinics (super admin and billing). See [`payouts.md`](./payouts.md). |
+| `/admin/payouts/[id]` | One payout run: lines, totals, settle / reopen, CSV. |
+| `/admin/payouts/invoices/[id]` | One invoice: what it's for, payments, record a payment, void. |
+| `/admin/payouts/import` | Import a revenue workbook: preview, apply, undo (super admin). |
+| `/admin/payouts/import/[id]` | An import's match report. |
+| `/admin/payroll` | Implementor payroll runs (super admin and billing). |
+| `/admin/payroll/[id]` | One payroll run by implementor: commissions, bonuses, mark paid, CSV. |
 
 ### Clinic workspace — layout guard `requireClinicContext` (`/clinic/*`)
 | Path | Purpose |
@@ -51,6 +58,8 @@ Guard legend:
 | `/clinic/invoices/[id]` | Payment link detail. |
 | `/clinic/team` | Clinic team (clinic-admin users) management. Lists admins who work here from another clinic too ("Managed by RevOS"; not editable here). Clinic admins only (`requireClinicAdminContext`). |
 | `/clinic/settings` | Clinic settings (logo, contact info). |
+| `/clinic/earnings` | Live earnings: share, implementor fees, Automations, payouts, invoices, balance, every line (clinic admins). |
+| `/clinic/api` | The clinic API's keys (make, revoke) and its docs (clinic admins). |
 
 ### Public — token-gated (`/pay/*`)
 | Path | Purpose |
@@ -78,6 +87,15 @@ Guard legend:
 | PATCH / DELETE | `/api/admin/clinics/[id]` | Super admin | Update / delete a clinic. |
 | POST / DELETE | `/api/admin/clinics/[id]/logo` | Super admin | Upload / remove clinic logo. |
 | PUT | `/api/admin/clinics/[id]/default-provider` | Super admin | Set or clear the clinic's default provider; `assignExisting` also assigns every current patient. |
+| PUT | `/api/admin/clinics/[id]/automations` | Super admin | RevOS Automations tier on/off, monthly fee, start date. |
+| POST | `/api/admin/payouts/runs` | Super admin, billing | Start a draft payout run (clinic, first and last Central day). |
+| POST / DELETE | `/api/admin/payouts/runs/[id]` | Super admin, billing (reopen: super admin) | `refresh` / `settle` (with the reviewed total) / `reopen`; delete a draft. |
+| POST | `/api/admin/payouts/invoices` | Super admin, billing | A one-off invoice to a clinic. |
+| POST | `/api/admin/payouts/invoices/[id]` | Super admin, billing | Record a payment / void. |
+| POST | `/api/admin/payroll/runs` | Super admin, billing | Start a payroll run. |
+| POST / DELETE | `/api/admin/payroll/runs/[id]` | Super admin, billing (reopen: super admin) | `refresh` / `add_bonus` / `remove_bonus` / `pay` / `reopen`; delete a draft. |
+| POST | `/api/admin/payouts/import` | Super admin | Revenue workbook: preview (`apply: false`) or import. |
+| DELETE | `/api/admin/payouts/import/[id]` | Super admin | Undo an import. |
 | GET | `/api/admin/customers/search` | `requireSuperAdminApi` | Cross-clinic customer search. |
 | POST | `/api/admin/customers/[id]/move-clinic` | Super admin | Move a patient and their billing history to another clinic. Given the clinic the patient is already in, attaches their unassigned charges/subscriptions/schedules instead (audit `customer.attach_unassigned`). |
 | POST | `/api/admin/impersonate/start` | Super admin | Begin impersonating a clinic (audit). |
@@ -90,7 +108,7 @@ Guard legend:
 | DELETE | `/api/admin/payment-links/[id]` | Super admin | Disable a global payment link. |
 | POST | `/api/admin/advanced-costs` | Super admin | Log an advanced cost. |
 | DELETE | `/api/admin/advanced-costs/[id]` | Super admin | Delete an advanced cost. |
-| POST | `/api/admin/clinic-payouts` | Super admin | Record a payout to a clinic. |
+| POST | `/api/admin/clinic-payouts` | Super admin, billing | Record a payout to a clinic by hand. 409 `covered_by_payout_runs` for a date on or after the clinic's first payout run's start (settle the run instead). |
 | DELETE | `/api/admin/clinic-payouts/[id]` | Super admin | Delete a payout. |
 | POST | `/api/admin/inbody/connection-test` | `requireSuperAdminApi` | Test InBody API credentials. |
 | POST | `/api/admin/inbody/sync-today` | `requireSuperAdminApi` | Pull today's InBody measurements. |
@@ -105,7 +123,11 @@ Guard legend:
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | POST | `/api/clinic/customers` | `requireClinicApi` | Create a customer. |
-| PATCH / DELETE | `/api/clinic/customers/[id]` | `requireSuperAdminClinicApi` | Edit / delete a customer. |
+| PATCH / DELETE | `/api/clinic/customers/[id]` | `requireSuperAdminClinicApi` | Edit / delete a customer (delete refused while settled payouts or paid payroll include them). |
+| POST / DELETE | `/api/clinic/customers/[id]/outside-payments[/opId]` | `requireSuperAdminClinicApi` | Log / remove a sale paid at the clinic (cash, Cherry, PatientNow, other). |
+| POST / DELETE | `/api/clinic/api-keys[/id]` | `requireClinicAdminApi` | Make (key shown once) / revoke a clinic API key. |
+| GET | `/api/clinic/earnings/csv?p=` | `requireClinicAdminApi` | The clinic's earnings lines as CSV. |
+| GET | `/api/v1/clinic/earnings\|payments\|subscriptions\|payouts\|invoices` | Clinic API key (`Bearer`) | The read-only clinic API ([`payouts.md`](./payouts.md)). |
 | POST | `/api/clinic/customers/[id]/merge` | `requireSuperAdminClinicApi` | Merge two customer records. |
 | POST | `/api/clinic/customers/[id]/intention` | `requireClinicApi` | Mint a Fortis tokenization intention (in-admin add card). |
 | POST | `/api/clinic/customers/[id]/payment-methods` | `requireClinicApi` | Save a tokenized payment method. |

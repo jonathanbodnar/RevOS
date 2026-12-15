@@ -22,6 +22,14 @@ export async function DELETE(
   if (!cc) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
+  // A settled payout run counted it (the clinic was invoiced or paid less).
+  const settled = await prisma.payoutLine.count({ where: { careCreditId: cc.id, run: { status: { not: "draft" } } } });
+  if (settled > 0) {
+    return NextResponse.json(
+      { error: "A settled payout run already counted this care credit. Reopen the run first." },
+      { status: 409 },
+    );
+  }
 
   await prisma.careCredit.delete({ where: { id: cc.id } });
 

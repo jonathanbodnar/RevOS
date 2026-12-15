@@ -147,6 +147,19 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Money (src/lib/payouts/): sales paid at the clinic cascade-delete too,
+    // which would drop what the clinic owes RevOS. Payout and payroll lines
+    // follow the patient: the commission is decided per patient from them
+    // (src/lib/payouts/commission.ts), so what was docked or paid for the
+    // duplicate counts for the kept patient and is never paid again. The
+    // duplicate's payroll key moves too, unless the kept patient has one.
+    await tx.outsidePayment.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.payoutLine.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.payrollLine.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    const keptKey = `commission:sale:${primary.id}`;
+    if (!(await tx.payrollLine.findUnique({ where: { lineKey: keptKey }, select: { id: true } }))) {
+      await tx.payrollLine.updateMany({ where: { lineKey: `commission:sale:${source.id}` }, data: { lineKey: keptKey } });
+    }
     // The flows (src/lib/flows/): texts, done steps and fees follow the
     // patient, so nothing is sent twice or left pointing nowhere. Their
     // enrolments (running or finished) move too, so the kept patient can't

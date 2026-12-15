@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { trackEvent } from "@/components/track";
 
 export function ClinicPayoutForm({
   clinics,
@@ -15,7 +16,8 @@ export function ClinicPayoutForm({
   const [open, setOpen] = useState(false);
   const [clinicId, setClinicId] = useState(defaultClinicId || clinics[0]?.id || "");
   const [amount, setAmount] = useState("");
-  const [paidOn, setPaidOn] = useState(() => new Date().toISOString().slice(0, 10));
+  // Today in Central time (payout days are Central days).
+  const [paidOn, setPaidOn] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date()));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,8 +33,9 @@ export function ClinicPayoutForm({
     });
     setBusy(false);
     if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      const d = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       setError(d.error || "Failed to log payout.");
+      trackEvent("ui.payouts.error", { target: clinicId, detail: `manual payout: ${d.code ?? res.status}` });
       return;
     }
     setAmount("");

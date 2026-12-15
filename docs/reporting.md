@@ -64,18 +64,32 @@ across `webhooks/lunarpay`, `subscription-reconcile.ts`, and `reports/page.tsx`.
 
 ## The clinic-balance formula (key deliverable)
 
-Per clinic, within the selected period, the reporting page accumulates:
+Per clinic, within the selected period, the reporting page reads the clinic
+ledger payout runs, clinic earnings and the clinic API share
+(`src/lib/payouts/ledger.ts`, see [`payouts.md`](./payouts.md)): a settled
+period is its run's lines as paid, a payment counts for the clinic the
+patient paid at (or whose run paid it), never just where they are now
+(outside payments too), and a refund counts in the month it was made:
 
 ```
 balanceDue =
     Σ clinicShare(down-payment charges)     // base − round(base × pct/100)
   + Σ clinicShare(recurring charges)         // base − min(base, revosRecurringShareCents)
-  − Σ revosShare(care credits)               // round(amount × pct/100)  (clinic owes this)
+  − Σ implementor commissions                // per sale, taken from the clinic's due
+  − Σ revosShare(care credits + cash, Cherry, PatientNow, other)  // clinic owes this
+  − Σ Automations tier fees                  // $300/month while it's on
   − Σ ClinicPayout.amountCents               // already remitted
+  + Σ ClinicInvoicePayment.amountCents       // the clinic paid RevOS back
 ```
 
-Implementor commissions, processing-fee residual, and advanced costs do **not**
-enter the clinic balance — they only affect RevOS NET.
+There's exactly one commission per patient, on the patient's first payment that
+isn't a renewal (Care Credit and sales paid at the clinic included), never one
+per installment; the headline commission total and each patient's clinic
+profit take it from the same ledger, so they match what runs docked. JB, Dec 15 2026: the implementor commission comes out of what's due to the
+clinic. A $1,500 sale is $750 / $750 and the clinic is due $610. So the base
+splits into clinic due + RevOS share + commission, and the commission is no
+longer subtracted from RevOS NET. Processing-fee residual and advanced costs
+still only affect RevOS NET; the Automations fee adds to it.
 
 ```mermaid
 flowchart TD
@@ -91,10 +105,10 @@ flowchart TD
 ## Aggregate RevOS NET (for contrast)
 
 ```
-revosShareTotal = revosDownShare + revosRecurringShare + careCreditRevosShare
+revosShareTotal = revosDownShare + revosRecurringShare + careCreditRevosShare + outsideRevosShare
 feeResidual     = processingFeeRevenue + recurringProcessingFee
                   − lunarpayCost − recurringLunarpayCost
-revosNet        = revosShareTotal + feeResidual − implementorCommission − advancedCosts
+revosNet        = revosShareTotal + feeResidual + automationsFees − advancedCosts
 ```
 
 Failed charges (`status:"failed"`) are surfaced as a **risk metric only** and are
@@ -102,7 +116,14 @@ never counted as revenue.
 
 ## Period presets (`resolvePeriod`)
 
-`mtd`, `last_month`, `ytd`, `range` (custom, day-bounded), `all` (unbounded).
+`mtd`, `last_month`, `ytd`, `range` (custom, day-bounded), `all` (unbounded),
+in **Central** days and months whatever the server's time zone (9 PM Central
+on Nov 30 is still November). A custom range takes real days from 2000 to
+2100; anything else is ignored. Each view logs `ui.admin_reports.view` with
+the filters. Revenue counts each charge as it stood at the
+period's end, and a refund made later counts in the month it was made (from
+the refund audit rows), so a closed month's numbers don't change after the
+fact.
 
 ## Reporting UI (`src/app/admin/reports/*`)
 
@@ -112,7 +133,7 @@ never counted as revenue.
 | `report-actions.tsx` | Save/load/delete saved reports; download CSV (Blob); download PDF (`window.print`). |
 | `reports-filters.tsx` | Preset / date / clinic / implementor filters. |
 | `advanced-cost-form.tsx` + `delete-cost-button.tsx` | Create / delete advanced costs. |
-| `clinic-payout-form.tsx` + `delete-payout-button.tsx` | Create / delete payouts. |
+| `clinic-payout-form.tsx` + `delete-payout-button.tsx` | Create / delete payouts logged by hand. Refused for a clinic on or after its first payout run's start (settle the run instead); a run's payout shows its run, an imported one says so, and neither can be deleted here. |
 
 ## Implementor attribution (`src/lib/implementor.ts`)
 

@@ -4,6 +4,8 @@ import { requireSuperAdmin } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
 import { unassignedWhere } from "@/lib/default-provider";
 import { staffAtClinicWhere } from "@/lib/clinic-membership";
+import { automationsState } from "@/lib/payouts/automations";
+import { centralDay } from "@/lib/payouts/rules";
 import { EditClinicClient } from "./edit-clinic-client";
 
 export default async function EditClinicPage({
@@ -45,6 +47,8 @@ export default async function EditClinicPage({
   const unassignedCount = defaultProviderId
     ? await prisma.customer.count({ where: unassignedWhere(clinic.id, defaultProviderId) })
     : 0;
+  const today = centralDay(new Date());
+  const automations = await automationsState(clinic.id, today);
 
   await logAudit({
     actorId: session.user.id,
@@ -53,7 +57,7 @@ export default async function EditClinicPage({
     action: "ui.clinic_edit.view",
     targetType: "Clinic",
     targetId: clinic.id,
-    metadata: { providers: providers.length, hasDefaultProvider: !!defaultProviderId, unassignedCount },
+    metadata: { providers: providers.length, hasDefaultProvider: !!defaultProviderId, unassignedCount, automations: automations.enabled },
   });
 
   return (
@@ -61,6 +65,8 @@ export default async function EditClinicPage({
       clinic={clinic}
       providers={providers}
       defaultProvider={{ providerId: defaultProviderId, unassignedCount, patientCount }}
+      automations={automations}
+      today={today}
     />
   );
 }

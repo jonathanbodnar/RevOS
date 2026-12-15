@@ -21,6 +21,8 @@ import { DeleteCustomerButton } from "./delete-customer-button";
 import { HoldsSection } from "./holds-section";
 import { CustomerAttribution } from "./customer-attribution";
 import { CareCredits } from "./care-credits";
+import { OutsidePayments } from "./outside-payments";
+import { isOutsideMethod, METHOD_LABEL } from "@/lib/payouts/rules";
 import { EditCustomerButton } from "./edit-customer";
 import { MergeCustomerButton } from "./merge-customer";
 import { MoveClinicButton } from "./move-clinic";
@@ -123,6 +125,7 @@ export default async function CustomerDetailPage({
       subscriptions: { orderBy: { createdAt: "desc" } },
       schedules: { orderBy: { createdAt: "desc" } },
       careCredits: { orderBy: { collectedOn: "desc" } },
+      outsidePayments: { orderBy: { collectedOn: "desc" }, include: { implementor: { select: { name: true } } } },
       inbodyTests: { orderBy: [{ testedAt: "desc" }, { createdAt: "desc" }], take: 20 },
       chartWeeks: true,
       notes: {
@@ -789,6 +792,22 @@ export default async function CustomerDetailPage({
                 collectedOn: cc.collectedOn.toISOString(),
                 note: cc.note,
                 source: cc.source,
+              }))}
+            />
+          )}
+          {canPerformSensitiveActions && (
+            <OutsidePayments
+              customerId={customer.id}
+              implementors={implementors}
+              defaultImplementorId={customer.implementorId}
+              entries={customer.outsidePayments.map((op) => ({
+                id: op.id,
+                amountCents: op.amountCents,
+                collectedOn: op.collectedOn.toISOString(),
+                method: op.method,
+                methodLabel: isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method,
+                implementorName: op.implementor?.name ?? null,
+                note: op.note,
               }))}
             />
           )}

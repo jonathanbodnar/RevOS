@@ -107,6 +107,9 @@ RevOS/
 | `failed-charge.ts` | Records declined charges as `status:"failed"` (never counted as revenue). |
 | `notify.ts` | Fire-and-forget outbound webhook on failed payment. |
 | `reporting.ts` | Revenue-share economics (`calcFee`, `reverseFee`, per-transaction splits). |
+| `payouts/` | What RevOS owes each clinic: payout lines (`rules.ts`: the implementor fee and the Automations tier come off the clinic's due), each patient's commission state (`commission.ts`, the one source runs, payroll, earnings, the API and Reports decide from), the ledger (settled periods are their runs' lines), payout runs, invoices, payroll, the Automations tier, the revenue workbook import. See [`docs/payouts.md`](./docs/payouts.md). |
+| `clinic-api/` | The read-only clinic API (`/api/v1/clinic/*`): hashed keys, rate limit, audit, response shapes. |
+| `anomalies/` | Checks for Lisa's anomaly queue (`money.ts`). |
 | `fees.ts` | Processing-fee constants + `calcFee`. |
 | `implementor.ts` | Resolve/create sales implementor by name for attribution. |
 | `customer-notes.ts` | Notes-tab feed: decrypt notes, resolve bylines, who may remove one. |

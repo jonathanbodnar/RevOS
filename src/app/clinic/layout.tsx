@@ -39,6 +39,7 @@ export default async function ClinicLayout({
         { href: "/clinic/reports", label: "At-risk patients", icon: "target" as const },
         { href: "/clinic/leaderboard", label: "Leaderboard", icon: "trophy" as const },
         { href: "/clinic/charges", label: "Transactions", icon: "receipt" as const },
+        { href: "/clinic/earnings", label: "Earnings", icon: "receipt" as const },
         { href: "/clinic/subscriptions", label: "Subscriptions", icon: "refresh" as const },
         { href: "/clinic/installments", label: "Installments", icon: "calendar" as const },
         { href: "/clinic/invoices", label: "Payment links", icon: "link" as const },
@@ -46,6 +47,7 @@ export default async function ClinicLayout({
         { href: "/clinic/audit", label: "Audit log", icon: "list" as const },
         { href: "/clinic/team", label: "Team", icon: "user" as const },
         { href: "/clinic/settings", label: "Settings", icon: "settings" as const },
+        { href: "/clinic/api", label: "API", icon: "link" as const },
       ];
 
   return (

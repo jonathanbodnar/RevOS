@@ -66,6 +66,18 @@ export async function DELETE(
   if (!clinic) {
     return NextResponse.json({ error: "Clinic not found" }, { status: 404 });
   }
+  // Settled payout runs and invoices are the clinic's money history; deleting
+  // the clinic would cascade them away. Deactivate it instead.
+  const [settledRuns, invoices] = await Promise.all([
+    prisma.payoutRun.count({ where: { clinicId: id, status: { not: "draft" } } }),
+    prisma.clinicInvoice.count({ where: { clinicId: id, status: { not: "void" } } }),
+  ]);
+  if (settledRuns + invoices > 0) {
+    return NextResponse.json(
+      { error: "This clinic has settled payout runs or invoices. Deactivate it instead of deleting." },
+      { status: 409 },
+    );
+  }
 
   await prisma.clinic.delete({ where: { id } });
 

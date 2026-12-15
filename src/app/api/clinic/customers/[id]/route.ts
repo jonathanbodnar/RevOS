@@ -184,6 +184,18 @@ export async function DELETE(
   if (!customer) {
     return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
+  // Settled payouts and payroll trace to this patient's payments; deleting
+  // would cascade their sales paid at the clinic away. Mark them inactive instead.
+  const [onSettledRuns, onPaidPayroll] = await Promise.all([
+    prisma.payoutLine.count({ where: { customerId: id, run: { status: { not: "draft" } } } }),
+    prisma.payrollLine.count({ where: { customerId: id, run: { status: "paid" } } }),
+  ]);
+  if (onSettledRuns + onPaidPayroll > 0) {
+    return NextResponse.json(
+      { error: "Settled payouts or paid payroll include this patient's payments. Mark them inactive instead of deleting." },
+      { status: 409 },
+    );
+  }
 
   await prisma.customer.delete({ where: { id } });
 

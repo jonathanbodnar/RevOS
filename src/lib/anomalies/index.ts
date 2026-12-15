@@ -16,7 +16,8 @@
  */
 import { churnChecks } from "./churn";
 import { flowChecks } from "./flows";
+import { moneyChecks } from "./money";
 import { scheduleChecks } from "./schedule";
 import type { AnomalyCheck } from "./types";
 
-export const allChecks: AnomalyCheck[] = [...churnChecks, ...flowChecks, ...scheduleChecks];
+export const allChecks: AnomalyCheck[] = [...churnChecks, ...flowChecks, ...scheduleChecks, ...moneyChecks];

@@ -11,8 +11,10 @@
  *  - Recurring: RevOS takes the clinic's flat per-cycle recurring share field
  *    (e.g. $75 of a $250 subscription); the clinic keeps the remainder.
  *  - Each down payment with an assigned implementor pays a flat commission,
- *    which (along with the processing-fee residual and advanced costs) reduces
- *    RevOS's NET take — but does NOT change the share split columns.
+ *    taken out of what's due to the clinic (JB, Dec 15 2026): a $1,500 sale is
+ *    $750 / $750, and the clinic is due $750 − $140 = $610. The base always
+ *    splits into clinic due + RevOS share + commission, so the commission
+ *    doesn't reduce RevOS NET. Payout lines: src/lib/payouts/rules.ts.
  *  - Advanced costs (supplements, booklets) are subtracted from RevOS net.
  *
  * NOTE: recurring subscription cron charges ARE stored as individual Charge
@@ -23,6 +25,7 @@
  */
 
 import { FEE_PERCENT, FEE_FLAT_CENTS, calcFee } from "./fees";
+import { addDays, dayInTz, zonedTimeToUtc } from "./call-center/time";
 
 export type PeriodPreset = "mtd" | "last_month" | "ytd" | "range" | "all";
 
@@ -33,11 +36,21 @@ export type ResolvedPeriod = {
   label: string;
 };
 
-function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+/**
+ * Report periods are Central calendar days and months (RevOS bills at 8 PM
+ * Central, and payout runs and clinic earnings use Central days), whatever
+ * the server's time zone: a renewal at 8 PM Central on the 31st is in that
+ * month, not the next.
+ */
+export const REPORT_TZ = "America/Chicago";
+
+/** The first instant of a Central day (YYYY-MM-DD). */
+function centralStart(day: string): Date {
+  return zonedTimeToUtc(`${day}T00:00`, REPORT_TZ) as Date;
 }
-function endOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+/** The last millisecond of a Central day. */
+function centralEnd(day: string): Date {
+  return new Date(centralStart(addDays(day, 1)).getTime() - 1);
 }
 
 const MONTHS = [
@@ -45,31 +58,45 @@ const MONTHS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/** A real YYYY-MM-DD day between 2000 and 2100 (a crafted range can't break the time-zone math). */
+const isDayString = (v: string | null | undefined): v is string => {
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const year = Number(v.slice(0, 4));
+  const d = new Date(`${v}T00:00:00Z`);
+  return year >= 2000 && year <= 2100 && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
+
 export function resolvePeriod(
   preset: PeriodPreset,
   fromStr?: string | null,
   toStr?: string | null,
   now: Date = new Date(),
 ): ResolvedPeriod {
+  const today = dayInTz(now, REPORT_TZ);
+  const y = Number(today.slice(0, 4));
+  const m = Number(today.slice(5, 7));
+  const pad = (n: number) => String(n).padStart(2, "0");
   switch (preset) {
     case "mtd": {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      return { preset, start, end: now, label: `Month to date · ${MONTHS[now.getMonth()]} ${now.getFullYear()}` };
+      const start = centralStart(`${y}-${pad(m)}-01`);
+      return { preset, start, end: now, label: `Month to date · ${MONTHS[m - 1]} ${y}` };
     }
     case "last_month": {
-      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-      return { preset, start, end, label: `${MONTHS[start.getMonth()]} ${start.getFullYear()}` };
+      const py = m === 1 ? y - 1 : y;
+      const pm = m === 1 ? 12 : m - 1;
+      const start = centralStart(`${py}-${pad(pm)}-01`);
+      const end = new Date(centralStart(`${y}-${pad(m)}-01`).getTime() - 1);
+      return { preset, start, end, label: `${MONTHS[pm - 1]} ${py}` };
     }
     case "ytd": {
-      const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-      return { preset, start, end: now, label: `Year to date · ${now.getFullYear()}` };
+      const start = centralStart(`${y}-01-01`);
+      return { preset, start, end: now, label: `Year to date · ${y}` };
     }
     case "range": {
-      const start = fromStr ? startOfDay(new Date(fromStr)) : null;
-      const end = toStr ? endOfDay(new Date(toStr)) : null;
-      const fmt = (d: Date | null) => (d ? d.toLocaleDateString("en-US") : "…");
-      return { preset, start, end, label: `${fmt(start)} – ${fmt(end)}` };
+      const start = isDayString(fromStr) ? centralStart(fromStr) : null;
+      const end = isDayString(toStr) ? centralEnd(toStr) : null;
+      const fmt = (d: string | null | undefined) => (isDayString(d) ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC" }) : "…");
+      return { preset, start, end, label: `${fmt(fromStr)} – ${fmt(toStr)}` };
     }
     default:
       return { preset: "all", start: null, end: null, label: "All time" };
@@ -121,7 +148,8 @@ export type DownPaymentEconomics = {
   lunarpayCostCents: number; // fee LunarPay charged RevOS (cost)
   revosShareCents: number; // RevOS cut of the base
   clinicShareCents: number; // clinic cut of the base
-  implementorCommissionCents: number; // paid to implementor (cost), 0 if none
+  implementorCommissionCents: number; // paid to implementor from the clinic's cut, 0 if none
+  clinicDueCents: number; // clinic cut − commission: what RevOS owes the clinic
   revosProfitCents: number;
   clinicProfitCents: number;
 };
@@ -145,10 +173,11 @@ export function downPaymentEconomics(
     revosShareCents: revosShare,
     clinicShareCents: clinicShare,
     implementorCommissionCents: commission,
-    // Headline split is a clean 50/50 of the post-fee base. Commissions,
-    // fee residual and advanced costs are accounted for in RevOS NET only.
+    clinicDueCents: clinicShare - commission,
+    // The split is a clean 50/50 of the post-fee base; the commission comes
+    // out of the clinic's half, so base = clinic due + RevOS share + commission.
     revosProfitCents: revosShare,
-    clinicProfitCents: clinicShare,
+    clinicProfitCents: clinicShare - commission,
   };
 }
 

@@ -123,6 +123,9 @@ model Clinic {
   implementorFeeCents      Int @default(14000)
   // RevOS revenue share per recurring subscription payment, in cents ($75).
   revosRecurringShareCents Int @default(7500)
+  // The last day the clinic's revenue workbook already paid out (its imported
+  // past checks). Payout runs only take money after it (src/lib/payouts/runs.ts).
+  payoutsPaidThrough       DateTime?
 
   // The PROVIDER every new patient at this clinic is assigned to, so they can
   // see the patient without anyone ticking a box (src/lib/default-provider.ts).
@@ -165,6 +168,14 @@ model Clinic {
   // Staff whose home is another clinic but who also work here.
   memberships      ClinicMembership[]
 
+  // RevOS 2.0: money (payouts, invoices, outside payments, the Automations
+  // tier, the clinic API)
+  outsidePayments    OutsidePayment[]
+  payoutRuns         PayoutRun[]
+  invoices           ClinicInvoice[]
+  paymentImports     PaymentImport[]
+  apiKeys            ClinicApiKey[]
+  automationsPeriods ClinicAutomationsPeriod[]
   // RevOS 2.0 schedule
   teamShifts       TeamShift[]
   sheetImports     SheetImport[]
@@ -193,6 +204,9 @@ model Implementor {
   // Logins (IMPLEMENTOR users) and the daily flash reports filed as this implementor.
   users        User[]
   flashReports FlashReport[]
+  // Sales paid outside RevOS credited to them, and their payroll lines.
+  outsidePayments OutsidePayment[]
+  payrollLines    PayrollLine[]
   // Their days on the team schedule (RevOS 2.0), when no login matched.
   teamShifts   TeamShift[]
 }
@@ -253,6 +267,7 @@ model Customer {
   kpiFlags            KPIFlag[]
   leads               Lead[]
   flashConsults       FlashConsult[]
+  outsidePayments     OutsidePayment[]
   // Notes read from the clinic's CRM (RevOS 2.0), shown read-only on the Notes tab.
   crmNotes            CrmNote[]
   cancellationRequests CancellationRequest[]
@@ -349,10 +364,13 @@ model CareCredit {
   collectedOn DateTime @default(now())
   note        String?
   // "manual" (logged in the customer profile) | "master_link" (marked on a
-  // master payment link at checkout).
+  // master payment link at checkout) | "workbook" (a revenue workbook import).
   source      String   @default("manual")
   createdById String?
   createdAt   DateTime @default(now())
+  // The workbook import that created it (undo removes it), and its idempotency key.
+  importBatchId String?
+  importKey     String?  @unique
 
   @@index([clinicId])
   @@index([customerId])
@@ -369,6 +387,9 @@ model ClinicPayout {
   note        String?
   createdById String?
   createdAt   DateTime @default(now())
+  // Set when a payout run was marked paid, or a workbook import recorded a past check.
+  payoutRun     PayoutRun?
+  importBatchId String?
 
   @@index([clinicId])
 }
@@ -1912,4 +1933,274 @@ model NoShowFee {
   @@unique([leadId, apptAt])
   @@index([status, createdAt])
   @@index([clinicId, status])
+}
+
+// ============================================================================
+// ── RevOS 2.0: money ──
+// Payout runs that reproduce Lisa's check line by line, invoices for what a
+// clinic owes RevOS, sales paid outside RevOS, the Automations tier fee,
+// implementor payroll, workbook imports and the read-only clinic API. Nothing
+// here moves money: payouts, invoices and payroll record what people paid by
+// hand. See docs/payouts.md and src/lib/payouts/.
+// ============================================================================
+
+/// A sale the clinic collected itself (cash, Cherry, PatientNow, other).
+/// Care Credit keeps its own table (CareCredit). The clinic holds the money,
+/// so RevOS's share plus the sale's implementor fee is owed back to RevOS.
+model OutsidePayment {
+  id            String       @id @default(cuid())
+  clinicId      String
+  clinic        Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  customerId    String
+  customer      Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// Who sold it (defaults to the patient's implementor).
+  implementorId String?
+  implementor   Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// cash | cherry | patientnow | other
+  method        String
+  amountCents   Int
+  collectedOn   DateTime
+  note          String?
+  /// The workbook import that created it (undo removes it), and its idempotency key.
+  importBatchId String?
+  importKey     String?      @unique
+  createdById   String?
+  createdAt     DateTime     @default(now())
+
+  @@index([clinicId, collectedOn])
+  @@index([customerId])
+}
+
+/// One payout statement for a clinic and period: every sale, renewal, refund,
+/// outside payment and deduction in it, the way Lisa's Payout tab lists them. A draft
+/// is recomputed until it's settled: paid (a ClinicPayout is recorded),
+/// invoiced (the clinic owes RevOS; a ClinicInvoice is created) or closed (zero).
+model PayoutRun {
+  id          String         @id @default(cuid())
+  clinicId    String
+  clinic      Clinic         @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// First and last day covered (UTC midnight, both inclusive).
+  periodStart DateTime
+  periodEnd   DateTime
+  /// draft | paid | invoiced | closed
+  status      String         @default("draft")
+  /// What the clinic is paid (negative: what it owes RevOS).
+  totalCents  Int            @default(0)
+  /// The payout rule the lines were computed with (JSON snapshot).
+  ruleJson    String
+  payoutId    String?        @unique
+  payout      ClinicPayout?  @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+  invoiceId   String?        @unique
+  invoice     ClinicInvoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  note        String?
+  createdById String?
+  settledAt   DateTime?
+  settledById String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  lines       PayoutLine[]
+
+  @@index([clinicId, periodStart])
+}
+
+/// One line of a payout run, traced to the Charge, OutsidePayment, CareCredit
+/// or Automations period it came from. Amounts are a snapshot taken when the
+/// run was last computed.
+model PayoutLine {
+  id                     String    @id @default(cuid())
+  runId                  String
+  run                    PayoutRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// charge:<id>:<refundedCents> | outside:<id> | carecredit:<id> |
+  /// automations:<periodId>:<YYYY-MM-DD> | commission:<customerId>:<n>.
+  /// Unique, so nothing is on two runs (a later refund gets its own key).
+  lineKey                String    @unique
+  /// sale | renewal | refund | outside | automations | commission
+  kind                   String
+  chargeId               String?
+  outsidePaymentId       String?
+  careCreditId           String?
+  automationsPeriodId    String?
+  customerId             String?
+  implementorId          String?
+  occurredOn             DateTime
+  /// revos | care_credit | cash | cherry | patientnow | other | automations
+  method                 String
+  /// Collected (card charges include the 3.9% + $0.39 fee) and the price before the fee.
+  grossCents             Int
+  baseCents              Int
+  clinicShareCents       Int
+  revosShareCents        Int
+  /// The sale's implementor commission, taken out of the clinic's share.
+  implementorFeeCents    Int       @default(0)
+  /// Money the clinic already holds (outside payments).
+  collectedByClinicCents Int       @default(0)
+  /// Other deductions from the clinic's due (the Automations tier fee).
+  deductionCents         Int       @default(0)
+  /// What the line adds to the check: clinic share − implementor fee −
+  /// collected by clinic − deductions. Negative: the clinic owes RevOS.
+  netCents               Int
+  /// The charge's refundedCents when computed (refund lines: the new total).
+  refundedCentsSnapshot  Int       @default(0)
+
+  @@index([runId])
+  @@index([chargeId])
+  @@index([outsidePaymentId])
+  @@index([careCreditId])
+  @@index([customerId])
+}
+
+/// What a clinic owes RevOS (outside payments), from a payout run or the
+/// workbook's Invoices tab. Paid by hand; each payment is recorded.
+model ClinicInvoice {
+  id            String                 @id @default(cuid())
+  clinicId      String
+  clinic        Clinic                 @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Unique per clinic; imported invoices keep the workbook's number.
+  number        String
+  issuedOn      DateTime
+  dueOn         DateTime?
+  amountCents   Int
+  paidCents     Int                    @default(0)
+  /// open | paid | void
+  status        String                 @default("open")
+  /// What it's for, e.g. the workbook's Type ("Care Credit", "Cash").
+  kind          String?
+  note          String?
+  importBatchId String?
+  importKey     String?                @unique
+  createdById   String?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  payoutRun     PayoutRun?
+  payments      ClinicInvoicePayment[]
+
+  @@unique([clinicId, number])
+  @@index([clinicId, status])
+}
+
+/// A payment a clinic made against an invoice (recorded by hand).
+model ClinicInvoicePayment {
+  id          String        @id @default(cuid())
+  invoiceId   String
+  invoice     ClinicInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amountCents Int
+  paidOn      DateTime
+  note        String?
+  createdById String?
+  createdAt   DateTime      @default(now())
+
+  @@index([invoiceId])
+}
+
+/// Implementor pay for one pay period (paid on the 1st and 15th): a commission
+/// per sale plus bonuses. Marked paid by hand; nothing is sent.
+model PayrollRun {
+  id          String        @id @default(cuid())
+  periodStart DateTime
+  periodEnd   DateTime
+  payDate     DateTime
+  /// draft | paid
+  status      String        @default("draft")
+  totalCents  Int           @default(0)
+  note        String?
+  createdById String?
+  paidAt      DateTime?
+  paidById    String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  lines       PayrollLine[]
+
+  @@index([periodStart])
+}
+
+model PayrollLine {
+  id               String       @id @default(cuid())
+  runId            String
+  run              PayrollRun   @relation(fields: [runId], references: [id], onDelete: Cascade)
+  implementorId    String?
+  implementor      Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// Kept so the line still reads right if the implementor is removed.
+  implementorName  String
+  /// commission | bonus
+  kind             String
+  /// commission:sale:<customerId> for a patient's commission (paid once per
+  /// patient; a merge carries it to the kept patient); null for bonuses.
+  lineKey          String?      @unique
+  chargeId         String?
+  outsidePaymentId String?
+  careCreditId     String?
+  customerId       String?
+  clinicId         String?
+  amountCents      Int
+  occurredOn       DateTime
+  note             String?
+  createdById      String?
+  createdAt        DateTime     @default(now())
+
+  @@index([runId])
+  @@index([implementorId])
+  @@index([customerId])
+}
+
+/// One import of a clinic's program revenue workbook. Undo removes what it
+/// created and puts back the implementor credits it changed.
+model PaymentImport {
+  id          String    @id @default(cuid())
+  clinicId    String
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// revenue_workbook
+  kind        String
+  fileName    String?
+  /// applied | undone
+  status      String    @default("applied")
+  /// Counts (created / merged / skipped / unmatched).
+  summaryJson String
+  /// The match report: every row that didn't line up, and why.
+  reportJson  String
+  /// What undo reverts (implementor credits it set).
+  changesJson String
+  createdById String?
+  createdAt   DateTime  @default(now())
+  undoneAt    DateTime?
+  undoneById  String?
+
+  @@index([clinicId, createdAt])
+}
+
+/// A read-only key for the clinic API (/api/v1/clinic/*). Only a SHA-256 hash
+/// is stored; the key is shown once when it's created.
+model ClinicApiKey {
+  id          String    @id @default(cuid())
+  clinicId    String
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  name        String
+  /// The key's first characters, to tell keys apart ("revos_live_ab12cd").
+  prefix      String
+  keyHash     String    @unique
+  createdById String?
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  revokedById String?
+
+  @@index([clinicId])
+}
+
+/// When a clinic had the "RevOS Automations" tier on. For each month it's on
+/// (on the start day each month), the monthly fee is taken out of what RevOS
+/// owes the clinic. Not a card charge, and no feature depends on it.
+model ClinicAutomationsPeriod {
+  id           String    @id @default(cuid())
+  clinicId     String
+  clinic       Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  startOn      DateTime
+  /// The day it was turned off (that day's fee isn't taken). Null: still on.
+  endOn        DateTime?
+  monthlyCents Int       @default(30000)
+  createdById  String?
+  endedById    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([clinicId])
 }
