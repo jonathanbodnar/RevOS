@@ -23,9 +23,8 @@ export function InactiveToggleButton({
     );
     if (!ok) return;
 
-    // Deactivating does not stop recurring billing on its own — LunarPay runs
-    // the schedule. Ask explicitly, with a count, because cancelling there
-    // cannot be undone.
+    // Deactivating does not stop recurring billing on its own. Ask explicitly,
+    // with a count, because reactivating never restarts what was cancelled.
     let cancelPendingPayments = false;
     if (!next) {
       setBusy(true);

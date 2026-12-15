@@ -7,7 +7,8 @@ import { CopyButton } from "@/components/copy-button";
 
 type MethodView = {
   id: string;
-  lunarpayPaymentMethodId: number;
+  /** False for a card saved through LunarPay that isn't linked to its Fortis vault yet. */
+  fortisLinked: boolean;
   sourceType: string;
   lastDigits: string | null;
   nameHolder: string | null;
@@ -159,6 +160,11 @@ export function PaymentMethods({
                     ? ` · exp ${m.expMonth}/${m.expYear}`
                     : ""}
                 </div>
+                {!m.fortisLinked && (
+                  <div className="text-xs text-amber-700 mt-0.5">
+                    Saved before the move to Fortis and not linked yet: add the card again to charge it.
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {!m.isDefault && (

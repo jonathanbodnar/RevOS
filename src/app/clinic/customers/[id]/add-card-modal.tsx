@@ -6,13 +6,13 @@ import { useEffect, useRef, useState } from "react";
  * In-admin "add card" using Fortis Elements.
  *
  * Flow:
- *  1) Ask the server for a Fortis `clientToken` via LunarPay /intentions
+ *  1) Ask the server for a Fortis `clientToken` (a tokenization intention)
  *     with `action: "tokenization"` so the card is vaulted with no $0.01
  *     verification charge visible to the customer.
  *  2) Load the Fortis Elements SDK from `NEXT_PUBLIC_FORTIS_ELEMENTS_URL`.
  *  3) Mount the Elements iframe; on `tokenize_success`, send the account
- *     vault id (+ card metadata) to our backend, which calls LunarPay to
- *     attach the saved payment method to the customer.
+ *     vault id to our backend, which reads the card back from Fortis and
+ *     saves it to the customer.
  *
  * Fortis Elements' SDK shape (CommerceHub) is stable, but the exact CDN URL
  * may vary by merchant. If the SDK fails to load, we show a helpful message
@@ -142,7 +142,7 @@ export function AddCardModal({
           }
         };
 
-        // Per LunarPay playbook: tokenization intentions fire `done` with
+        // Tokenization intentions fire `done` with
         // data.id = account_vault_id. Some SDK versions also emit
         // `tokenize_success`.
         elements.on("done", async (payload) => {
@@ -254,12 +254,12 @@ export function AddCardModal({
             <p>
               To enable in-admin card entry, set{" "}
               <code>NEXT_PUBLIC_FORTIS_ELEMENTS_URL</code> to the Fortis Elements
-              SDK URL provided by your LunarPay onboarding contact.
+              SDK URL (https://js.fortis.tech/commercejs-v1.0.0.min.js).
             </p>
             <p className="mt-2">
               In the meantime, use{" "}
               <strong>“Send link to customer”</strong> — the customer can add
-              their card via a secure LunarPay-hosted page.
+              their card on RevOS's secure card page.
             </p>
           </div>
         )}

@@ -2,15 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
 
 /**
  * Push an active subscription's next charge / renewal date to a new date.
  *
- * LunarPay's PATCH /subscriptions supports nextPaymentOn directly, so this is a
- * simple repoint — no charge happens now, the next cron charge just lands on
- * the new date instead.
+ * RevOS keeps the schedule, so this is a simple repoint — no charge happens
+ * now, the billing cron just charges on the new date instead.
  */
 const Body = z.object({
   // Plain YYYY-MM-DD from a <input type="date">.
@@ -34,7 +32,7 @@ export async function POST(
     );
   }
 
-  // Reject dates in the past — LunarPay would either reject or charge instantly.
+  // Reject dates in the past: the billing cron would charge it right away.
   const target = new Date(`${parsed.data.nextPaymentOn}T00:00:00Z`);
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
@@ -55,18 +53,15 @@ export async function POST(
       { status: 400 },
     );
   }
-
-  const nextPaymentOnIso = target.toISOString().replace(".000Z", "Z");
+  if (sub.processor !== "fortis") {
+    return NextResponse.json(
+      { error: "This subscription is still being moved to Fortis. Try again in a few minutes." },
+      { status: 409 },
+    );
+  }
 
   try {
-    const lpSub = await lunarpay.updateSubscription(sub.lunarpaySubscriptionId, {
-      nextPaymentOn: nextPaymentOnIso,
-    });
-
-    const nextPaymentOn = lpSub.data.nextPaymentOn
-      ? new Date(lpSub.data.nextPaymentOn)
-      : target;
-
+    const nextPaymentOn = target;
     const updated = await prisma.subscription.update({
       where: { id: sub.id },
       data: { nextPaymentOn },
@@ -87,7 +82,7 @@ export async function POST(
 
     return NextResponse.json({ data: { id: updated.id } });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = 500;
     const msg = e instanceof Error ? e.message : "Failed to reschedule.";
     return NextResponse.json({ error: msg }, { status });
   }

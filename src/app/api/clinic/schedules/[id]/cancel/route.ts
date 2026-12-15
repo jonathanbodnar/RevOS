@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
 
 /**
@@ -37,9 +36,15 @@ export async function POST(
   if (schedule.status === "cancelled") {
     return NextResponse.json({ ok: true, alreadyCancelled: true });
   }
+  if (schedule.processor !== "fortis") {
+    return NextResponse.json(
+      { error: "This plan is still being moved to Fortis. Try again in a few minutes." },
+      { status: 409 },
+    );
+  }
 
+  // RevOS charges the items, so cancelling stops the billing cron for them.
   try {
-    await lunarpay.cancelSchedule(schedule.lunarpayScheduleId);
     await prisma.paymentSchedule.update({
       where: { id: schedule.id },
       data: { status: "cancelled" },
@@ -52,14 +57,13 @@ export async function POST(
       targetType: "PaymentSchedule",
       targetId: schedule.id,
       metadata: {
-        lunarpayScheduleId: schedule.lunarpayScheduleId,
         totalAmountCents: schedule.totalAmountCents,
         paidAmountCents: schedule.paidAmountCents,
       },
     });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = 500;
     const msg = e instanceof Error ? e.message : "Cancel failed.";
     return NextResponse.json({ error: msg }, { status });
   }

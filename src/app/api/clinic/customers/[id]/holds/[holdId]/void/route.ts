@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError, fortisTransactionOf } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 
 /**
@@ -29,7 +29,7 @@ export async function POST(
   }
 
   try {
-    await lunarpay.voidCharge(charge.lunarpayChargeId);
+    await payments.void(fortisTransactionOf(charge));
 
     const updated = await prisma.charge.update({
       where: { id: holdId },
@@ -48,7 +48,7 @@ export async function POST(
 
     return NextResponse.json({ id: updated.id, status: updated.status });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Void failed";
     return NextResponse.json({ error: msg }, { status });
   }

@@ -2,11 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
 import { recordFailedCharge } from "@/lib/failed-charge";
-import { recordLunarPayCharge } from "@/lib/charge-record";
+import { recordProcessorCharge } from "@/lib/charge-record";
 
 /**
  * Place an authorization hold on a customer's card.
@@ -58,10 +58,16 @@ export async function POST(
   const pm = await prisma.paymentMethod.findFirst({
     where: { id: parsed.data.paymentMethodId, customerId: id, isActive: true },
   });
-  if (!pm || !pm.lunarpayPaymentMethodId) {
+  if (!pm) {
     return NextResponse.json(
       { error: "Payment method not found" },
       { status: 404 },
+    );
+  }
+  if (!pm.fortisAccountVaultId) {
+    return NextResponse.json(
+      { error: "This card was saved before the move to Fortis and isn't linked yet. Add the card again." },
+      { status: 409 },
     );
   }
   if (pm.sourceType !== "cc") {
@@ -70,37 +76,23 @@ export async function POST(
       { status: 400 },
     );
   }
-  // Charge the vault that actually holds this card: after a profile merge the
-  // card lives under the merged-away customer's LunarPay id, and every other
-  // money path already resolves it this way.
-  const vaultOwnerId = pm.lunarpayCustomerId ?? customer.lunarpayCustomerId;
-  if (!vaultOwnerId) {
-    return NextResponse.json(
-      { error: "Customer is not synced to LunarPay" },
-      { status: 400 },
-    );
-  }
-
   try {
     const clinicLabel = customer.clinic?.name ?? "RevOS";
     const desc = parsed.data.description
       ? `[${clinicLabel}] ${parsed.data.description}`
       : `[${clinicLabel}] Hold`;
 
-    const lpCharge = await lunarpay.createCharge({
-      customerId: vaultOwnerId,
-      paymentMethodId: pm.lunarpayPaymentMethodId,
+    const hold = await payments.authHold({
+      accountVaultId: pm.fortisAccountVaultId,
       amount: cents,
       description: desc,
-      capture: false,
     });
 
-    const charge = await recordLunarPayCharge({
+    const charge = await recordProcessorCharge({
       clinicId,
       customerId: id,
       paymentMethodId: pm.id,
-      lunarpayChargeId: String(lpCharge.data.id),
-      fortisTransactionId: lpCharge.data.fortisTransactionId ?? null,
+      fortisTransactionId: hold.data.id,
       amountCents: cents,
       status: "authorized",
       paymentMethodType: "cc",
@@ -119,7 +111,7 @@ export async function POST(
 
     return NextResponse.json({ id: charge.id });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Hold failed";
     // A declined authorization is still a denied payment attempt — record it so
     // it surfaces in reports and fires the failed-payment webhook.

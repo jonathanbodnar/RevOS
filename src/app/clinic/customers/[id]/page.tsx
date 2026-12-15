@@ -309,15 +309,6 @@ export default async function CustomerDetailPage({
           <p className="text-sm text-slate-500">
             {customer.email || "—"} · {customer.phone || "—"}
           </p>
-          {customer.lunarpayCustomerId ? (
-            <p className="text-xs text-slate-400 mt-1">
-              LunarPay id: {customer.lunarpayCustomerId}
-            </p>
-          ) : (
-            <p className="text-xs text-amber-600 mt-1">
-              Not yet synced to LunarPay.
-            </p>
-          )}
         </div>
         {canPerformSensitiveActions && (
           <div className="flex items-center gap-2">
@@ -380,7 +371,7 @@ export default async function CustomerDetailPage({
             otherCustomers={otherCustomers}
             methods={customer.paymentMethods.map((m) => ({
               id: m.id,
-              lunarpayPaymentMethodId: m.lunarpayPaymentMethodId,
+              fortisLinked: !!m.fortisAccountVaultId,
               sourceType: m.sourceType,
               lastDigits: m.lastDigits,
               nameHolder: m.nameHolder,

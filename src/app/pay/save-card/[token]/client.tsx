@@ -93,7 +93,7 @@ export function SaveCardClient({ token }: { token: string }) {
           }
         };
 
-        // Per LunarPay playbook: tokenization intentions fire `done` with
+        // Tokenization intentions fire `done` with
         // data.id = account_vault_id. Some SDK versions also emit
         // `tokenize_success` — treat both as the same success signal.
         elements.on("done", async (payload: unknown) => {

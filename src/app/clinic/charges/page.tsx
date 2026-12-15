@@ -42,7 +42,8 @@ export default async function ChargesPage({
       "Status",
       "Description",
       "When",
-      "LunarPay charge id",
+      "Fortis transaction id",
+      "LunarPay charge id (before Dec 2026)",
     ],
     charges.map((c) => [
       [c.customer.firstName, c.customer.lastName].filter(Boolean).join(" ") ||
@@ -55,6 +56,7 @@ export default async function ChargesPage({
       c.status,
       c.description,
       c.createdAt.toISOString(),
+      c.fortisTransactionId,
       c.lunarpayChargeId,
     ]),
   );

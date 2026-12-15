@@ -117,8 +117,14 @@ export async function reconcileRecurringCharges(
 ): Promise<ReconSummary> {
   const dryRun = opts.dryRun ?? true;
   const maxPerSub = opts.maxPerSub ?? 120;
+  // Only what LunarPay still bills: a row moved to Fortis is RevOS's now, and
+  // LunarPay's "cancelled" for it must never be mirrored back.
   const subs = await prisma.subscription.findMany({
-    where: opts.subscriptionId ? { id: opts.subscriptionId } : {},
+    where: {
+      processor: "lunarpay",
+      lunarpaySubscriptionId: { not: null },
+      ...(opts.subscriptionId ? { id: opts.subscriptionId } : {}),
+    },
     orderBy: { createdAt: "asc" },
   });
 
@@ -139,7 +145,7 @@ export async function reconcileRecurringCharges(
     summary.scanned += 1;
     const result: ReconSubResult = {
       subscriptionId: sub.id,
-      lunarpaySubscriptionId: sub.lunarpaySubscriptionId,
+      lunarpaySubscriptionId: sub.lunarpaySubscriptionId!,
       frequency: sub.frequency,
       lunarpayStatus: null,
       successTrxns: 0,
@@ -151,7 +157,7 @@ export async function reconcileRecurringCharges(
     };
 
     try {
-      const lp = await lunarpay.getSubscription(sub.lunarpaySubscriptionId);
+      const lp = await lunarpay.getSubscription(sub.lunarpaySubscriptionId!);
       const data = lp.data;
       const successTrxns = Math.max(
         0,
@@ -175,7 +181,7 @@ export async function reconcileRecurringCharges(
       result.successTrxns = successTrxns;
       result.amountCentsPerCycle = amountCents;
 
-      const reconPrefix = `${RECON_ID_PREFIX}${sub.lunarpaySubscriptionId}:`;
+      const reconPrefix = `${RECON_ID_PREFIX}${sub.lunarpaySubscriptionId!}:`;
       const candidates = await prisma.charge.findMany({
         where: {
           customerId: sub.customerId,
@@ -203,7 +209,7 @@ export async function reconcileRecurringCharges(
         ? expectedRecurringCycles(lastPaymentOn, sub.frequency, successTrxns)
         : [];
       const expectedIds = new Set(
-        cycles.map((cycle) => reconChargeId(sub.lunarpaySubscriptionId, cycle)),
+        cycles.map((cycle) => reconChargeId(sub.lunarpaySubscriptionId!, cycle)),
       );
 
       // Remove placeholders created by the old nextPaymentOn-based algorithm,
@@ -211,8 +217,8 @@ export async function reconcileRecurringCharges(
       if (lastPaymentOn || successTrxns === 0) {
         for (const row of candidates) {
           if (
-            row.lunarpayChargeId.startsWith(reconPrefix) &&
-            !expectedIds.has(row.lunarpayChargeId)
+            row.lunarpayChargeId!.startsWith(reconPrefix) &&
+            !expectedIds.has(row.lunarpayChargeId!)
           ) {
             if (!dryRun) {
               await prisma.charge.delete({ where: { id: row.id } });
@@ -226,13 +232,13 @@ export async function reconcileRecurringCharges(
       let createdForSub = 0;
       for (const cycle of cycles) {
         const dateLabel = cycle.toISOString().slice(0, 10);
-        const placeholderId = reconChargeId(sub.lunarpaySubscriptionId, cycle);
+        const placeholderId = reconChargeId(sub.lunarpaySubscriptionId!, cycle);
         const placeholder = candidates.find(
-          (row) => row.lunarpayChargeId === placeholderId,
+          (row) => row.lunarpayChargeId! === placeholderId,
         );
         const real = candidates.find(
           (row) =>
-            !row.lunarpayChargeId.startsWith(RECON_ID_PREFIX) &&
+            !row.lunarpayChargeId!.startsWith(RECON_ID_PREFIX) &&
             !claimedRealChargeIds.has(row.id) &&
             row.amountCents === amountCents &&
             sameUtcDay(row.createdAt, cycle),

@@ -26,6 +26,9 @@ const ACTIONS = [
   "ui.swap_card.open",
   "ui.swap_card.cancel",
   "ui.swap_card.error",
+  // Admin → Fortis move: each button (detail = action, ":dry" for a dry run) and its errors.
+  "ui.admin_fortis_move.run",
+  "ui.admin_fortis_move.error",
 ] as const;
 
 const Body = z.object({

@@ -18,7 +18,7 @@ import {
  * that gets emptied out and deleted. Every payment artifact (cards, charges,
  * subscriptions, schedules, checkout sessions, advanced costs, care credits)
  * and every Notes-tab note is repointed to the primary. Saved cards keep their
- * lunarpayCustomerId owner so they remain chargeable after the move.
+ * Fortis vault, so they stay chargeable after the move.
  */
 const Body = z.object({
   sourceCustomerId: z.string().min(1),
@@ -150,12 +150,6 @@ export async function POST(
       },
     });
 
-    // Detach the duplicate's LunarPay id (unique) before deleting so it never
-    // collides, then remove the now-empty profile.
-    await tx.customer.update({
-      where: { id: source.id },
-      data: { lunarpayCustomerId: null },
-    });
     await tx.customer.delete({ where: { id: source.id } });
   });
 

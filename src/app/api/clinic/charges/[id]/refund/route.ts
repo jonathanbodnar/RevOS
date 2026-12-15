@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError, fortisTransactionOf } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
 
@@ -71,7 +71,10 @@ export async function POST(
   }
 
   try {
-    const lp = await lunarpay.refundCharge(charge.lunarpayChargeId, cents);
+    const amount = cents ?? remainingCents;
+    const lp = await payments.refund(fortisTransactionOf(charge), amount, {
+      fullRemaining: amount === remainingCents && charge.refundedCents === 0,
+    });
     const newRefunded = charge.refundedCents + lp.data.refundedAmount;
     const updated = await prisma.charge.update({
       where: { id: charge.id },
@@ -90,14 +93,16 @@ export async function POST(
       targetId: charge.id,
       metadata: {
         refundedAmount: lp.data.refundedAmount,
-        partial: !lp.data.fullRefund,
+        partial: newRefunded < charge.amountCents,
+        voided: lp.data.voided,
+        fortisTransactionId: lp.data.id,
         totalRefundedCents: newRefunded,
         chargeAmountCents: charge.amountCents,
       },
     });
     return NextResponse.json({ data: { id: updated.id } });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Refund failed.";
     return NextResponse.json({ error: msg }, { status });
   }

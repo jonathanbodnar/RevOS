@@ -15,7 +15,9 @@ export type AppEvent =
   | "ui.admin_user_clinics.error"
   | "ui.swap_card.open"
   | "ui.swap_card.cancel"
-  | "ui.swap_card.error";
+  | "ui.swap_card.error"
+  | "ui.admin_fortis_move.run"
+  | "ui.admin_fortis_move.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

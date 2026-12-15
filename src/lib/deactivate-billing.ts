@@ -1,24 +1,19 @@
 /**
  * Cancelling a patient's recurring billing when they are marked inactive.
  *
- * LunarPay — not RevOS — is the scheduler: subscriptions and installment
- * schedules fire on their clock, and the nightly reconciler mirrors their
- * status back into our DB. Two consequences drive this design:
+ * RevOS is the scheduler (src/lib/billing.ts), so cancelling is stopping our
+ * own rows. It's still never automatic: the caller counts first, a human
+ * confirms, and only then do we cancel. Reactivating a patient deliberately
+ * does NOT resume anything.
  *
- *  1. Cancelling locally does nothing. Worse, it un-does itself: the reconciler
- *     writes LunarPay's status back over ours, so a row flipped to "cancelled"
- *     in Postgres returns to "active" on the next run. Cancellation MUST go to
- *     LunarPay.
- *  2. LunarPay has no un-cancel. This is irreversible, so it is never automatic
- *     — the caller counts first, a human confirms, and only then do we cancel.
- *     Reactivating a patient deliberately does NOT resume anything.
+ * A row still being moved off LunarPay (processor not "fortis") is left alone
+ * and reported: cancelling it here wouldn't stop LunarPay.
  */
 import { prisma } from "./prisma";
-import { lunarpay } from "./lunarpay";
 
 export type BillingToCancel = {
-  subscriptions: { id: string; lunarpaySubscriptionId: number; amountCents: number; nextPaymentOn: Date | null }[];
-  schedules: { id: string; lunarpayScheduleId: number; totalAmountCents: number; paidAmountCents: number }[];
+  subscriptions: { id: string; processor: string; amountCents: number; nextPaymentOn: Date | null }[];
+  schedules: { id: string; processor: string; totalAmountCents: number; paidAmountCents: number }[];
 };
 
 /** What would be cancelled — for the confirmation prompt. Read-only. */
@@ -28,11 +23,11 @@ export async function pendingBillingForCustomer(
   const [subscriptions, schedules] = await Promise.all([
     prisma.subscription.findMany({
       where: { customerId, status: "active" },
-      select: { id: true, lunarpaySubscriptionId: true, amountCents: true, nextPaymentOn: true },
+      select: { id: true, processor: true, amountCents: true, nextPaymentOn: true },
     }),
     prisma.paymentSchedule.findMany({
       where: { customerId, status: "active" },
-      select: { id: true, lunarpayScheduleId: true, totalAmountCents: true, paidAmountCents: true },
+      select: { id: true, processor: true, totalAmountCents: true, paidAmountCents: true },
     }),
   ]);
   return { subscriptions, schedules };
@@ -45,10 +40,9 @@ export type CancelOutcome = {
 };
 
 /**
- * Cancel every active subscription and schedule for a customer, at LunarPay
- * first and only then locally. Per-item error handling: one failure must not
- * abandon the rest, because a partial cancellation that stops silently is how
- * a patient keeps getting billed.
+ * Cancel every active subscription and schedule for a customer. Per-item error
+ * handling: one failure must not abandon the rest, because a partial
+ * cancellation that stops silently is how a patient keeps getting billed.
  */
 export async function cancelBillingForCustomer(
   customerId: string,
@@ -59,34 +53,34 @@ export async function cancelBillingForCustomer(
   let schedulesCancelled = 0;
 
   for (const sub of subscriptions) {
+    if (sub.processor !== "fortis") {
+      errors.push(`subscription ${sub.id}: still being moved to Fortis; cancel it again in a few minutes`);
+      continue;
+    }
     try {
-      await lunarpay.cancelSubscription(sub.lunarpaySubscriptionId);
       await prisma.subscription.update({
         where: { id: sub.id },
-        data: { status: "cancelled" },
+        data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "manual" },
       });
       subscriptionsCancelled++;
     } catch (e) {
-      // Leave the local row "active" on failure: it still IS active at
-      // LunarPay, and marking it cancelled here would hide a live charge.
-      errors.push(
-        `subscription ${sub.lunarpaySubscriptionId}: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      errors.push(`subscription ${sub.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
   for (const sch of schedules) {
+    if (sch.processor !== "fortis") {
+      errors.push(`schedule ${sch.id}: still being moved to Fortis; cancel it again in a few minutes`);
+      continue;
+    }
     try {
-      await lunarpay.cancelSchedule(sch.lunarpayScheduleId);
       await prisma.paymentSchedule.update({
         where: { id: sch.id },
         data: { status: "cancelled" },
       });
       schedulesCancelled++;
     } catch (e) {
-      errors.push(
-        `schedule ${sch.lunarpayScheduleId}: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      errors.push(`schedule ${sch.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

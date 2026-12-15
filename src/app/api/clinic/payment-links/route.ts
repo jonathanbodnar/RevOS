@@ -336,15 +336,11 @@ export async function POST(req: Request) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const url = `${appUrl}/pay/${token}`;
 
-  // CheckoutSession.lunarpaySessionId is a unique Int; payment-link sessions
-  // are not real LunarPay sessions, so we use a negative sentinel.
-  const negId = -Math.floor(Math.random() * 1_000_000_000);
 
   const checkoutSession = await prisma.checkoutSession.create({
     data: {
       clinicId,
       customerId: null,
-      lunarpaySessionId: negId,
       token,
       url,
       amountCents,

@@ -13,8 +13,8 @@ export const dynamic = "force-dynamic";
 /**
  * Cross-clinic recurring revenue.
  *
- * The view that matters is "lost" — LunarPay gives up on a declining card and
- * cancels the subscription itself, which silently ends recurring revenue and,
+ * The view that matters is "lost" — billing gives up on a declining card and
+ * cancels the subscription itself (src/lib/billing.ts), which silently ends recurring revenue and,
  * before this page existed, looked identical to a deliberate cancellation.
  */
 const TABS = {
@@ -154,8 +154,8 @@ export default async function AdminSubscriptionsPage({
         <h2 className="text-xl font-semibold text-slate-900">Recurring revenue</h2>
         <p className="text-sm text-slate-500 mt-0.5">
           Every clinic. &quot;Lost to failed cards&quot; is recurring revenue that
-          ended on its own — LunarPay stops retrying a declining card and cancels
-          the subscription, with no action from anyone here.
+          ended on its own — billing cancels a subscription after three declined
+          months in a row, with no action from anyone here.
         </p>
       </div>
 

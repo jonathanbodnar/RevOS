@@ -4,7 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { requireStringParams } from "@/lib/route-params";
 import { logAudit } from "@/lib/audit";
-import { lunarpay } from "@/lib/lunarpay";
 import { encryptField } from "@/lib/encryption";
 import { storablePhone } from "@/lib/phone";
 import { rematchInBodyTestsForCustomer } from "@/lib/inbody-ingest";
@@ -23,7 +22,7 @@ const PatchBody = z.object({
   phone: z.string().max(40).nullable().optional(),
   isActive: z.boolean().optional(),
   // Opt-in, only meaningful with isActive:false. Cancelling recurring billing
-  // is irreversible at LunarPay, so it never happens as a side effect — the UI
+  // isn't undone by reactivating, so it never happens as a side effect — the UI
   // counts what would be cancelled, a human confirms, and then sets this.
   cancelPendingPayments: z.boolean().optional(),
 });
@@ -68,22 +67,6 @@ export async function PATCH(
     d.email !== undefined ||
     d.phone !== undefined;
 
-  // Keep LunarPay's customer record in sync so receipts / dashboards match.
-  // Non-fatal — a LunarPay hiccup shouldn't block updating our own record.
-  if (profileChanged && customer.lunarpayCustomerId) {
-    try {
-      await lunarpay.updateCustomer(customer.lunarpayCustomerId, {
-        ...(d.firstName !== undefined ? { firstName: d.firstName ?? "" } : {}),
-        ...(d.lastName !== undefined ? { lastName: d.lastName ?? "" } : {}),
-        ...(d.email !== undefined ? { email: d.email ?? "" } : {}),
-        ...(d.phone !== undefined ? { phone: d.phone ?? "" } : {}),
-      });
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.error("[customer.update] LunarPay sync failed", e);
-    }
-  }
-
   const updated = await prisma.customer.update({
     where: { id },
     data: {
@@ -97,9 +80,8 @@ export async function PATCH(
     },
   });
 
-  // Deactivating does not stop money on its own: LunarPay owns the schedule,
-  // and the nightly reconciler would overwrite a local-only cancel anyway. Only
-  // acts when the caller explicitly asked, since LunarPay has no un-cancel.
+  // Deactivating does not stop money on its own. Only acts when the caller
+  // explicitly asked, since reactivating never restarts cancelled billing.
   let billingCancelled: CancelOutcome | null = null;
   if (d.isActive === false && d.cancelPendingPayments) {
     billingCancelled = await cancelBillingForCustomer(id);
@@ -149,7 +131,7 @@ export async function PATCH(
 /**
  * What recurring billing is still live for this patient. The deactivate UI
  * calls this first so it can say "this will cancel N upcoming payments" before
- * anyone commits to something LunarPay cannot undo.
+ * anyone commits to something reactivating won't undo.
  */
 export async function GET(
   _req: Request,

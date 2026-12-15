@@ -1,3 +1,5 @@
+> **Dec 2026: RevOS now charges through Fortis directly and runs its own billing. See [`fortis.md`](./fortis.md).** The rest of this page describes the LunarPay setup it replaced, kept for the history behind older records.
+
 # Payments (LunarPay + Fortis)
 
 All money moves through **one shared LunarPay merchant** (`lp_sk_` / `lp_pk_`).

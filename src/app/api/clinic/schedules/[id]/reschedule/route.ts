@@ -2,16 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { newScheduleItems, parseScheduleItems } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 
 /**
  * Change the date(s) of the upcoming payments on an installment schedule
  * (including a deferred down payment, which is itself a one-payment schedule).
  *
- * LunarPay has no "edit schedule" endpoint, so we cancel the existing schedule
- * and recreate it with the still-pending payments on their new dates. Payments
- * already collected are left alone (the money is already in).
+ * The still-pending payments are replaced by the new list (new dates and
+ * amounts). Payments already collected or declined stay as history (the
+ * money is already in, or it's with collections).
  */
 const Body = z.object({
   payments: z
@@ -51,7 +51,6 @@ export async function POST(
 
   const schedule = await prisma.paymentSchedule.findFirst({
     where: { id, clinicId },
-    include: { customer: true },
   });
   if (!schedule) {
     return NextResponse.json({ error: "Schedule not found" }, { status: 404 });
@@ -69,53 +68,23 @@ export async function POST(
     );
   }
 
-  const pm = await prisma.paymentMethod.findUnique({
-    where: { id: schedule.paymentMethodId },
-  });
-  const lpCustomerId =
-    pm?.lunarpayCustomerId ?? schedule.customer.lunarpayCustomerId;
-  if (!pm || !lpCustomerId) {
+  if (schedule.processor !== "fortis") {
     return NextResponse.json(
-      { error: "Customer not synced to LunarPay." },
-      { status: 400 },
+      { error: "This plan is still being moved to Fortis. Try again in a few minutes." },
+      { status: 409 },
     );
   }
 
   try {
-    // Cancel the old schedule, then recreate with the new dates.
-    await lunarpay.cancelSchedule(schedule.lunarpayScheduleId);
-    const lp = await lunarpay.createSchedule({
-      customerId: lpCustomerId,
-      paymentMethodId: pm.lunarpayPaymentMethodId,
-      description: schedule.description ?? undefined,
-      payments: parsed.data.payments,
-    });
-
-    // Preserve settled history in the snapshot: keep the old schedule's
-    // already-resolved items (paid/failed) and append the recreated pending
-    // items as LunarPay returned them (they carry the new LP item ids the
-    // webhook uses for matching). Storing only the request payload would
-    // erase per-item history and strip the ids.
-    let settled: unknown[] = [];
-    try {
-      const prev = JSON.parse(schedule.paymentsJson ?? "[]");
-      if (Array.isArray(prev)) {
-        settled = prev.filter(
-          (p: { status?: string }) =>
-            p.status === "paid" || p.status === "failed",
-        );
-      }
-    } catch {
-      // ignore an unreadable legacy snapshot
-    }
-    const mergedPayments = [...settled, ...(lp.data.payments ?? [])];
-
+    const kept = parseScheduleItems(schedule.paymentsJson).filter(
+      (p) => p.status === "paid" || p.status === "failed",
+    );
+    const items = [...kept, ...newScheduleItems(parsed.data.payments, kept)];
     const updated = await prisma.paymentSchedule.update({
       where: { id: schedule.id },
       data: {
-        lunarpayScheduleId: lp.data.id,
-        status: lp.data.status,
-        paymentsJson: JSON.stringify(mergedPayments),
+        paymentsJson: JSON.stringify(items),
+        totalAmountCents: items.reduce((sum, p) => sum + p.amount, 0),
       },
     });
 
@@ -126,16 +95,12 @@ export async function POST(
       action: "installment_schedule.reschedule",
       targetType: "PaymentSchedule",
       targetId: schedule.id,
-      metadata: {
-        oldLunarpayScheduleId: schedule.lunarpayScheduleId,
-        newLunarpayScheduleId: lp.data.id,
-        payments: parsed.data.payments,
-      },
+      metadata: { payments: parsed.data.payments, keptItems: kept.length },
     });
 
     return NextResponse.json({ ok: true, data: { id: updated.id } });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = 500;
     const msg = e instanceof Error ? e.message : "Failed to reschedule.";
     return NextResponse.json({ error: msg }, { status });
   }

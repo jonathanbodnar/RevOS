@@ -75,8 +75,13 @@ export async function reconcilePaymentSchedules(
 ): Promise<ScheduleReconSummary> {
   const dryRun = opts.dryRun ?? true;
   const maxPerSchedule = opts.maxPerSchedule ?? 120;
+  // Only plans LunarPay still runs (see subscription-reconcile.ts).
   const schedules = await prisma.paymentSchedule.findMany({
-    where: opts.scheduleId ? { id: opts.scheduleId } : {},
+    where: {
+      processor: "lunarpay",
+      lunarpayScheduleId: { not: null },
+      ...(opts.scheduleId ? { id: opts.scheduleId } : {}),
+    },
     orderBy: { createdAt: "asc" },
   });
   const summary: ScheduleReconSummary = {
@@ -95,7 +100,7 @@ export async function reconcilePaymentSchedules(
     summary.scanned += 1;
     const result: ScheduleReconResult = {
       scheduleId: schedule.id,
-      lunarpayScheduleId: schedule.lunarpayScheduleId,
+      lunarpayScheduleId: schedule.lunarpayScheduleId!,
       lunarpayStatus: null,
       paidItems: 0,
       alreadyRecorded: 0,
@@ -105,14 +110,14 @@ export async function reconcilePaymentSchedules(
     };
 
     try {
-      const response = await lunarpay.getSchedule(schedule.lunarpayScheduleId);
+      const response = await lunarpay.getSchedule(schedule.lunarpayScheduleId!);
       const data = response.data;
       const payments = Array.isArray(data.payments) ? data.payments : [];
       const paidItems = payments.filter((item) => item.status === "paid");
       result.lunarpayStatus = data.status ?? null;
       result.paidItems = paidItems.length;
 
-      const reconPrefix = `${SCHEDULE_RECON_ID_PREFIX}${schedule.lunarpayScheduleId}:`;
+      const reconPrefix = `${SCHEDULE_RECON_ID_PREFIX}${schedule.lunarpayScheduleId!}:`;
       const candidates = await prisma.charge.findMany({
         where: {
           customerId: schedule.customerId,
@@ -138,16 +143,16 @@ export async function reconcilePaymentSchedules(
 
       const expectedIds = new Set(
         paidItems.map((item) =>
-          reconScheduleChargeId(schedule.lunarpayScheduleId, item.id),
+          reconScheduleChargeId(schedule.lunarpayScheduleId!, item.id),
         ),
       );
       for (const row of candidates) {
         if (
-          row.lunarpayChargeId.startsWith(reconPrefix) &&
-          !expectedIds.has(row.lunarpayChargeId)
+          row.lunarpayChargeId!.startsWith(reconPrefix) &&
+          !expectedIds.has(row.lunarpayChargeId!)
         ) {
           if (!dryRun) await prisma.charge.delete({ where: { id: row.id } });
-          result.itemsRemoved.push(row.lunarpayChargeId);
+          result.itemsRemoved.push(row.lunarpayChargeId!);
           summary.chargesDeleted += 1;
         }
       }
@@ -159,15 +164,15 @@ export async function reconcilePaymentSchedules(
         const amountCents = Math.max(0, Math.round(Number(item.amount)));
         if (amountCents <= 0) continue;
         const placeholderId = reconScheduleChargeId(
-          schedule.lunarpayScheduleId,
+          schedule.lunarpayScheduleId!,
           item.id,
         );
         const placeholder = candidates.find(
-          (row) => row.lunarpayChargeId === placeholderId,
+          (row) => row.lunarpayChargeId! === placeholderId,
         );
         const real = candidates.find(
           (row) =>
-            !row.lunarpayChargeId.startsWith(SCHEDULE_RECON_ID_PREFIX) &&
+            !row.lunarpayChargeId!.startsWith(SCHEDULE_RECON_ID_PREFIX) &&
             !claimedRealChargeIds.has(row.id) &&
             row.amountCents === amountCents &&
             sameUtcDay(row.createdAt, paidOn),
@@ -227,7 +232,7 @@ export async function reconcilePaymentSchedules(
             amountCents,
             reason: "Installment payment declined",
             description: `${INSTALLMENT_MARKER} (scheduled ${item.date.slice(0, 10)})`,
-            externalId: `schedule:${schedule.lunarpayScheduleId}:item:${item.id}`,
+            externalId: `schedule:${schedule.lunarpayScheduleId!}:item:${item.id}`,
             notify: shouldNotifyFailure(dueOn),
           });
         }

@@ -12,7 +12,7 @@ const Body = z.object({
   followUpStatus: z.enum(FOLLOW_UP_STATUSES),
   note: z.string().trim().max(500).nullable().optional(),
   // A single decline is often recorded twice (the payment-link path mints a
-  // synthetic id, the LunarPay webhook writes the real transaction id), so one
+  // synthetic id, a real charge has its processor's id), so one
   // patient can show several rows for one real event. Opt in to applying the
   // same outcome to that customer's other still-untouched failed charges.
   cascade: z.boolean().optional(),

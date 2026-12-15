@@ -2,7 +2,7 @@
  * Processing fee applied to every transaction: 3.9% + $0.39 flat.
  *
  * This fee is added on top of the clinic-configured base amount and passed
- * through to Fortis / LunarPay so the customer bears the cost.
+ * through to Fortis so the customer bears the cost.
  *
  * Used everywhere a payment is collected:
  *   - Payment link one-time charges (transaction intention)

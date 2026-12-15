@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi } from "@/lib/api-guard";
 import { customerScopeWhere } from "@/lib/roles";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { randomBytes } from "crypto";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
 
@@ -38,62 +38,36 @@ export async function POST(
     return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 
+  // An invoice is a one-time link to RevOS's own pay page for this patient:
+  // the exact amount (no processing fee added), paid once, open for 24 hours.
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-  const clinicLabel = customer.clinic?.name ?? "Clinic";
-  const description = parsed.data.description
-    ? `[${clinicLabel}] ${parsed.data.description}`
-    : `[${clinicLabel}]`;
+  const token = randomBytes(24).toString("hex");
+  const url = `${appUrl}/pay/${token}`;
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-  try {
-    const lp = await lunarpay.createCheckoutSession({
-      amount: cents / 100,
-      description,
-      customer_email: customer.email || undefined,
-      customer_name:
-        [customer.firstName, customer.lastName].filter(Boolean).join(" ") ||
-        undefined,
-      payment_methods: ["cc", "ach"],
-      mode: "payment",
-      success_url: `${appUrl}/pay/success`,
-      cancel_url: `${appUrl}/pay/cancel`,
-      metadata: {
-        clinicId,
-        customerId: customer.id,
-      },
-      expires_in: 60 * 60 * 24, // 24 hours
-    });
-
-    const session_ = await prisma.checkoutSession.create({
-      data: {
-        clinicId,
-        customerId: customer.id,
-        lunarpaySessionId: lp.id,
-        token: lp.token,
-        url: lp.url,
-        amountCents: cents,
-        description: parsed.data.description || null,
-        mode: "payment",
-        status: lp.status,
-        metadataJson: JSON.stringify({ clinicId, customerId: customer.id }),
-      },
-    });
-
-    await logAudit({
-      actorId: session.user.id,
-      actorRole: session.user.originalRole,
+  const session_ = await prisma.checkoutSession.create({
+    data: {
       clinicId,
-      action: "invoice.create",
-      targetType: "CheckoutSession",
-      targetId: session_.id,
-      metadata: { amountCents: cents },
-    });
+      customerId: customer.id,
+      token,
+      url,
+      amountCents: cents,
+      description: parsed.data.description || null,
+      mode: "payment",
+      status: "open",
+      metadataJson: JSON.stringify({ clinicId, customerId: customer.id, invoice: true, expiresAt }),
+    },
+  });
 
-    return NextResponse.json({ url: lp.url, id: session_.id });
-  } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
-    const msg = e instanceof Error ? e.message : "Failed to create invoice.";
-    const details = e instanceof LunarPayError ? e.details : undefined;
-    console.error("[invoices] LunarPay error:", msg, details);
-    return NextResponse.json({ error: msg, details }, { status });
-  }
+  await logAudit({
+    actorId: session.user.id,
+    actorRole: session.user.originalRole,
+    clinicId,
+    action: "invoice.create",
+    targetType: "CheckoutSession",
+    targetId: session_.id,
+    metadata: { amountCents: cents },
+  });
+
+  return NextResponse.json({ url, id: session_.id });
 }

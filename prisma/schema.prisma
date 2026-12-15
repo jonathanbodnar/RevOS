@@ -1,5 +1,6 @@
-// RevOS — multi-tenant clinic + LunarPay billing platform.
-// Single LunarPay merchant shared across all clinics.
+// RevOS — multi-tenant clinic billing platform.
+// One Fortis merchant (Premier Wellness) shared across all clinics. Columns
+// named lunarpay* hold ids from before the move to Fortis (Dec 2026).
 
 generator client {
   provider = "prisma-client-js"
@@ -379,11 +380,10 @@ model PaymentMethod {
   id                      String   @id @default(cuid())
   customerId              String
   customer                Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  lunarpayPaymentMethodId Int      @unique
-  // LunarPay customer that actually owns this vaulted card. Normally equals the
-  // owning Customer's lunarpayCustomerId, but if the card is reassigned to a
-  // different RevOS profile this preserves the real vault owner so charges
-  // still route to the correct LunarPay customer.
+  // The card's Fortis account vault: what every charge uses.
+  fortisAccountVaultId    String?  @unique
+  // Before the move to Fortis: LunarPay's ids for the card and its owner.
+  lunarpayPaymentMethodId Int?     @unique
   lunarpayCustomerId      Int?
   sourceType              String // "cc" | "ach"
   lastDigits              String?
@@ -414,9 +414,12 @@ model Charge {
   paymentLinkId String?
   paymentLink   CheckoutSession? @relation("PaymentLinkCharges", fields: [paymentLinkId], references: [id], onDelete: SetNull)
 
-  // LunarPay charge id (they return a string id, e.g. "789")
-  lunarpayChargeId    String  @unique
-  fortisTransactionId String?
+  // The Fortis transaction. Unique, so the same transaction is never
+  // recorded twice.
+  fortisTransactionId String? @unique
+  // Before Fortis: LunarPay's charge id. Still the key for synthetic rows
+  // (failed:<id> declines, recon:* backfills).
+  lunarpayChargeId    String? @unique
 
   amountCents       Int
   refundedCents     Int     @default(0)
@@ -456,7 +459,12 @@ model Subscription {
   paymentLinkId String?
   paymentLink   CheckoutSession? @relation("PaymentLinkSubscriptions", fields: [paymentLinkId], references: [id], onDelete: SetNull)
 
-  lunarpaySubscriptionId Int       @unique
+  // "fortis": RevOS bills it (src/lib/billing.ts). "lunarpay": LunarPay
+  // still bills it (until it's moved). "moving": being moved; nobody bills it.
+  // RevOS always sets it; the default keeps a row nobody labelled away from
+  // the billing cron.
+  processor              String    @default("lunarpay")
+  lunarpaySubscriptionId Int?      @unique
   amountCents            Int
   frequency              String // weekly | monthly | quarterly | yearly
   status                 String // active | cancelled
@@ -465,18 +473,17 @@ model Subscription {
   description            String?
 
   // ── How this subscription ended ──
-  // LunarPay stops retrying and cancels on its own after enough consecutive
-  // declines, which silently ends recurring revenue with nothing in the UI to
-  // distinguish it from a deliberate cancellation. Recorded here rather than
-  // left in AuditLog metadata so lost revenue is actually listable.
+  // Billing cancels on its own after MAX_FAILED_PERIODS declines in a row
+  // (src/lib/billing.ts; LunarPay did the same), which ends recurring revenue
+  // with nothing else to tell it from a deliberate cancellation. Recorded here
+  // so lost revenue is listable.
   cancelledAt         DateTime?
   cancelReason        String? // manual | auto_failed | webhook
-  consecutiveFailures Int? // declines before LunarPay gave up (auto_failed)
+  consecutiveFailures Int? // declined periods in a row (resets on a paid one)
 
-  // Set when this subscription replaces one that died. LunarPay cannot un-cancel
-  // (its cancel is a DELETE), so "restarting" always mints a new subscription —
-  // this link is what lets reporting read that as recovered revenue rather than
-  // as churn plus an unrelated new sale.
+  // Set when this subscription replaces one that died. Restarting always
+  // makes a new subscription; this link lets reporting read that as recovered
+  // revenue rather than churn plus an unrelated new sale.
   restartedFromId String?
 
   createdAt DateTime @default(now())
@@ -496,12 +503,16 @@ model PaymentSchedule {
   paymentMethodId String?
   paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
 
-  lunarpayScheduleId Int     @unique
+  // "fortis": RevOS charges each item (src/lib/billing.ts); "lunarpay":
+  // LunarPay still runs it; "moving": being moved. Default as on Subscription.
+  processor          String  @default("lunarpay")
+  lunarpayScheduleId Int?    @unique
   status             String // active | completed | cancelled
   totalAmountCents   Int
   paidAmountCents    Int     @default(0)
   description        String?
-  // Individual dated payments are stored as JSON snapshot from LunarPay
+  // The dated payments: [{ id, amount (cents, fee included), date
+  // "YYYY-MM-DD", status pending|paid|failed|cancelled }].
   paymentsJson       String?
 
   createdAt DateTime @default(now())
@@ -524,7 +535,7 @@ model CheckoutSession {
   customerId String?
   customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
-  lunarpaySessionId Int     @unique
+  lunarpaySessionId Int?    @unique
   token             String  @unique
   url               String
   amountCents       Int
@@ -546,6 +557,27 @@ model CheckoutSession {
 }
 
 // Audit log: super-admin actions, impersonation, etc.
+// One try at charging a due subscription period or installment, written
+// BEFORE Fortis is called. The unique key means a second run (or a crash and
+// rerun) skips a period that's already been tried, so nothing is billed twice.
+model BillingAttempt {
+  id                  String   @id @default(cuid())
+  kind                String // subscription | installment
+  targetId            String // Subscription.id or PaymentSchedule.id
+  periodKey           String // subscription: due day YYYY-MM-DD; installment: item id
+  attempt             Int // 1 = first try; 2+ = retries after a decline
+  amountCents         Int
+  status              String // pending | paid | declined | unknown
+  fortisTransactionId String?
+  chargeId            String?
+  error               String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([kind, targetId, periodKey, attempt])
+  @@index([status])
+}
+
 model AuditLog {
   id         String   @id @default(cuid())
   actorId    String? // user who did the action
