@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 4;
+export const SCRIPT_VERSION = 5;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -34,6 +34,8 @@ const SCRIPT = String.raw`/**
  * 3. Switch to the sheet's tab and paste the sync key from RevOS (the
  *    clinic's Import tab). That connects the sheet, sets up the Status
  *    column and turns on automatic sync. After that, use the RevOS menu.
+ *    Updating the script later: paste over this and Save. Running setup
+ *    again keeps the saved key (it asks only if RevOS turned the key off).
  *
  * - Sends RevOS the rows people add (any row with a phone and no RevOS ID) and
  *   the rows people change (marked in the hidden "RevOS edited" column).
@@ -105,9 +107,60 @@ function revosSetup() {
     throw new Error("This script isn't attached to a sheet. Open the clinic's Google Sheet, go to Extensions > Apps Script there, and paste the script into that project.");
   }
   onOpen();
-  if (!revosConnect(true)) return;
+  // A saved key RevOS still accepts is kept: updating the script never asks again.
+  if (!savedKeyWorks_() && !revosConnect(true)) return;
   if (!revosSetUpStatus()) return;
-  if (revosTurnOn()) track_("setup");
+  if (revosTurnOn()) {
+    track_("setup");
+    alert_("RevOS is set up and syncing every 5 minutes.\n\n" + describeColumns_());
+  }
+}
+
+/** A key is saved and RevOS still accepts it. False when RevOS turned it off (ask for a new one). */
+function savedKeyWorks_() {
+  if (!props_().getProperty(P_KEY)) return false;
+  try {
+    api_("get", "config");
+    return true;
+  } catch (e) {
+    if (e.code === "http_401") return false;
+    throw e;
+  }
+}
+
+/** Which column each field is read from: RevOS > Check columns. */
+function revosCheckColumns() {
+  try {
+    track_("check_columns");
+    alert_(describeColumns_());
+  } catch (e) {
+    alert_(e.message);
+  }
+}
+
+/**
+ * The contacts tab's header row as the script reads it: the column each field
+ * comes from and how many rows have a value in it, then the titles it doesn't
+ * use. Column titles and counts only, never a person's details.
+ */
+function describeColumns_() {
+  var tab = findTab_(), c = tab.cols, data = readData_(tab);
+  var header = tab.sheet.getRange(tab.headerRow, 1, 1, tab.width).getValues()[0];
+  var title = function (col) { var t = cellText_(header[col - 1]).replace(/\s+/g, " ").trim(); return "\"" + (t.length > 30 ? t.slice(0, 29) + "…" : t) + "\""; };
+  var filled = function (col) { var n = 0; for (var i = 0; i < data.length; i++) if (cellText_(data[i][col - 1]).trim()) n++; return n; };
+  var fields = [["Phone", c.mobile || c.home || c.work], ["Status", c.status], ["First name", c.firstName], ["Last name", c.lastName],
+    ["Name (one column)", c.fullName], ["Email", c.email], ["Notes", c.notes], ["CRM ID", c.externalId], ["Caller", c.caller], ["Date of last call", c.lastCall]];
+  var used = {}, lines = [];
+  fields.forEach(function (f) {
+    if (f[0] === "Name (one column)" && !f[1] && (c.firstName || c.lastName)) return;
+    if (f[1]) used[f[1]] = true;
+    lines.push(f[0] + ": " + (f[1] ? title(f[1]) + ", " + filled(f[1]) + " of " + data.length + " rows filled" : "not found"));
+  });
+  [c.mobile, c.home, c.work, c.calls, c.answered, c.booked, c.appointment, c.callback, c.revosId, c.edited].forEach(function (col) { if (col) used[col] = true; });
+  var other = [];
+  for (var k = 1; k <= header.length; k++) if (!used[k] && cellText_(header[k - 1]).trim()) other.push(title(k));
+  return "Tab \"" + tab.sheet.getName() + "\", header row " + tab.headerRow + ":\n" + lines.join("\n") +
+    (other.length ? "\n\nColumns not used: " + other.slice(0, 30).join(", ") + (other.length > 30 ? ", …" : "") : "");
 }
 
 function onOpen() {
@@ -118,6 +171,7 @@ function onOpen() {
     .addItem("Turn on automatic sync", "revosTurnOn")
     .addItem("Turn off automatic sync", "revosTurnOff")
     .addItem("Set up status column", "revosSetUpStatus")
+    .addItem("Check columns", "revosCheckColumns")
     .addSeparator()
     .addItem("Disconnect", "revosDisconnect")
     .addToUi();
