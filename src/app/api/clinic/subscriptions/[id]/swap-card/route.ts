@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicAdminApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
+import { moveOneSubscription } from "@/lib/fortis-migration";
 
 /**
  * Swap the card on an active subscription.
@@ -44,9 +45,9 @@ export async function POST(
       { status: 400 },
     );
   }
-  if (sub.processor !== "fortis") {
+  if (sub.processor === "moving") {
     return NextResponse.json(
-      { error: "This subscription is still being moved to Fortis. Try again in a few minutes." },
+      { error: "This subscription is mid-move to Fortis. Try again after it's checked on Admin → Fortis move." },
       { status: 409 },
     );
   }
@@ -70,6 +71,36 @@ export async function POST(
   if (!pm.fortisAccountVaultId) {
     return NextResponse.json(
       { error: "This card was saved before the move to Fortis and isn't linked yet. Add the card again." },
+      { status: 409 },
+    );
+  }
+
+  // Still billed by LunarPay: moving it to RevOS on the new card is the swap
+  // (cancel at LunarPay, confirm, then RevOS bills the new card on the same date).
+  if (sub.processor === "lunarpay") {
+    const moved = await moveOneSubscription(sub.id, {
+      dryRun: false,
+      actor: { id: session.user.id, role: session.user.originalRole },
+      paymentMethodId: pm.id,
+      minDaysAhead: 1,
+    });
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: moved.outcome === "moved" ? "subscription.swap_card" : "subscription.swap_card.failed",
+      targetType: "Subscription",
+      targetId: sub.id,
+      metadata: { stage: "move_from_lunarpay", outcome: moved.outcome, oldPaymentMethodId: sub.paymentMethodId, newPaymentMethodId: pm.id },
+    });
+    if (moved.outcome === "moved") return NextResponse.json({ data: { id: sub.id } });
+    const why: Record<string, string> = {
+      skipped_due_soon: "LunarPay bills it within a day; swap the card after that charge.",
+      cancel_unconfirmed: "LunarPay didn't confirm the cancel. Nothing new will bill it until it's checked on Admin → Fortis move.",
+      skipped_mismatch: "LunarPay's amount or schedule differs from RevOS's; fix that first.",
+    };
+    return NextResponse.json(
+      { error: why[moved.outcome] ?? `Couldn't move it off LunarPay (${moved.outcome}${moved.error ? `: ${moved.error}` : ""}). Nothing was charged.` },
       { status: 409 },
     );
   }

@@ -122,6 +122,9 @@ export async function reconcilePaymentSchedules(
         where: {
           customerId: schedule.customerId,
           status: { in: ["paid", "pending", "refunded"] },
+          // LunarPay's own rows only: RevOS-billed charges (Fortis ids, no
+          // LunarPay id) are never LunarPay's to reconcile.
+          lunarpayChargeId: { not: null },
           OR: [
             { lunarpayChargeId: { startsWith: reconPrefix } },
             {

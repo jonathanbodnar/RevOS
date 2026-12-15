@@ -70,6 +70,7 @@ test("any other database error still propagates", async () => {
 // ── Checkout through the real pay-link handler ─────────────────────────────
 
 const VAULT = "11e95f8ec39de8fbdb0a4f1a";
+const NEAR_DAY = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
 const masterLink = {
   id: "link-1",
   token: "tok",
@@ -85,6 +86,10 @@ const masterLink = {
 
 function mockCheckoutUpToCharge(link: Record<string, unknown> = masterLink) {
   mock.method(prisma.checkoutSession, "findUnique", async () => link);
+  // The submission lock: one row per (reusable link, saved card).
+  mock.method(prisma.billingAttempt, "create", async () => ({ id: "lock-1" }));
+  mock.method(prisma.billingAttempt, "update", async () => ({}));
+  mock.method(prisma.billingAttempt, "delete", async () => ({}));
   mock.method(prisma.customer, "findFirst", async () => null);
   mock.method(prisma.customer, "create", async () => ({ id: "customer-1", clinicId: "clinic-1" }));
   mock.method(prisma.paymentMethod, "count", async () => 0);
@@ -120,7 +125,7 @@ const checkoutWith = (master: Record<string, unknown> | undefined, extra: Record
     { params: Promise.resolve({ token: "tok" }) },
   );
 const checkout = () =>
-  checkoutWith({ downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: "2099-10-22" });
+  checkoutWith({ downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY });
 
 test("checkout reads the card back from Fortis, charges the down payment, and saves the subscription for RevOS to bill", async () => {
   const charge = mockCheckoutUpToCharge();
@@ -144,7 +149,7 @@ test("checkout reads the card back from Fortis, charges the down payment, and sa
   assert.equal(sub.processor, "fortis");
   assert.equal(sub.lunarpaySubscriptionId, undefined);
   assert.equal(sub.paymentLinkId, "link-1");
-  assert.equal((sub.nextPaymentOn as Date).toISOString().slice(0, 10), "2099-10-22", "first renewal on the date the payer picked");
+  assert.equal((sub.nextPaymentOn as Date).toISOString().slice(0, 10), NEAR_DAY, "first renewal on the date the payer picked");
 });
 
 test("the card details saved come from Fortis, not the browser", async () => {
@@ -182,12 +187,13 @@ test("a failure after the card is charged tells the payer not to pay again", asy
   const meta = JSON.parse(String(incident.metadata));
   assert.equal(meta.stage, "subscription.master");
   assert.equal(meta.fortisTransactionId, "31efa3732483237895c9a23d");
-  assert.equal(meta.master.subscriptionDate, "2099-10-22");
+  assert.equal(meta.master.subscriptionDate, NEAR_DAY);
 });
 
 test("a decline is still a plain error (nothing was charged) and is recorded as a failed payment", async () => {
   mockCheckoutUpToCharge();
   mock.method(payments, "charge", async () => { throw new PaymentError("Declined: DO NOT HONOR", 402, "declined"); });
+  const released = prisma.billingAttempt.delete as unknown as { mock: { callCount(): number } };
   const create = mock.method(prisma.charge, "create", async () => ({}));
   mock.method(prisma.customer, "findUnique", async () => null);
   mock.method(prisma.clinic, "findUnique", async () => null);
@@ -199,6 +205,59 @@ test("a decline is still a plain error (nothing was charged) and is recorded as 
   assert.equal(body.charged, undefined);
   assert.match(body.error, /DO NOT HONOR/);
   assert.equal(create.mock.calls[0].arguments[0]?.data.status, "failed");
+  assert.equal(released.mock.callCount(), 1, "nothing charged: the lock is released");
+});
+
+test("the same card submitted twice (double click, retried request) is refused before any charge", async () => {
+  const charge = mockCheckoutUpToCharge();
+  mock.method(prisma.billingAttempt, "create", async () => { throw uniqueViolation("kind"); });
+
+  const res = await checkout();
+  const body = await res.json();
+
+  assert.equal(res.status, 409);
+  assert.match(body.error, /already submitted/);
+  assert.equal(charge.mock.callCount(), 0);
+});
+
+test("a charge Fortis didn't confirm isn't a decline: no failed payment, no 'try again', the lock stays", async () => {
+  mockCheckoutUpToCharge();
+  mock.method(payments, "charge", async () => { throw new PaymentError("Fortis didn't answer in time.", 504, "unknown", undefined, "ref-1"); });
+  const create = mock.method(prisma.charge, "create", async () => ({}));
+  const lockUpdate = mock.method(prisma.billingAttempt, "update", async () => ({}));
+  const audit = mock.method(prisma.auditLog, "create", async () => ({}));
+
+  const res = await checkout();
+  const body = await res.json();
+
+  assert.equal(res.status, 502);
+  assert.equal(body.charged, true);
+  assert.match(body.error, /don't pay again/);
+  assert.equal(create.mock.callCount(), 0, "no failed-payment row or alert");
+  assert.equal((lockUpdate.mock.calls[0].arguments[0] as { data: { status: string } }).data.status, "unconfirmed");
+  assert.ok(audit.mock.calls.some((c) => c.arguments[0]?.data.action === "payment_link.unconfirmed"));
+});
+
+test("a one-time link is taken (open → processing) before charging; a second tab gets 'already being processed'", async () => {
+  const charge = mockCheckoutUpToCharge({
+    ...masterLink, mode: "payment", amountCents: 12000, customerId: "customer-1",
+    metadataJson: JSON.stringify({ invoice: true, expiresAt: "2999-01-01T00:00:00.000Z" }),
+  });
+  mock.method(prisma.checkoutSession, "updateMany", async () => ({ count: 0 }));
+  const res = await checkoutWith(undefined);
+  assert.equal(res.status, 409);
+  assert.equal(charge.mock.callCount(), 0);
+});
+
+test("dates outside today..a year are refused before anything is locked or charged", async () => {
+  const charge = mockCheckoutUpToCharge();
+  const lock = prisma.billingAttempt.create as unknown as { mock: { callCount(): number } };
+  for (const subscriptionDate of ["9", "2001-01-01", "2099-01-01", "2027-02-30"]) {
+    const res = await checkoutWith({ downPaymentCents: 150000, split: false, subscription: true, subscriptionDate });
+    assert.equal(res.status, 400, subscriptionDate);
+  }
+  assert.equal(charge.mock.callCount(), 0);
+  assert.equal(lock.mock.callCount(), 0);
 });
 
 test("a returning patient (same email) keeps one record", async () => {
@@ -223,6 +282,7 @@ test("an invoice charges its exact amount (no fee) and closes once paid", async 
   mock.method(prisma.customer, "findUnique", async () => ({ id: "customer-1", clinicId: "clinic-1", email: "pat@example.com", firstName: "Pat", lastName: "Doe", phone: null }));
   mock.method(prisma.customer, "update", async () => ({ id: "customer-1", clinicId: "clinic-1" }));
   mock.method(prisma.charge, "create", async () => ({ id: "row-1" }));
+  mock.method(prisma.checkoutSession, "updateMany", async () => ({ count: 1 }));
   const close = mock.method(prisma.checkoutSession, "update", async () => ({}));
 
   const res = await checkoutWith(undefined);
@@ -255,7 +315,7 @@ test("a master link subscription bills the amount the payer picked: $350 plus th
   const audit = mock.method(prisma.auditLog, "create", async () => ({}));
 
   const res = await checkoutWith({
-    downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: "2099-01-22", subscriptionCents: 35000,
+    downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY, subscriptionCents: 35000,
   });
 
   assert.equal(res.status, 200);
@@ -268,7 +328,7 @@ test("with no choice sent (a page loaded before the $350 option) it stays $250",
   const charge = mockCheckoutUpToCharge();
   const subCreate = mockSubscriptionStart();
 
-  const res = await checkoutWith({ downPaymentCents: 0, split: false, subscription: true, subscriptionDate: "2099-01-22" });
+  const res = await checkoutWith({ downPaymentCents: 0, split: false, subscription: true, subscriptionDate: NEAR_DAY });
 
   assert.equal(res.status, 200);
   assert.equal(subCreate.mock.calls[0].arguments[0]?.data.amountCents, calcFee(25000).totalCents);
@@ -281,7 +341,7 @@ test("any other subscription amount is refused before the card is touched", asyn
 
   for (const subscriptionCents of [99900, 100, 35001, "35000"]) {
     const res = await checkoutWith({
-      downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: "2099-01-22", subscriptionCents,
+      downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY, subscriptionCents,
     });
     assert.equal(res.status, 400, String(subscriptionCents));
   }

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
 import { randomBytes } from "crypto";
-import { payments, PaymentError } from "@/lib/payments";
+import { payments, PaymentError, UNCONFIRMED_MESSAGE } from "@/lib/payments";
 import { addFrequency, createSubscriptionRecord, parseDay } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 import { formatMoneyCents, parseMoneyInputToCents } from "@/lib/format";
@@ -135,16 +135,17 @@ export async function POST(
             kind: "first",
           });
         } catch (e) {
-          const msg = e instanceof Error ? e.message : "Charge failed.";
-          await recordFailedCharge({
-            clinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            amountCents: totalCents,
-            reason: msg,
-            paymentMethodType: pm.sourceType,
-            description: parsed.data.description || `Subscription — ${frequency}`,
-          });
+          if (e instanceof PaymentError && e.kind === "declined") {
+            await recordFailedCharge({
+              clinicId,
+              customerId: customer.id,
+              paymentMethodId: pm.id,
+              amountCents: totalCents,
+              reason: e.message,
+              paymentMethodType: pm.sourceType,
+              description: parsed.data.description || `Subscription — ${frequency}`,
+            });
+          }
           throw e;
         }
         chargedCents = first.data.amount;
@@ -195,6 +196,21 @@ export async function POST(
     } catch (e) {
       const status = e instanceof PaymentError ? e.status : 500;
       const msg = e instanceof Error ? e.message : "Subscription failed.";
+      if (e instanceof PaymentError && e.kind === "unknown") {
+        await logAudit({
+          actorId: session.user.id,
+          actorRole: session.user.originalRole,
+          clinicId,
+          action: "subscription.create.unconfirmed",
+          targetType: "Customer",
+          targetId: customer.id,
+          metadata: { totalCents, reference: e.reference ?? null },
+        });
+        return NextResponse.json(
+          { error: `The first payment couldn't be confirmed, so the subscription wasn't created. ${UNCONFIRMED_MESSAGE}` },
+          { status: 502 },
+        );
+      }
       if (chargedCents > 0) {
         return NextResponse.json(
           {

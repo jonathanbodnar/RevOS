@@ -11,7 +11,15 @@ type Status = {
   activeSubscriptionsWithUnlinkedCard: number;
 };
 
+type Stuck = {
+  attempts: { id: string; kind: string; targetId: string; periodKey: string; amountCents: number; error: string | null; at: string }[];
+  unconfirmedCheckouts: number;
+  moving: { kind: "subscription" | "schedule"; id: string; customerId: string; amountCents: number }[];
+};
+
 type Action =
+  | { action: "resolve_attempt"; attemptId: string; outcome: "charged" | "not_charged"; fortisTransactionId?: string }
+  | { action: "recheck_moving"; kind: "subscription" | "schedule"; id: string }
   | { action: "link_cards"; dryRun: boolean }
   | { action: "move"; dryRun: boolean; limit: number }
   | { action: "billing_preview" }
@@ -26,11 +34,13 @@ export function FortisMoveClient({
   configured,
   status,
   unknownAttempts,
+  stuck,
   lastRun,
 }: {
   configured: boolean;
   status: Status;
   unknownAttempts: number;
+  stuck: Stuck;
   lastRun: { at: string; metadata: string | null } | null;
 }) {
   const router = useRouter();
@@ -44,7 +54,9 @@ export function FortisMoveClient({
   async function run(label: string, body: Action) {
     setBusy(label);
     setError(null);
-    trackEvent("ui.admin_fortis_move.run", { detail: `${body.action}${"dryRun" in body && body.dryRun ? ":dry" : ""}` });
+    trackEvent("ui.admin_fortis_move.run", {
+      detail: `${body.action}${"dryRun" in body && body.dryRun ? ":dry" : ""}${"outcome" in body ? `:${body.outcome}` : ""}`,
+    });
     try {
       const res = await fetch("/api/admin/fortis", {
         method: "POST",
@@ -83,6 +95,56 @@ export function FortisMoveClient({
           {unknownAttempts} charge{unknownAttempts === 1 ? "" : "s"} got no answer from Fortis. Check them in the Fortis
           portal before anything else; RevOS won&apos;t try those periods again until they&apos;re settled.
         </div>
+      )}
+
+      {(stuck.attempts.length > 0 || stuck.moving.length > 0 || stuck.unconfirmedCheckouts > 0) && (
+        <section className="card-pad space-y-3 border-red-200">
+          <h2 className="font-semibold text-slate-900">Needs a person</h2>
+          {stuck.unconfirmedCheckouts > 0 && (
+            <p className="text-sm text-red-900">
+              {stuck.unconfirmedCheckouts} checkout{stuck.unconfirmedCheckouts === 1 ? "" : "s"} couldn&apos;t be confirmed (audit
+              log: payment_link.unconfirmed). Find each in the Fortis portal and tell the clinic.
+            </p>
+          )}
+          {stuck.attempts.map((a) => (
+            <div key={a.id} className="flex flex-wrap items-center gap-2 text-sm border-t border-slate-100 pt-2">
+              <span className="text-slate-800">
+                {a.kind} {a.targetId} · {a.periodKey} · {money(a.amountCents)} · {new Date(a.at).toLocaleString()}
+              </span>
+              <span className="text-xs text-slate-500">{a.error ?? ""}</span>
+              <button
+                className="btn-secondary"
+                disabled={!!busy}
+                onClick={() => {
+                  const id = window.prompt("Fortis transaction id for this charge (from the Fortis portal):")?.trim();
+                  if (id) void run(`Resolve ${a.id}`, { action: "resolve_attempt", attemptId: a.id, outcome: "charged", fortisTransactionId: id });
+                }}
+              >
+                Fortis charged it…
+              </button>
+              <button
+                className="btn-secondary"
+                disabled={!!busy}
+                onClick={() => {
+                  if (window.confirm("Fortis has no charge for this? The next billing run will charge it."))
+                    void run(`Resolve ${a.id}`, { action: "resolve_attempt", attemptId: a.id, outcome: "not_charged" });
+                }}
+              >
+                Not charged
+              </button>
+            </div>
+          ))}
+          {stuck.moving.map((m) => (
+            <div key={m.id} className="flex flex-wrap items-center gap-2 text-sm border-t border-slate-100 pt-2">
+              <span className="text-slate-800">
+                {m.kind} {m.id} · {money(m.amountCents)} · LunarPay&apos;s cancel wasn&apos;t confirmed; nobody bills it
+              </span>
+              <button className="btn-secondary" disabled={!!busy} onClick={() => run(`Re-check ${m.id}`, { action: "recheck_moving", kind: m.kind, id: m.id })}>
+                Re-check LunarPay
+              </button>
+            </div>
+          ))}
+        </section>
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

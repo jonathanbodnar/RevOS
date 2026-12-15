@@ -113,6 +113,12 @@ export async function POST(
   } catch (e) {
     const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Hold failed";
+    if (e instanceof PaymentError && e.kind === "unknown") {
+      return NextResponse.json({ error: `${msg} The hold may have been placed: check Fortis before trying again.` }, { status: 502 });
+    }
+    if (!(e instanceof PaymentError && e.kind === "declined")) {
+      return NextResponse.json({ error: msg }, { status });
+    }
     // A declined authorization is still a denied payment attempt — record it so
     // it surfaces in reports and fires the failed-payment webhook.
     await recordFailedCharge({

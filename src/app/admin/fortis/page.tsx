@@ -10,11 +10,19 @@ export const dynamic = "force-dynamic";
 /** Admin → Fortis move: link saved cards, move billing off LunarPay, check payments. */
 export default async function FortisMovePage() {
   const session = await requireSuperAdmin();
-  const [status, unknownAttempts, lastRun] = await Promise.all([
+  const [status, stuckAttempts, unconfirmedCheckouts, movingSubs, movingPlans, lastRun] = await Promise.all([
     migrationStatus(),
-    prisma.billingAttempt.count({ where: { status: "unknown" } }),
+    prisma.billingAttempt.findMany({
+      where: { kind: { in: ["subscription", "installment"] }, OR: [{ status: "unknown" }, { status: "pending", createdAt: { lt: new Date(Date.now() - 15 * 60_000) } }] },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+    }),
+    prisma.billingAttempt.count({ where: { kind: "checkout", status: "unconfirmed" } }),
+    prisma.subscription.findMany({ where: { processor: "moving" }, select: { id: true, customerId: true, amountCents: true, nextPaymentOn: true }, take: 100 }),
+    prisma.paymentSchedule.findMany({ where: { processor: "moving" }, select: { id: true, customerId: true, totalAmountCents: true }, take: 100 }),
     prisma.auditLog.findFirst({ where: { action: "billing.cron" }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true } }),
   ]);
+  const unknownAttempts = stuckAttempts.length;
   const configured = payments.configured();
   await logPageView(session, "ui.admin_fortis_move.view", null, {
     configured,
@@ -35,6 +43,14 @@ export default async function FortisMovePage() {
         configured={configured}
         status={status}
         unknownAttempts={unknownAttempts}
+        stuck={{
+          attempts: stuckAttempts.map((a) => ({ id: a.id, kind: a.kind, targetId: a.targetId, periodKey: a.periodKey, amountCents: a.amountCents, error: a.error, at: a.createdAt.toISOString() })),
+          unconfirmedCheckouts,
+          moving: [
+            ...movingSubs.map((m) => ({ kind: "subscription" as const, id: m.id, customerId: m.customerId, amountCents: m.amountCents })),
+            ...movingPlans.map((m) => ({ kind: "schedule" as const, id: m.id, customerId: m.customerId, amountCents: m.totalAmountCents })),
+          ],
+        }}
         lastRun={lastRun ? { at: lastRun.createdAt.toISOString(), metadata: lastRun.metadata ?? null } : null}
       />
     </div>

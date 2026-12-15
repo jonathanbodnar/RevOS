@@ -154,8 +154,8 @@ export default async function AdminSubscriptionsPage({
         <h2 className="text-xl font-semibold text-slate-900">Recurring revenue</h2>
         <p className="text-sm text-slate-500 mt-0.5">
           Every clinic. &quot;Lost to failed cards&quot; is recurring revenue that
-          ended on its own — billing cancels a subscription after three declined
-          months in a row, with no action from anyone here.
+          ended on its own — billing retries a declined renewal 3, 7 and 14 days
+          after it was due, then cancels the subscription, with no action from anyone here.
         </p>
       </div>
 

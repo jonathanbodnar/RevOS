@@ -81,6 +81,9 @@ export async function POST(
   } catch (e) {
     const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Capture failed";
+    if (!(e instanceof PaymentError && e.kind === "declined")) {
+      return NextResponse.json({ error: msg }, { status });
+    }
     // Capturing a hold moves real money — a decline here is a denied payment,
     // so record it and fire the failed-payment webhook.
     await recordFailedCharge({

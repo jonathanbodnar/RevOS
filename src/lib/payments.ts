@@ -4,12 +4,18 @@
  * billing moved off LunarPay. Routes use this, never fortis.ts directly.
  *
  * Errors come back as PaymentError with a `kind`:
- *   declined  Fortis processed it and didn't approve, or refused this one
- *             request (a bad card, a field it won't take). Nothing charged.
- *   config    Fortis refused our credentials / setup. Nothing charged, and
- *             every other request will fail the same way.
- *   unknown   No answer (timeout, network, 5xx). The card may or may not have
- *             been charged: check Fortis before trying again.
+ *   declined  Fortis processed it and the card was declined. Nothing charged;
+ *             it goes to collections (failed Charge row + alert).
+ *   rejected  Fortis refused this one request before processing (412 / 4xx:
+ *             a field it won't take, a card it can't find). Nothing charged,
+ *             and it isn't the patient's decline: no alert, nothing advanced.
+ *   config    Fortis refused our credentials / setup, or is throttling us
+ *             (401 / 403 / 406 / 429). Nothing charged, and every other
+ *             request would fail the same way: stop.
+ *   unknown   No answer (timeout, network, 5xx) or a result we can't read.
+ *             The card may or may not have been charged: `charge` already
+ *             looked it up once by its reference; check Fortis before anyone
+ *             tries again. Never record it as a decline.
  */
 import { randomBytes } from "crypto";
 import {
@@ -17,6 +23,7 @@ import {
   CAPTURED,
   FORTIS_ID,
   fortis,
+  fortisConfig,
   fortisConfigured,
   FortisError,
   PARTIAL_APPROVAL,
@@ -26,20 +33,27 @@ import {
   type FortisTransaction,
 } from "@/lib/fortis";
 
-export type PaymentErrorKind = "declined" | "config" | "unknown";
+export type PaymentErrorKind = "declined" | "rejected" | "config" | "unknown";
 
 export class PaymentError extends Error {
   status: number;
   kind: PaymentErrorKind;
   /** Fortis's id for a declined transaction, when it made one. */
   transactionId?: string;
-  constructor(message: string, status: number, kind: PaymentErrorKind, transactionId?: string) {
+  /** The reference the charge was sent with (look it up in Fortis by this). */
+  reference?: string;
+  constructor(message: string, status: number, kind: PaymentErrorKind, transactionId?: string, reference?: string) {
     super(message);
     this.status = status;
     this.kind = kind;
     this.transactionId = transactionId;
+    this.reference = reference;
   }
 }
+
+/** What staff / payers are told when a charge's outcome is unknown. */
+export const UNCONFIRMED_MESSAGE =
+  "We couldn't confirm whether the card was charged. Don't try again: check the payment in Fortis first.";
 
 /**
  * Who started a charge and why, for the card networks' stored-credential
@@ -104,16 +118,37 @@ function toVault(t: FortisToken): VaultSummary {
 }
 
 /** Fortis's error → PaymentError, keeping what's safe to show staff. */
-function fromFortis(e: unknown): PaymentError {
+function fromFortis(e: unknown, reference?: string): PaymentError {
   if (e instanceof PaymentError) return e;
   if (e instanceof FortisError) {
-    if (e.status === 0 || e.status >= 500) return new PaymentError(e.message, e.status || 504, "unknown");
-    if ([401, 403, 406].includes(e.status) || (e.status === 503 && /configured/i.test(e.message))) {
+    if (e.status === 503 && /configured/i.test(e.message)) {
       return new PaymentError(`Payments aren't set up right (${e.message}).`, 503, "config");
     }
-    return new PaymentError(e.message, e.status === 404 ? 404 : 402, "declined");
+    if (e.status === 0 || e.status >= 500) return new PaymentError(e.message, e.status || 504, "unknown", undefined, reference);
+    if ([401, 403, 406, 429].includes(e.status)) {
+      return new PaymentError(`Payments aren't set up right (${e.status}: ${e.message}).`, 503, "config");
+    }
+    return new PaymentError(e.message, e.status === 404 ? 404 : 400, "rejected");
   }
-  return new PaymentError(e instanceof Error ? e.message : "Payment failed.", 500, "unknown");
+  return new PaymentError(e instanceof Error ? e.message : "Payment failed.", 500, "unknown", undefined, reference);
+}
+
+type SaleVerdict = "approved" | "partial" | "declined" | "unknown";
+
+/**
+ * Read a processed sale / auth: status_code 101/102 with reason 1000 is
+ * approved, 301 or a 15xx–17xx reason is a decline, 1201 is a partial
+ * approval. Anything else (including 1801 "duplicate", which means an earlier
+ * identical charge went through) is unknown: never a decline.
+ */
+function verdict(t: FortisTransaction): SaleVerdict {
+  const sc = t.status_code ?? t.status_id;
+  const rc = t.reason_code_id;
+  if (rc === PARTIAL_APPROVAL) return "partial";
+  if ((sc === 101 || sc === 102) && rc === APPROVED) return "approved";
+  if (sc === 301) return rc === 1801 ? "unknown" : "declined";
+  if (rc != null && rc >= 1500 && rc < 1800) return "declined";
+  return "unknown";
 }
 
 function declineMessage(t: FortisTransaction): string {
@@ -122,8 +157,7 @@ function declineMessage(t: FortisTransaction): string {
 }
 
 function asTxn(t: FortisTransaction, fallbackAmount: number, status: ProcessorTxn["status"]): ProcessorTxn {
-  // A partial approval only took auth_amount.
-  const amount = t.reason_code_id === PARTIAL_APPROVAL ? t.auth_amount : t.transaction_amount ?? t.auth_amount;
+  const amount = t.transaction_amount ?? t.auth_amount;
   return {
     id: String(t.id),
     amount: Math.round(amount ?? fallbackAmount),
@@ -138,7 +172,7 @@ export function fortisTransactionOf(charge: { fortisTransactionId: string | null
     throw new PaymentError(
       "This charge was made through LunarPay and has no Fortis transaction on record. Handle it in the Fortis portal.",
       409,
-      "declined",
+      "rejected",
     );
   }
   return charge.fortisTransactionId;
@@ -146,10 +180,40 @@ export function fortisTransactionOf(charge: { fortisTransactionId: string | null
 
 const clip = (s: string | undefined, n: number) => (s ? s.slice(0, n) : undefined);
 
-/** transaction_api_id (≤ 64): "rev-" + our reference, or a random one. */
-function apiId(reference?: string): string {
-  return `rev-${reference ?? randomBytes(12).toString("hex")}`.slice(0, 64);
+/** transaction_api_id (≤ 64): "rev-" + our reference. */
+function apiId(reference: string): string {
+  return `rev-${reference}`.slice(0, 64);
 }
+
+const newReference = () => randomBytes(12).toString("hex");
+
+/** How long to wait before looking up a charge that got no answer. */
+const LOOKUP_DELAY_MS = process.env.NODE_ENV === "test" ? 0 : 2000;
+
+/**
+ * An answered sale / auth → the transaction, or the right error. A partial
+ * approval is voided (best effort) and reported as a decline; if the void
+ * fails it's unknown, so nobody charges again on top of it.
+ */
+function settle(t: FortisTransaction, amount: number, reference: string): ProcessorTxn {
+  const v = verdict(t);
+  if (v === "approved") return asTxn(t, amount, (t.status_code ?? t.status_id) === 102 ? "pending" : "paid");
+  if (v === "declined") throw new PaymentError(declineMessage(t), 402, "declined", t.id ? String(t.id) : undefined, reference);
+  if (v === "partial") {
+    void fortis.void(String(t.id)).catch((e) => console.error(`[payments] couldn't void partial approval ${t.id}`, e));
+    throw new PaymentError(
+      `Only part of the amount was approved, so the charge was cancelled. Fortis transaction ${t.id}: confirm it shows voided.`,
+      402,
+      "unknown",
+      String(t.id),
+      reference,
+    );
+  }
+  throw new PaymentError(`Fortis answered with an unexpected result (code ${t.reason_code_id ?? "?"}). ${UNCONFIRMED_MESSAGE}`, 502, "unknown", t.id ? String(t.id) : undefined, reference);
+}
+
+/** Fortis tokens made for a public page must be fresh (the payer just typed the card). */
+const PUBLIC_TOKEN_MAX_AGE_S = 3 * 60 * 60;
 
 export const payments = {
   configured: fortisConfigured,
@@ -163,20 +227,29 @@ export const payments = {
     }
   },
 
-  /** A saved card, read back from Fortis (it must exist in our location). */
-  async vaultedCard(accountVaultId: string): Promise<VaultSummary> {
-    if (!FORTIS_ID.test(accountVaultId)) {
-      throw new PaymentError("The card wasn't saved. Please enter it again.", 400, "declined");
-    }
+  /**
+   * A card the browser just saved, read back from Fortis: it must be an
+   * active card in our location (cards only: ACH needs its own endpoint),
+   * and for public pages it must have been made in the last few hours.
+   */
+  async vaultedCard(accountVaultId: string, opts: { fresh?: boolean } = {}): Promise<VaultSummary> {
+    const notSaved = () => new PaymentError("The card wasn't saved. Please enter it again.", 400, "rejected");
+    if (!FORTIS_ID.test(accountVaultId)) throw notSaved();
+    let t: FortisToken;
     try {
-      const v = toVault(await fortis.getToken(accountVaultId));
-      if (!v.active) throw new PaymentError("That card is no longer active. Enter it again.", 400, "declined");
-      return v;
+      t = await fortis.getToken(accountVaultId);
     } catch (e) {
       const err = fromFortis(e);
-      if (err.status === 404) throw new PaymentError("The card wasn't saved. Please enter it again.", 400, "declined");
+      if (err.status === 404) throw notSaved();
       throw err;
     }
+    const v = toVault(t);
+    const location = fortisConfig().locationId;
+    if (t.location_id && location && t.location_id !== location) throw notSaved();
+    if (opts.fresh && t.created_ts && Date.now() / 1000 - t.created_ts > PUBLIC_TOKEN_MAX_AGE_S) throw notSaved();
+    if (!v.active) throw new PaymentError("That card is no longer active. Enter it again.", 400, "rejected");
+    if (v.sourceType !== "cc") throw new PaymentError("Only cards are accepted here. Please enter a card.", 400, "rejected");
+    return v;
   },
 
   /** Every saved card in our location (for linking cards saved through LunarPay). */
@@ -195,9 +268,14 @@ export const payments = {
 
   /**
    * Charge a saved card. Approved → the transaction; anything else throws.
-   * If Fortis refuses the stored-credential flags themselves (412), it's sent
-   * once more without them (what LunarPay did for years), so a location that
-   * won't take the flags still gets paid.
+   *
+   * - If Fortis refuses the stored-credential flags themselves (412), it's
+   *   sent once more without them (what LunarPay did for years); a 412 means
+   *   nothing was processed.
+   * - No answer: it's looked up once by its reference; found approved →
+   *   success, else PaymentError "unknown" carrying the reference.
+   * - A partial approval is voided and reported as a decline (the shortfall
+   *   would otherwise never be collected).
    */
   async charge(opts: {
     accountVaultId: string;
@@ -211,12 +289,13 @@ export const payments = {
      * not given.
      */
     reference?: string;
-  }): Promise<{ data: ProcessorTxn }> {
+  }): Promise<{ data: ProcessorTxn; reference: string }> {
+    const reference = opts.reference ?? newReference();
     const base = {
       transaction_amount: Math.round(opts.amount),
       token_id: opts.accountVaultId,
       description: clip(opts.description, 64),
-      transaction_api_id: apiId(opts.reference),
+      transaction_api_id: apiId(reference),
     };
     let t: FortisTransaction;
     try {
@@ -228,32 +307,33 @@ export const payments = {
         t = await fortis.saleByToken(base);
       }
     } catch (e) {
-      throw fromFortis(e);
+      const err = fromFortis(e, reference);
+      if (err.kind !== "unknown") throw err;
+      // No answer: did it go through? One look, a moment later.
+      await new Promise((r) => setTimeout(r, LOOKUP_DELAY_MS));
+      const found = await payments.findCharge(reference).catch(() => null);
+      if (found) return { data: found, reference };
+      throw err;
     }
-    if (t.reason_code_id !== APPROVED && t.reason_code_id !== PARTIAL_APPROVAL) {
-      throw new PaymentError(declineMessage(t), 402, "declined", t.id ? String(t.id) : undefined);
-    }
-    const pending = (t.status_code ?? t.status_id) === 102;
-    return { data: asTxn(t, opts.amount, pending ? "pending" : "paid") };
+    return { data: settle(t, opts.amount, reference), reference };
   },
 
   /** Hold funds on a saved card (capture or void it within ~7 days). */
   async authHold(opts: { accountVaultId: string; amount: number; description: string }): Promise<{ data: ProcessorTxn }> {
+    const reference = newReference();
     let t: FortisTransaction;
     try {
       t = await fortis.authOnlyByToken({
         transaction_amount: Math.round(opts.amount),
         token_id: opts.accountVaultId,
         description: clip(opts.description, 64),
-        transaction_api_id: apiId(),
+        transaction_api_id: apiId(reference),
       });
     } catch (e) {
-      throw fromFortis(e);
+      throw fromFortis(e, reference);
     }
-    if (t.reason_code_id !== APPROVED) {
-      throw new PaymentError(declineMessage(t), 402, "declined", t.id ? String(t.id) : undefined);
-    }
-    return { data: asTxn(t, opts.amount, "authorized") };
+    const txn = settle(t, opts.amount, reference);
+    return { data: { ...txn, status: "authorized" } };
   },
 
   /** Settle a hold, for its full amount or less. */
@@ -265,7 +345,10 @@ export const payments = {
     } catch (e) {
       throw fromFortis(e);
     }
-    if (!CAPTURED.has(t.reason_code_id ?? -1)) throw new PaymentError(declineMessage(t), 402, "declined");
+    if (!CAPTURED.has(t.reason_code_id ?? -1)) {
+      if ((t.status_code ?? t.status_id) === 301) throw new PaymentError(declineMessage(t), 402, "declined");
+      throw new PaymentError(`Capture result unclear (code ${t.reason_code_id}). ${UNCONFIRMED_MESSAGE}`, 502, "unknown");
+    }
     return { data: asTxn(t, amountCents ?? 0, "paid") };
   },
 
@@ -278,7 +361,7 @@ export const payments = {
       throw fromFortis(e);
     }
     const ok = VOIDED.has(t.reason_code_id ?? -1) || (t.status_code ?? t.status_id) === STATUS_VOIDED;
-    if (!ok) throw new PaymentError(`Void failed: ${t.verbiage ?? t.reason_code_id}`, 402, "declined");
+    if (!ok) throw new PaymentError(`Void failed: ${t.verbiage ?? t.reason_code_id}`, 400, "rejected");
   },
 
   /**
@@ -290,9 +373,9 @@ export const payments = {
     amountCents: number,
     opts: { fullRemaining?: boolean } = {},
   ): Promise<{ data: { id: string; refundedAmount: number; voided: boolean } }> {
+    let t: FortisTransaction;
     try {
-      const t = await fortis.refund(transactionId, Math.round(amountCents));
-      return { data: { id: String(t.id ?? transactionId), refundedAmount: Math.round(amountCents), voided: false } };
+      t = await fortis.refund(transactionId, Math.round(amountCents));
     } catch (e) {
       if (opts.fullRemaining && e instanceof FortisError && e.status >= 400 && e.status < 500) {
         try {
@@ -304,11 +387,17 @@ export const payments = {
       }
       throw fromFortis(e);
     }
+    // A refund comes back as its own transaction: status 111, reason 1000.
+    if ((t.status_code ?? t.status_id) !== 111 && t.reason_code_id !== APPROVED) {
+      throw new PaymentError(`Refund not confirmed (code ${t.reason_code_id ?? "?"}): check it in Fortis.`, 502, "unknown");
+    }
+    return { data: { id: String(t.id ?? transactionId), refundedAmount: Math.round(amountCents), voided: false } };
   },
 
   /**
    * Look up a charge whose answer never came back (by the reference it was
-   * sent with). Approved → the transaction; declined / not found → null.
+   * sent with). Approved → the transaction; declined / not found → null; a
+   * partial approval or an unreadable result → "unknown" (a person decides).
    */
   async findCharge(reference: string): Promise<ProcessorTxn | null> {
     let t: FortisTransaction | null;
@@ -317,7 +406,10 @@ export const payments = {
     } catch (e) {
       throw fromFortis(e);
     }
-    if (!t || (t.reason_code_id !== APPROVED && t.reason_code_id !== PARTIAL_APPROVAL)) return null;
+    if (!t) return null;
+    const v = verdict(t);
+    if (v === "declined") return null;
+    if (v !== "approved") throw new PaymentError(`Found charge ${t.id} but its result is unclear (code ${t.reason_code_id}).`, 502, "unknown", String(t.id), reference);
     return asTxn(t, 0, (t.status_code ?? t.status_id) === 102 ? "pending" : "paid");
   },
 

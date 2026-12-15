@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { newScheduleItems, parseScheduleItems } from "@/lib/billing";
+import { hasUnsettledAttempt, newScheduleItems, parseScheduleItems } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 
 /**
@@ -71,6 +71,12 @@ export async function POST(
   if (schedule.processor !== "fortis") {
     return NextResponse.json(
       { error: "This plan is still being moved to Fortis. Try again in a few minutes." },
+      { status: 409 },
+    );
+  }
+  if (await hasUnsettledAttempt("installment", schedule.id)) {
+    return NextResponse.json(
+      { error: "A payment on this plan is waiting to be confirmed in Fortis. Resolve it on Admin → Fortis move first." },
       { status: 409 },
     );
   }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
-import { payments, PaymentError } from "@/lib/payments";
+import { payments, PaymentError, UNCONFIRMED_MESSAGE } from "@/lib/payments";
 import { createScheduleRecord } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 import { formatMoneyCents, parseMoneyInputToCents } from "@/lib/format";
@@ -122,15 +122,30 @@ export async function POST(
   } catch (e) {
     const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Charge failed.";
-    await recordFailedCharge({
-      clinicId,
-      customerId: customer.id,
-      paymentMethodId: pm.id,
-      amountCents: totalCents,
-      reason: msg,
-      paymentMethodType: pm.sourceType,
-      description: parsed.data.description || null,
-    });
+    if (e instanceof PaymentError && e.kind === "unknown") {
+      // May have gone through: no failed-payment row, no "try again".
+      await logAudit({
+        actorId: session.user.id,
+        actorRole: session.user.originalRole,
+        clinicId,
+        action: "charge.unconfirmed",
+        targetType: "Customer",
+        targetId: customer.id,
+        metadata: { totalCents, reference: e.reference ?? null },
+      });
+      return NextResponse.json({ error: `${msg} ${UNCONFIRMED_MESSAGE}` }, { status: 502 });
+    }
+    if (e instanceof PaymentError && e.kind === "declined") {
+      await recordFailedCharge({
+        clinicId,
+        customerId: customer.id,
+        paymentMethodId: pm.id,
+        amountCents: totalCents,
+        reason: msg,
+        paymentMethodType: pm.sourceType,
+        description: parsed.data.description || null,
+      });
+    }
     return NextResponse.json({ error: msg }, { status });
   }
 

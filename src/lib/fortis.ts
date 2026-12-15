@@ -133,6 +133,12 @@ async function request<T>(
 
 const enc = encodeURIComponent;
 
+/** location_id, plus the card product when one is configured (else the location's default). */
+function productAndLocation(): { location_id: string; product_transaction_id?: string } {
+  const c = fortisConfig();
+  return { location_id: c.locationId, ...(c.productTransactionId ? { product_transaction_id: c.productTransactionId } : {}) };
+}
+
 /** Fortis list query: page[...] plus filter_by[i][key|operator|value]. */
 function listQuery(page: number, size: number, filters: [string, string, string][]): URLSearchParams {
   const q = new URLSearchParams({ "page[number]": String(page), "page[size]": String(size) });
@@ -194,7 +200,7 @@ export const fortis = {
   }): Promise<FortisTransaction> {
     return (
       await request<{ data: FortisTransaction }>("POST", "transactions/cc/sale/token", {
-        location_id: fortisConfig().locationId,
+        ...productAndLocation(),
         ...body,
       })
     ).data;
@@ -209,7 +215,7 @@ export const fortis = {
   }): Promise<FortisTransaction> {
     return (
       await request<{ data: FortisTransaction }>("POST", "transactions/cc/auth-only/token", {
-        location_id: fortisConfig().locationId,
+        ...productAndLocation(),
         ...body,
       })
     ).data;

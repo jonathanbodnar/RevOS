@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
+import { cancelAtLunarPay } from "@/lib/fortis-migration";
 
 /**
  * Cancel a customer's installment schedule.
@@ -36,19 +37,17 @@ export async function POST(
   if (schedule.status === "cancelled") {
     return NextResponse.json({ ok: true, alreadyCancelled: true });
   }
-  if (schedule.processor !== "fortis") {
-    return NextResponse.json(
-      { error: "This plan is still being moved to Fortis. Try again in a few minutes." },
-      { status: 409 },
-    );
-  }
-
-  // RevOS charges the items, so cancelling stops the billing cron for them.
   try {
-    await prisma.paymentSchedule.update({
-      where: { id: schedule.id },
-      data: { status: "cancelled" },
-    });
+    if (schedule.processor === "fortis") {
+      // RevOS charges the items, so cancelling stops the billing cron for them.
+      await prisma.paymentSchedule.update({
+        where: { id: schedule.id },
+        data: { status: "cancelled" },
+      });
+    } else {
+      // Still at LunarPay (or mid-move): cancel it there and confirm.
+      await cancelAtLunarPay("schedule", schedule.id);
+    }
     await logAudit({
       actorId: session.user.id,
       actorRole: session.user.originalRole,

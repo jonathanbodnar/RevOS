@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
+import { hasUnsettledAttempt } from "@/lib/billing";
 
 /**
  * Push an active subscription's next charge / renewal date to a new date.
@@ -56,6 +57,14 @@ export async function POST(
   if (sub.processor !== "fortis") {
     return NextResponse.json(
       { error: "This subscription is still being moved to Fortis. Try again in a few minutes." },
+      { status: 409 },
+    );
+  }
+  // A charge for this subscription that Fortis hasn't confirmed may have gone
+  // through: moving the date now could charge the same month twice.
+  if (await hasUnsettledAttempt("subscription", sub.id)) {
+    return NextResponse.json(
+      { error: "A charge for this subscription is waiting to be confirmed in Fortis. Resolve it on Admin → Fortis move first." },
       { status: 409 },
     );
   }

@@ -46,8 +46,8 @@ export async function GET(req: Request) {
     },
   });
 
-  // Not ok when Fortis refused the run or an answer never came back, so the
-  // workflow run fails and someone looks.
-  const ok = !summary.stoppedForConfig && summary.unknownAttempts.length === 0;
+  // Not ok when Fortis refused the run or a charge, or an answer never came
+  // back, so the workflow run fails (and emails) and someone looks.
+  const ok = !summary.stoppedForConfig && summary.unknownAttempts.length === 0 && summary.counts.rejected === 0;
   return NextResponse.json({ ok, ...summary });
 }
