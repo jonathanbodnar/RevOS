@@ -113,6 +113,12 @@ export async function POST(
     // KPI flags carry their own clinicId — repoint so they don't linger in the
     // old clinic's at-risk dashboard.
     await tx.kPIFlag.updateMany({ where, data });
+    // A cancel request still waiting for a decision goes with the patient;
+    // decided ones stay where they happened (the churn report counts them there).
+    await tx.cancellationRequest.updateMany({
+      where: { customerId: { equals: id }, status: { in: ["open", "save_attempt", "deciding"] } },
+      data,
+    });
     // Provider assignments reference the OLD clinic's providers, who have no
     // access to the new clinic — drop them. The new clinic's default provider
     // picks the patient up below; anyone else is assigned on the profile.
