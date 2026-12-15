@@ -71,9 +71,11 @@ export async function POST(
 
   try {
     const nextPaymentOn = target;
+    // The new date is the billing day from now on (billing keeps a 31st on
+    // the 31st after a short month, and a chosen 30th on the 30th).
     const updated = await prisma.subscription.update({
       where: { id: sub.id },
-      data: { nextPaymentOn },
+      data: { nextPaymentOn, billingAnchorOn: nextPaymentOn },
     });
 
     await logAudit({

@@ -470,6 +470,10 @@ model Subscription {
   status                 String // active | cancelled
   startOn                DateTime?
   nextPaymentOn          DateTime?
+  // The billing day later due dates count from once a late payment or a
+  // reschedule moved it (null: startOn), so a moved 31st returns to the 31st
+  // after February. prisma/sql/2026-12-billing-anchor.sql.
+  billingAnchorOn        DateTime?
   description            String?
 
   // ── How this subscription ended ──
