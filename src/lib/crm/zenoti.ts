@@ -20,8 +20,14 @@ import {
   CrmError,
   decodeCursor,
   encodeCursor,
+  type BookingConfig,
+  type BookingField,
   type ConnectOutcome,
   type CrmAdapter,
+  type CrmBookingRequest,
+  type CrmBookingResult,
+  type CrmNoteRecord,
+  type CrmPersonRef,
   type Credentials,
   type FetchOptions,
   type FetchResult,
@@ -39,12 +45,26 @@ function auth(apiKey: string): HeadersInit {
 }
 
 async function get(apiKey: string, path: string, query: Record<string, string>): Promise<Record<string, unknown>> {
+  return call(apiKey, "GET", path, query);
+}
+
+async function call(
+  apiKey: string,
+  method: "GET" | "POST",
+  path: string,
+  query: Record<string, string>,
+  payload?: unknown,
+): Promise<Record<string, unknown>> {
   const url = new URL(`${ZENOTI_BASE}${path}`);
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-  let res = await requestJson("Zenoti", url.toString(), { method: "GET", headers: auth(apiKey) });
+  const init: RequestInit =
+    method === "GET"
+      ? { method, headers: auth(apiKey) }
+      : { method, headers: { ...auth(apiKey), "Content-Type": "application/json" } as HeadersInit, body: JSON.stringify(payload ?? {}) };
+  let res = await requestJson("Zenoti", url.toString(), init);
   if (res.status === 429) {
     await http.sleep(retryAfterMs(res.headers));
-    res = await requestJson("Zenoti", url.toString(), { method: "GET", headers: auth(apiKey) });
+    res = await requestJson("Zenoti", url.toString(), init);
   }
   if (res.status === 401 || res.status === 403) {
     throw new CrmError(
@@ -53,6 +73,7 @@ async function get(apiKey: string, path: string, query: Record<string, string>):
     );
   }
   if (res.status === 429) throw new CrmError("Zenoti is busy right now. Try again in a minute.", "rate");
+  if (res.status === 404) throw new CrmError("Zenoti couldn't find that record.", "not_found");
   if (res.status >= 400) throw new CrmError(`Zenoti returned an error (${res.status}). Try again later.`, "upstream");
   const body = obj(res.body);
   // Zenoti reports failures in an `error` key (null on success).
@@ -158,6 +179,155 @@ async function fetchLeads(creds: Credentials, opts: FetchOptions): Promise<Fetch
   };
 }
 
+// ── Bookings and notes (RevOS 2.0; built to docs.zenoti.com, not yet run live) ──
+//
+// Booking follows Zenoti's service booking flow, one call at a time:
+//   1. POST /v1/bookings              { center_id, date, guests: [{ id, items: [{ item: { id }, therapist }] }] } → { id }
+//   2. GET  /v1/bookings/{id}/slots   → { slots: [{ Time, Available }] }
+//   3. POST /v1/bookings/{id}/slots/reserve  { slot_time }           → { is_reserved }
+//   4. POST /v1/bookings/{id}/slots/confirm  { notes, group_name }   → { is_confirmed, invoice }
+// The guest is the lead's Zenoti id when it came from Zenoti, else found by
+// phone (GET /v1/guests/search), else created (POST /v1/guests).
+// Notes: GET /v1/guests/{guest_id}/notes → { notes: [...] }.
+
+/** Zenoti's id for the United States in phone numbers. */
+export const ZENOTI_US_COUNTRY_CODE = 225;
+
+function digits(v: unknown): string {
+  return (str(v) ?? "").replace(/\D/g, "");
+}
+
+/** The guest's Zenoti id: the one we have, or found by phone (or email). Null when not found. */
+async function findGuest(apiKey: string, centerId: string, person: CrmPersonRef): Promise<string | null> {
+  if (person.externalId) return person.externalId;
+  const tries: Record<string, string>[] = [];
+  if (person.phone) tries.push({ center_id: centerId, phone: person.phone });
+  if (person.email) tries.push({ center_id: centerId, email: person.email });
+  for (const q of tries) {
+    await http.sleep(ZENOTI_CALL_GAP_MS);
+    const body = await get(apiKey, "/guests/search", q);
+    const guests = arr(body.guests).map(obj);
+    const match =
+      guests.find((g) => person.phone && digits(obj(obj(g.personal_info).mobile_phone).number).endsWith(person.phone)) ?? guests[0];
+    const id = match ? str(match.id) : null;
+    if (id) return id;
+  }
+  return null;
+}
+
+async function createGuest(apiKey: string, centerId: string, req: CrmBookingRequest): Promise<string> {
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const body = await call(apiKey, "POST", "/guests", {}, {
+    center_id: centerId,
+    personal_info: {
+      first_name: req.firstName ?? "Guest",
+      last_name: req.lastName ?? "",
+      email: req.email ?? undefined,
+      mobile_phone: { country_code: ZENOTI_US_COUNTRY_CODE, number: req.phone },
+    },
+  });
+  const id = str(body.id) ?? str(obj(body.guest).id);
+  if (!id) throw new CrmError("Zenoti didn't create the guest. Book it there by hand.", "upstream");
+  return id;
+}
+
+/** "2026-12-16T10:00" ↔ Zenoti's "2026-12-16T10:00:00". */
+function sameMinute(zenotiTime: string | null, local: string): boolean {
+  return !!zenotiTime && zenotiTime.slice(0, 16) === local.slice(0, 16);
+}
+
+async function bookAppointment(creds: Credentials, config: BookingConfig, req: CrmBookingRequest): Promise<CrmBookingResult> {
+  const { apiKey, centerId } = creds;
+  if (!apiKey || !centerId) throw new CrmError("Connect Zenoti again.", "auth");
+  const serviceId = config.serviceId?.trim();
+  if (!serviceId) throw new CrmError("Pick the consult service in the booking settings first.", "input");
+  const guestId = (await findGuest(apiKey, centerId, req)) ?? (await createGuest(apiKey, centerId, req));
+  const therapistId = config.therapistId?.trim();
+
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const booking = await call(apiKey, "POST", "/bookings", { is_double_booking_enabled: "false" }, {
+    center_id: centerId,
+    date: req.startLocal.slice(0, 10),
+    is_only_catalog_employees: false,
+    guests: [{ id: guestId, items: [{ item: { id: serviceId }, ...(therapistId ? { therapist: { id: therapistId } } : {}) }] }],
+  });
+  const bookingId = str(booking.id);
+  if (!bookingId) throw new CrmError("Zenoti didn't start the booking. Book it there by hand.", "upstream");
+
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const slots = arr((await get(apiKey, `/bookings/${encodeURIComponent(bookingId)}/slots`, {})).slots).map(obj);
+  const slot = slots.find((s) => sameMinute(str(s.Time) ?? str(s.time), req.startLocal));
+  const available = slot ? (slot.Available ?? slot.available) !== false : false;
+  if (!slot || !available) {
+    throw new CrmError("That time isn't open in Zenoti. Book it there by hand.", "input");
+  }
+  const slotTime = str(slot.Time) ?? str(slot.time) ?? `${req.startLocal}:00`;
+
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const reserved = await call(apiKey, "POST", `/bookings/${encodeURIComponent(bookingId)}/slots/reserve`, {}, { slot_time: slotTime });
+  if (reserved.is_reserved === false) throw new CrmError("Zenoti couldn't hold that time. Book it there by hand.", "upstream");
+
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const confirmed = await call(apiKey, "POST", `/bookings/${encodeURIComponent(bookingId)}/slots/confirm`, {}, {
+    notes: req.notes,
+    group_name: null,
+  });
+  if (confirmed.is_confirmed === false) throw new CrmError("Zenoti didn't confirm the booking. Book it there by hand.", "upstream");
+  const invoice = obj(confirmed.invoice);
+  const item = obj(arr(invoice.invoice_items)[0]);
+  const externalId = str(item.appointment_id) ?? str(obj(item.appointment).id) ?? str(invoice.id) ?? bookingId;
+  return { externalId };
+}
+
+async function bookingFields(creds: Credentials): Promise<BookingField[]> {
+  const { apiKey, centerId } = creds;
+  if (!apiKey || !centerId) throw new CrmError("Connect Zenoti again.", "auth");
+  const body = await get(apiKey, `/centers/${encodeURIComponent(centerId)}/services`, { page: "1", size: String(ZENOTI_PAGE_SIZE) });
+  const options = arr(body.services)
+    .map(obj)
+    .map((s) => ({ value: str(s.id) ?? "", label: str(s.name) ?? str(s.code) ?? "Service" }))
+    .filter((o) => o.value);
+  return [
+    { name: "serviceId", label: "Consult service", required: true, options, help: "The Zenoti service the call center books consults as." },
+    {
+      name: "therapistId",
+      label: "Provider id (optional)",
+      required: false,
+      options: null,
+      help: "Leave empty to let Zenoti pick. In Zenoti: Employees, open the provider, copy the id from the address bar.",
+    },
+  ];
+}
+
+function noteRecord(n: unknown): CrmNoteRecord | null {
+  const o = obj(n);
+  const body = str(o.note) ?? str(o.notes) ?? str(o.description) ?? str(o.text);
+  const id = str(o.id) ?? str(o.note_id);
+  const when = str(o.created_date) ?? str(o.created_on) ?? str(o.date) ?? str(o.last_updated_date);
+  const notedAt = when ? new Date(when) : null;
+  if (!body || !id || !notedAt || Number.isNaN(notedAt.getTime())) return null;
+  const by = obj(o.created_by);
+  const author =
+    str(by.name) ??
+    ([str(by.first_name), str(by.last_name)].filter(Boolean).join(" ") || null) ??
+    str(obj(o.employee).name);
+  return { externalId: id, notedAt, author: author ? author.slice(0, 80) : null, body: body.slice(0, 4000) };
+}
+
+async function fetchNotes(creds: Credentials, person: CrmPersonRef, opts: { limit: number }): Promise<CrmNoteRecord[]> {
+  const { apiKey, centerId } = creds;
+  if (!apiKey || !centerId) throw new CrmError("Connect Zenoti again.", "auth");
+  const guestId = await findGuest(apiKey, centerId, person);
+  if (!guestId) throw new CrmError("This patient isn't in Zenoti (no guest with this phone or email).", "not_found");
+  await http.sleep(ZENOTI_CALL_GAP_MS);
+  const body = await get(apiKey, `/guests/${encodeURIComponent(guestId)}/notes`, { page: "1", size: String(Math.min(opts.limit, 100)) });
+  return arr(body.notes)
+    .map(noteRecord)
+    .filter((n): n is CrmNoteRecord => !!n)
+    .sort((a, b) => b.notedAt.getTime() - a.notedAt.getTime())
+    .slice(0, opts.limit);
+}
+
 export const zenoti: CrmAdapter = {
   provider: "zenoti",
   label: "Zenoti",
@@ -172,4 +342,7 @@ export const zenoti: CrmAdapter = {
   ],
   connect,
   fetchLeads,
+  bookAppointment,
+  bookingFields,
+  fetchNotes,
 };

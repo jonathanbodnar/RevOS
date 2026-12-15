@@ -22,6 +22,7 @@ import {
   type FlashStatus,
 } from "@/lib/flash/report";
 import type { FlashRowView } from "@/lib/flash/server";
+import { trackSchedule } from "@/components/schedule/track";
 
 type Row = FlashRowView & { amountText: string };
 type SaveState = "idle" | "pending" | "saving" | "saved" | "error";
@@ -60,6 +61,8 @@ export function FlashClient(props: {
   suggestions: FlashRowView[];
   /** null = the saved notes couldn't be read; they're left alone. */
   notes: string | null;
+  /** Who the team schedule has at this clinic that day (RevOS 2.0). */
+  onDuty?: string[];
 }) {
   const { clinicId, day, today, locked } = props;
   const router = useRouter();
@@ -401,6 +404,23 @@ export function FlashClient(props: {
           </div>
         </div>
       </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-muted">
+        <span>
+          {props.onDuty && props.onDuty.length
+            ? `On the schedule here: ${props.onDuty.join(", ")}`
+            : "Nobody is on the team schedule here this day."}
+        </span>
+        <a
+          href={`/flash/print?clinic=${encodeURIComponent(clinicId)}&day=${day}`}
+          target="_blank"
+          rel="noopener"
+          className="btn-link"
+          onClick={() => trackSchedule("ui.flash.print_open", { target: clinicId, detail: day })}
+        >
+          Print this sheet
+        </a>
+      </div>
 
       {submittedLabel && (
         <div

@@ -6,6 +6,8 @@ import { isLocked, loadFlashDay, timeOfDayLabel } from "@/lib/flash/server";
 import { clinicCalendar, dayAllowed, earliestDay } from "@/lib/flash/route-helpers";
 import { dayInTz, formatDay } from "@/lib/call-center/time";
 import { DECRYPT_FAILED } from "@/lib/encryption";
+import { SCHEDULE_TIMEZONE } from "@/lib/schedule/team";
+import { clinicsForPersonOn, onDutyAt } from "@/lib/schedule/team-server";
 import { FlashClient } from "./flash-client";
 
 export const dynamic = "force-dynamic";
@@ -33,8 +35,13 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
     );
   }
 
-  // The clinic asked for, else the one they last filed for, else the first.
+  // The clinic asked for, else the one the team schedule has them at today,
+  // else the one they last filed for, else the first.
   let clinic = clinics.find((c) => c.id === sp.clinic);
+  if (!clinic) {
+    const scheduled = await clinicsForPersonOn(user.id, user.implementorId, dayInTz(new Date(), SCHEDULE_TIMEZONE));
+    clinic = clinics.find((c) => scheduled.includes(c.id));
+  }
   if (!clinic) {
     const last = await prisma.flashReport.findFirst({
       where: { userId: user.id, clinicId: { in: clinics.map((c) => c.id) } },
@@ -46,7 +53,7 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
   const now = new Date();
   const cal = await clinicCalendar(clinic.id, now);
   const day = typeof sp.day === "string" && dayAllowed(sp.day, cal.today, role) ? sp.day : cal.today;
-  const data = await loadFlashDay({ clinicId: clinic.id, userId: user.id, day, tz: cal.tz });
+  const [data, duty] = await Promise.all([loadFlashDay({ clinicId: clinic.id, userId: user.id, day, tz: cal.tz }), onDutyAt(clinic.id, day)]);
   const submittedAt = data.report?.submittedAt ?? null;
   const locked = isLocked(submittedAt, now, cal.tz);
   const submittedDay = submittedAt ? dayInTz(submittedAt, cal.tz) : null;
@@ -75,6 +82,8 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
         fromCallCenter: data.rows.filter((r) => r.fromCallCenter).length,
         paidInRevos: data.rows.filter((r) => r.revos).length,
         suggestions: data.suggestions.length,
+        onDuty: duty.names.length,
+        scheduledHere: duty.userIds.includes(user.id),
       },
     });
   }
@@ -94,6 +103,7 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
       rows={data.rows}
       suggestions={data.suggestions}
       notes={data.report?.notes === DECRYPT_FAILED ? null : (data.report?.notes ?? "")}
+      onDuty={duty.names}
     />
   );
 }

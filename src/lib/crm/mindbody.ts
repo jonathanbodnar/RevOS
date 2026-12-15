@@ -30,8 +30,14 @@ import {
   CrmError,
   decodeCursor,
   encodeCursor,
+  type BookingConfig,
+  type BookingField,
   type ConnectOutcome,
   type CrmAdapter,
+  type CrmBookingRequest,
+  type CrmBookingResult,
+  type CrmNoteRecord,
+  type CrmPersonRef,
   type Credentials,
   type FetchOptions,
   type FetchResult,
@@ -206,6 +212,155 @@ async function fetchLeads(creds: Credentials, opts: FetchOptions): Promise<Fetch
   return { records, startIndex: start, nextCursor: more ? encodeCursor({ o: offset, s: since }) : null };
 }
 
+// ── Bookings and notes (RevOS 2.0; built to the Public API v6 docs, not yet run live) ──
+//
+//  - The client: found by phone (GET /client/clients?request.searchText=…),
+//    else by email, else added (POST /client/addclient).
+//  - Booking: POST /appointment/addappointment with ClientId, LocationId,
+//    SessionTypeId, StaffId and StartDateTime (site local time) → Appointment.Id.
+//  - Settings: GET /site/locations, /site/sessiontypes, /staff/staff.
+//  - Notes: GET /client/clientformulanotes?request.clientId=… → FormulaNotes.
+
+function phoneDigits(v: unknown): string {
+  return (str(v) ?? "").replace(/\D/g, "");
+}
+
+async function findClient(siteId: string, token: string, person: CrmPersonRef): Promise<string | null> {
+  const searches = [person.phone, person.email].filter((s): s is string => !!s);
+  for (const text of searches) {
+    const body = await call("GET", "/client/clients", siteId, {
+      token,
+      query: [
+        ["request.searchText", text],
+        ["request.limit", "10"],
+      ],
+    });
+    const clients = arr(body.Clients).map(obj);
+    const match =
+      clients.find(
+        (c) =>
+          (person.phone && [c.MobilePhone, c.HomePhone, c.WorkPhone].some((p) => phoneDigits(p).endsWith(person.phone!))) ||
+          (person.email && (str(c.Email) ?? "").toLowerCase() === person.email.toLowerCase()),
+      ) ?? null;
+    const id = match ? str(match.Id) : null;
+    if (id) return id;
+  }
+  return null;
+}
+
+async function addClient(siteId: string, token: string, req: CrmBookingRequest): Promise<string> {
+  const body = await call("POST", "/client/addclient", siteId, {
+    token,
+    body: { FirstName: req.firstName ?? "Guest", LastName: req.lastName ?? "Guest", MobilePhone: req.phone, Email: req.email ?? undefined },
+  });
+  const id = str(obj(body.Client).Id);
+  if (!id) throw new CrmError("Mindbody didn't add the client. Book it there by hand.", "upstream");
+  return id;
+}
+
+function numericId(v: string | undefined, label: string): number {
+  const n = Number((v ?? "").trim());
+  if (!Number.isInteger(n) || n <= 0) throw new CrmError(`Pick the ${label} in the booking settings first.`, "input");
+  return n;
+}
+
+async function bookAppointment(creds: Credentials, config: BookingConfig, req: CrmBookingRequest): Promise<CrmBookingResult> {
+  const reason = unavailableReason();
+  if (reason) throw new CrmError(reason, "unavailable");
+  const siteId = creds.siteId;
+  if (!siteId) throw new CrmError("Connect Mindbody again.", "auth");
+  const locationId = numericId(config.locationId, "location");
+  const sessionTypeId = numericId(config.sessionTypeId, "consult type");
+  const staffId = numericId(config.staffId, "provider");
+  const token = await issueToken(siteId);
+  const clientId = (await findClient(siteId, token, req)) ?? (await addClient(siteId, token, req));
+  const body = await call("POST", "/appointment/addappointment", siteId, {
+    token,
+    body: {
+      ClientId: clientId,
+      LocationId: locationId,
+      SessionTypeId: sessionTypeId,
+      StaffId: staffId,
+      StartDateTime: `${req.startLocal}:00`,
+      Notes: req.notes,
+      SendEmail: false,
+      ApplyPayment: false,
+    },
+  });
+  const id = str(obj(body.Appointment).Id);
+  if (!id) throw new CrmError("Mindbody didn't confirm the appointment. Book it there by hand.", "upstream");
+  return { externalId: id };
+}
+
+async function bookingFields(creds: Credentials): Promise<BookingField[]> {
+  const reason = unavailableReason();
+  if (reason) throw new CrmError(reason, "unavailable");
+  const siteId = creds.siteId;
+  if (!siteId) throw new CrmError("Connect Mindbody again.", "auth");
+  const token = await issueToken(siteId);
+  const [locations, sessionTypes, staff] = [
+    await call("GET", "/site/locations", siteId, { token }),
+    await call("GET", "/site/sessiontypes", siteId, { token }),
+    await call("GET", "/staff/staff", siteId, { token }),
+  ];
+  const opt = (id: unknown, label: string | null) => ({ value: str(id) ?? "", label: label ?? "Unnamed" });
+  const types = arr(sessionTypes.SessionTypes).map(obj);
+  const appointmentTypes = types.filter((t) => /appointment/i.test(str(t.Type) ?? ""));
+  return [
+    {
+      name: "locationId",
+      label: "Location",
+      required: true,
+      options: arr(locations.Locations).map(obj).map((l) => opt(l.Id, str(l.Name))).filter((o) => o.value),
+    },
+    {
+      name: "sessionTypeId",
+      label: "Consult type",
+      required: true,
+      options: (appointmentTypes.length ? appointmentTypes : types).map((t) => opt(t.Id, str(t.Name))).filter((o) => o.value),
+      help: "The appointment type the call center books consults as.",
+    },
+    {
+      name: "staffId",
+      label: "Provider",
+      required: true,
+      options: arr(staff.StaffMembers)
+        .map(obj)
+        .map((s) => opt(s.Id, str(s.DisplayName) ?? ([str(s.FirstName), str(s.LastName)].filter(Boolean).join(" ") || null)))
+        .filter((o) => o.value),
+    },
+  ];
+}
+
+async function fetchNotes(creds: Credentials, person: CrmPersonRef, opts: { limit: number }): Promise<CrmNoteRecord[]> {
+  const reason = unavailableReason();
+  if (reason) throw new CrmError(reason, "unavailable");
+  const siteId = creds.siteId;
+  if (!siteId) throw new CrmError("Connect Mindbody again.", "auth");
+  const token = await issueToken(siteId);
+  const clientId = await findClient(siteId, token, person);
+  if (!clientId) throw new CrmError("This patient isn't in Mindbody (no client with this phone or email).", "not_found");
+  const body = await call("GET", "/client/clientformulanotes", siteId, {
+    token,
+    query: [
+      ["request.clientId", clientId],
+      ["request.limit", String(Math.min(opts.limit, 200))],
+    ],
+  });
+  const out: CrmNoteRecord[] = [];
+  for (const raw of arr(body.FormulaNotes)) {
+    const n = obj(raw);
+    const text = str(n.Note);
+    const id = str(n.Id);
+    const when = str(n.EntryDate);
+    const notedAt = when ? new Date(when) : null;
+    if (!text || !id || !notedAt || Number.isNaN(notedAt.getTime())) continue;
+    const author = [str(n.StaffFirstName), str(n.StaffLastName)].filter(Boolean).join(" ") || str(n.StaffName);
+    out.push({ externalId: id, notedAt, author: author ? author.slice(0, 80) : null, body: text.slice(0, 4000) });
+  }
+  return out.sort((a, b) => b.notedAt.getTime() - a.notedAt.getTime()).slice(0, opts.limit);
+}
+
 export const mindbody: CrmAdapter = {
   provider: "mindbody",
   label: "Mindbody",
@@ -221,4 +376,7 @@ export const mindbody: CrmAdapter = {
   ],
   connect,
   fetchLeads,
+  bookAppointment,
+  bookingFields,
+  fetchNotes,
 };

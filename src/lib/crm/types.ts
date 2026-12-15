@@ -63,6 +63,47 @@ export type FetchResult = {
   nextCursor: string | null;
 };
 
+/** A consult RevOS sends to the clinic's CRM (src/lib/schedule/bookings-server.ts). */
+export type CrmBookingRequest = {
+  /** The CRM's own id for the person, when the lead came from this CRM. */
+  externalId: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  /** 10 digits. */
+  phone: string;
+  email: string | null;
+  /** Clinic wall-clock start, "YYYY-MM-DDTHH:mm". */
+  startLocal: string;
+  durationMinutes: number;
+  notes: string;
+};
+
+export type CrmBookingResult = { externalId: string };
+
+/** Non-secret ids a booking needs (ClinicIntegration.bookingConfig). */
+export type BookingConfig = Record<string, string>;
+
+/** A booking setting, with the choices read from the CRM when it lists them. */
+export type BookingField = {
+  name: string;
+  label: string;
+  required: boolean;
+  options: { value: string; label: string }[] | null;
+  help?: string;
+};
+
+/** Who a patient is, for finding them in the CRM. */
+export type CrmPersonRef = {
+  externalId: string | null;
+  phone: string | null;
+  email: string | null;
+  firstName: string | null;
+  lastName: string | null;
+};
+
+/** One visit or chart note read from the CRM. */
+export type CrmNoteRecord = { externalId: string; notedAt: Date; author: string | null; body: string };
+
 export interface CrmAdapter {
   provider: CrmProvider;
   label: string;
@@ -77,9 +118,15 @@ export interface CrmAdapter {
    */
   connect(input: Record<string, string>, pending: Credentials | null): Promise<ConnectOutcome>;
   fetchLeads(credentials: Credentials, opts: FetchOptions): Promise<FetchResult>;
+  /** Book a consult. Only CRMs whose API takes bookings have it. */
+  bookAppointment?(credentials: Credentials, config: BookingConfig, req: CrmBookingRequest): Promise<CrmBookingResult>;
+  /** The settings a booking needs, with choices read from the CRM. */
+  bookingFields?(credentials: Credentials): Promise<BookingField[]>;
+  /** A patient's visit notes, newest first. Only CRMs whose API exposes them have it. */
+  fetchNotes?(credentials: Credentials, person: CrmPersonRef, opts: { limit: number }): Promise<CrmNoteRecord[]>;
 }
 
-export type CrmErrorKind = "input" | "auth" | "pending" | "rate" | "unavailable" | "upstream";
+export type CrmErrorKind = "input" | "auth" | "pending" | "rate" | "unavailable" | "upstream" | "not_found";
 
 /** A short message safe to show and to store in ClinicIntegration.lastError (never a secret). */
 export class CrmError extends Error {
@@ -103,6 +150,8 @@ export function crmErrorStatus(e: CrmError): number {
       return 429;
     case "unavailable":
       return 409;
+    case "not_found":
+      return 404;
     default:
       return 502;
   }

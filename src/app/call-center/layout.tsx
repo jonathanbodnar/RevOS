@@ -13,12 +13,17 @@ export default async function CallCenterLayout({ children }: { children: React.R
   const nav: SidebarNavItem[] = isSuper
     ? [
         { href: "/call-center", label: "Clinics", icon: "phone" },
+        { href: "/call-center/schedule", label: "Team schedule", icon: "calendar" },
         ...team,
         { href: "/call-center/phone-setup", label: "Phone setup", icon: "settings" },
         { href: "/call-center/texting", label: "Texting", icon: "message" },
         { href: "/admin", label: "Back to admin", icon: "chevron-left" },
       ]
-    : [{ href: "/call-center", label: "Clinics", icon: "phone" }, ...team];
+    : [
+        { href: "/call-center", label: "Clinics", icon: "phone" },
+        { href: "/call-center/schedule", label: "Team schedule", icon: "calendar" },
+        ...team,
+      ];
   return (
     <AppShell
       title="Call center"

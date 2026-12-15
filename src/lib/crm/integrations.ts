@@ -333,6 +333,122 @@ export async function syncIntegration(args: {
   }
 }
 
+// ── Bookings and notes (RevOS 2.0: src/lib/schedule/) ───────────────────────
+
+export type ConnectedCrm = {
+  id: string;
+  provider: CrmProvider;
+  label: string;
+  credentials: Credentials;
+  bookingsEnabled: boolean;
+  bookingConfig: Record<string, string>;
+};
+
+function configOf(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, val] of Object.entries(v)) if (typeof val === "string" && val.trim()) out[k] = val.trim().slice(0, 100);
+  }
+  return out;
+}
+
+/**
+ * The clinic's connected CRM with its credentials (server only; never send
+ * this to a browser). The most recently updated one if several are
+ * connected. Null when none is, or its credentials can't be read.
+ */
+export async function connectedCrm(clinicId: string): Promise<ConnectedCrm | null> {
+  const row = await prisma.clinicIntegration.findFirst({
+    where: { clinicId, status: "connected" },
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, provider: true, credentials: true, bookingsEnabled: true, bookingConfig: true },
+  });
+  if (!row || !(CRM_PROVIDERS as readonly string[]).includes(row.provider)) return null;
+  let credentials: Credentials | null = null;
+  try {
+    credentials = readCredentials(row.credentials);
+  } catch {
+    credentials = null;
+  }
+  if (!credentials) return null;
+  const provider = row.provider as CrmProvider;
+  return {
+    id: row.id,
+    provider,
+    label: adapterFor(provider).label,
+    credentials,
+    bookingsEnabled: row.bookingsEnabled,
+    bookingConfig: configOf(row.bookingConfig),
+  };
+}
+
+/** A CRM row's booking settings as a browser may see them (ids only, no credentials). */
+export type BookingSettingsView = {
+  provider: CrmProvider | null;
+  label: string | null;
+  connected: boolean;
+  /** The CRM's API takes bookings from RevOS. */
+  canBook: boolean;
+  /** The CRM's API gives RevOS visit notes. */
+  canReadNotes: boolean;
+  enabled: boolean;
+  config: Record<string, string>;
+};
+
+export async function bookingSettingsView(clinicId: string): Promise<BookingSettingsView> {
+  const row = await prisma.clinicIntegration.findFirst({
+    where: { clinicId, status: { in: ["connected", "pending", "error"] } },
+    orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
+    select: { provider: true, status: true, bookingsEnabled: true, bookingConfig: true },
+  });
+  if (!row || !(CRM_PROVIDERS as readonly string[]).includes(row.provider)) {
+    return { provider: null, label: null, connected: false, canBook: false, canReadNotes: false, enabled: false, config: {} };
+  }
+  const provider = row.provider as CrmProvider;
+  const adapter = adapterFor(provider);
+  return {
+    provider,
+    label: adapter.label,
+    connected: row.status === "connected",
+    canBook: !!adapter.bookAppointment,
+    canReadNotes: !!adapter.fetchNotes,
+    enabled: row.bookingsEnabled,
+    config: configOf(row.bookingConfig),
+  };
+}
+
+/** Save the ids bookings need, and turn sending on or off. */
+export async function saveBookingSettings(args: {
+  clinicId: string;
+  provider: CrmProvider;
+  enabled: boolean;
+  config: Record<string, string>;
+  actorId: string;
+  actorRole: string;
+}): Promise<BookingSettingsView> {
+  const row = await findRow(args.clinicId, args.provider);
+  if (!row || row.status !== "connected") throw new CrmError(`Connect ${adapterFor(args.provider).label} first.`, "input");
+  const adapter = adapterFor(args.provider);
+  if (args.enabled && !adapter.bookAppointment) {
+    throw new CrmError(`${adapter.label} doesn't take bookings from other apps. Bookings stay on the clinic's list.`, "unavailable");
+  }
+  const config = configOf(args.config);
+  await prisma.clinicIntegration.update({
+    where: { id: row.id },
+    data: { bookingsEnabled: args.enabled, bookingConfig: config },
+  });
+  await logAudit({
+    actorId: args.actorId,
+    actorRole: args.actorRole,
+    clinicId: args.clinicId,
+    action: "crm.booking_settings",
+    targetType: "ClinicIntegration",
+    targetId: row.id,
+    metadata: { provider: args.provider, enabled: args.enabled, fields: Object.keys(config) },
+  });
+  return bookingSettingsView(args.clinicId);
+}
+
 // ── Request bodies and errors shared by the staff and clinic-link routes ────
 
 /** POST …/integrations/[provider]: one connect step. */
