@@ -142,6 +142,11 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Clinic notes read from the CRM or an export cascade-delete too.
+    await tx.crmNote.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
     // The flows (src/lib/flows/): texts, done steps and fees follow the
     // patient, so nothing is sent twice or left pointing nowhere. Their
     // enrolments (running or finished) move too, so the kept patient can't

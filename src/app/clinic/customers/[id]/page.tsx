@@ -32,6 +32,7 @@ import { ProgramChart, type ChartWeekRow } from "./program-chart";
 import { formatDateOnly, parsePaymentsJson } from "@/lib/csv";
 import { kgToLbs } from "@/lib/inbody-display";
 import { NOTE_MAX_LENGTH, toNoteViews } from "@/lib/customer-notes";
+import { loadClinicNotes, notesSourceFor } from "@/lib/schedule/clinic-notes-server";
 import { CancelRequestCard } from "./cancel-request";
 import { UNDECIDED, requestOutcomeText } from "@/lib/churn/vocab";
 import { logPageView } from "@/lib/page-view";
@@ -227,6 +228,8 @@ export default async function CustomerDetailPage({
     "Customer";
 
   const notes = await toNoteViews(customer.notes, session.user);
+  // Visit notes from the clinic's CRM (read-only), and whether it can send more.
+  const [clinicNotes, notesSource] = await Promise.all([loadClinicNotes(customer.id, clinicId), notesSourceFor(clinicId)]);
 
   // Cancel request card: one waiting for a decision, else the latest.
   const cancelRequest =
@@ -411,12 +414,14 @@ export default async function CustomerDetailPage({
 
       <CustomerTabs
         initialTab={tab}
-        notesCount={notes.length}
+        notesCount={notes.length + clinicNotes.length}
         notes={
           <NotesFeed
             customerId={customer.id}
             initialNotes={notes}
             maxLength={NOTE_MAX_LENGTH}
+            clinicNotes={clinicNotes}
+            notesSource={notesSource?.label ?? null}
           />
         }
         inbodyCount={inbodyTests.length}

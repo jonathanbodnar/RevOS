@@ -34,6 +34,7 @@ export default async function AdminLayout({
         { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
         { href: "/admin/kpis", label: "KPIs", icon: "target" },
         { href: "/call-center", label: "Call center", icon: "phone" },
+        { href: "/call-center/schedule", label: "Team schedule", icon: "calendar" },
         { href: "/admin/clinics", label: "Clinics", icon: "building" },
         { href: "/admin/clinics/new", label: "New clinic", icon: "plus-circle" },
         { href: "/admin/users", label: "Users", icon: "user" },

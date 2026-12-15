@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { afterOutcome } from "@/lib/call-center/dialer";
+import { bookingsAfterChange, sendBooking } from "@/lib/schedule/bookings-server";
 import { logOutcome } from "@/lib/call-center/desk-server";
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { CALL_OUTCOMES, QUEUE_KINDS, TOUCHES } from "@/lib/call-center/stages";
@@ -52,6 +53,17 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
   });
+  // A new, moved or cancelled consult: record it for the clinic's CRM and send
+  // it after responding, so the desk never waits on the CRM.
+  const send = await bookingsAfterChange({
+    clinicId: r.clinicId,
+    leadId: r.params.leadId,
+    userId: r.session.user.id,
+    userRole: r.session.user.originalRole ?? null,
+    apptBefore: res.apptBefore,
+    apptAfter: res.apptAfter,
+  });
+  if (send) after(() => sendBooking(send).then(() => undefined, () => undefined));
   // They cancelled inside the late-cancel window: a fee waiting for a super
   // admin's approval (src/lib/flows/noshow.ts). Never fails the request.
   const fee =

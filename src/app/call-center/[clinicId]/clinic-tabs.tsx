@@ -8,18 +8,24 @@ const TABS = [
   { href: "", label: "Today" },
   { href: "/leads", label: "Leads" },
   { href: "/report", label: "Report" },
+  { href: "/bookings", label: "Bookings" },
   { href: "/import", label: "Import" },
   { href: "/rules", label: "Call rules" },
 ];
+
+/** Past records (super admins only). */
+const SUPER_TABS = [{ href: "/sheets", label: "Sheets" }];
 
 export function ClinicTabs({
   clinicId,
   clinicName,
   clinics,
+  isSuper = false,
 }: {
   clinicId: string;
   clinicName: string;
   clinics: { id: string; name: string }[];
+  isSuper?: boolean;
 }) {
   const pathname = usePathname() || "";
   const router = useRouter();
@@ -47,7 +53,7 @@ export function ClinicTabs({
         <PhoneChip />
       </div>
       <nav className="flex flex-wrap gap-1" aria-label="Call center">
-        {TABS.map((t) => {
+        {(isSuper ? [...TABS, ...SUPER_TABS] : TABS).map((t) => {
           const href = base + t.href;
           const active = t.href === "" ? pathname === base : pathname.startsWith(href);
           return (

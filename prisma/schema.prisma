@@ -77,6 +77,10 @@ model User {
   // work there (checked), else at home. A hint only, so no foreign key.
   lastClinicId      String?
 
+  // RevOS 2.0 schedule: their days on the team schedule and their calendar link.
+  teamShifts    TeamShift[]    @relation("TeamShifts")
+  calendarFeeds CalendarFeed[] @relation("CalendarFeeds")
+
   @@index([clinicId])
 }
 
@@ -161,6 +165,12 @@ model Clinic {
   // Staff whose home is another clinic but who also work here.
   memberships      ClinicMembership[]
 
+  // RevOS 2.0 schedule
+  teamShifts       TeamShift[]
+  sheetImports     SheetImport[]
+  consultBookings  ConsultBooking[]
+  crmNotes         CrmNote[]
+  calendarFeeds    CalendarFeed[]
   // Patients' cancel requests (RevOS 2.0: churn).
   cancellationRequests CancellationRequest[]
 
@@ -183,6 +193,8 @@ model Implementor {
   // Logins (IMPLEMENTOR users) and the daily flash reports filed as this implementor.
   users        User[]
   flashReports FlashReport[]
+  // Their days on the team schedule (RevOS 2.0), when no login matched.
+  teamShifts   TeamShift[]
 }
 
 // A customer belongs to a single clinic.
@@ -241,6 +253,8 @@ model Customer {
   kpiFlags            KPIFlag[]
   leads               Lead[]
   flashConsults       FlashConsult[]
+  // Notes read from the clinic's CRM (RevOS 2.0), shown read-only on the Notes tab.
+  crmNotes            CrmNote[]
   cancellationRequests CancellationRequest[]
   /// Texts to and from this patient (welcome, receipts, card requests, ...).
   smsMessages         SmsMessage[]
@@ -1194,6 +1208,8 @@ model FlashReport {
   notes         String?
   /// Last time "Submit report" was pressed (null = draft). Corrections the same day re-stamp it.
   submittedAt   DateTime?
+  /// The flash history import (SheetImport) that made it; undoing the import deletes it.
+  importId      String?
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -1291,6 +1307,13 @@ model ClinicIntegration {
   connectedVia String?
   lastSyncAt   DateTime?
   lastError    String?
+  /// Consult bookings go into this CRM (RevOS 2.0). A super admin turns it on
+  /// once bookingConfig is set; until then bookings go on the clinic's
+  /// "Bookings to enter" list.
+  bookingsEnabled Boolean @default(false)
+  /// Non-secret ids a booking needs. Zenoti: serviceId (+ therapistId).
+  /// Mindbody: locationId, sessionTypeId, staffId.
+  bookingConfig   Json?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -1437,6 +1460,200 @@ model ClinicMembership {
 
   @@id([userId, clinicId])
   @@index([clinicId])
+}
+
+// ============================================================================
+// ── RevOS 2.0: schedule ──
+// The team schedule, calendar links, consult bookings sent to the clinic's
+// CRM, clinic notes read from the CRM, and the sheet importers for the team
+// schedule, Consults Booked, flash history and clinic notes exports.
+// See docs/schedule.md.
+// ============================================================================
+
+/// One line on the team schedule: a person at a clinic on a day (on site or
+/// remote), a person out of the office, or a note for a day.
+model TeamShift {
+  id            String       @id @default(cuid())
+  /// Calendar day, YYYY-MM-DD (the schedule is kept in Central time).
+  day           String
+  /// on_site | remote | out | note
+  kind          String       @default("on_site")
+  /// The RevOS login this line is for (matched on import, or picked).
+  userId        String?
+  user          User?        @relation("TeamShifts", fields: [userId], references: [id], onDelete: SetNull)
+  /// The implementor this line is for when no login matched.
+  implementorId String?
+  implementor   Implementor? @relation(fields: [implementorId], references: [id], onDelete: SetNull)
+  /// The name as written on the schedule, or a note's text. Shown when no login matched.
+  label         String
+  /// Null for out of office, and for notes that aren't at a clinic.
+  clinicId      String?
+  clinic        Clinic?      @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// Hours as written ("9-3", "1:30pm", "AM").
+  hours         String?
+  /// "?" or "(tent)" on the sheet.
+  tentative     Boolean      @default(false)
+  /// The import (SheetImport) that made it; null when added by hand. Undo deletes it.
+  importId      String?
+  createdById   String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([day])
+  @@index([userId, day])
+  @@index([clinicId, day])
+  @@index([importId])
+}
+
+/// One run of a sheet importer. Each one shows a preview first, is safe to
+/// run again (rows already in RevOS are skipped) and can be undone as a batch.
+model SheetImport {
+  id          String    @id @default(cuid())
+  /// team_schedule | consults_booked | flash_history | clinic_notes
+  kind        String
+  /// Null for the team schedule (it covers every clinic).
+  clinicId    String?
+  clinic      Clinic?   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  fileName    String?
+  /// done | undone
+  status      String    @default("done")
+  rowsTotal   Int       @default(0)
+  created     Int       @default(0)
+  skipped     Int       @default(0)
+  flagged     Int       @default(0)
+  /// The match report: row numbers, reason codes and ids only (never names, phones or notes).
+  report      Json?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  undoneAt    DateTime?
+  undoneById  String?
+
+  @@index([kind, createdAt])
+  @@index([clinicId, createdAt])
+}
+
+/// A consult booked for a lead (on the call desk, or from the Consults Booked
+/// sheet) and whether it reached the clinic's CRM.
+model ConsultBooking {
+  id            String    @id @default(cuid())
+  clinicId      String
+  clinic        Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// The lead (a plain column, like FlashConsult.leadId).
+  leadId        String
+  apptAt        DateTime
+  /// desk | sheet
+  source        String    @default("desk")
+  /// Who booked it: a RevOS login, or the name the sheet gives.
+  bookedById    String?
+  bookedByName  String?
+  bookedAt      DateTime  @default(now())
+  /// The CRM it goes to (zenoti | mindbody | aesthetic_record), or null when none is connected.
+  crmProvider   String?
+  /// pending | sent | failed | to_enter | entered | not_needed (past bookings from a sheet)
+  crmStatus     String    @default("pending")
+  /// The CRM's appointment id, once sent.
+  crmExternalId String?
+  /// Short message from the last failed send (never a vendor response).
+  crmError      String?
+  crmAttempts   Int       @default(0)
+  crmSentAt     DateTime?
+  /// "Entered in CRM" on the clinic's list.
+  enteredAt     DateTime?
+  enteredById   String?
+  /// The time moved after it reached the CRM: the clinic changes it there.
+  changedAt     DateTime?
+  /// Cancelled in RevOS after it was booked.
+  cancelledAt   DateTime?
+  /// False when a no-show or a cancel the clinic reported ended it: the
+  /// clinic has nothing to cancel in its CRM (also once a send in flight lands).
+  cancelNeedsCrm Boolean  @default(true)
+  /// The Consults Booked import that made it; undo deletes it.
+  importId      String?
+  /// Imported rows only: clinic|lead|day, so importing the same sheet twice
+  /// at once can't add a consult twice.
+  importKey     String?   @unique
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([clinicId, crmStatus])
+  @@index([clinicId, apptAt])
+  @@index([leadId])
+  @@index([importId])
+  @@index([bookedById, apptAt])
+}
+
+/// A clinic note read from the clinic's CRM or its notes export, shown
+/// read-only on the patient's Notes tab. The text is encrypted.
+model CrmNote {
+  id         String   @id @default(cuid())
+  clinicId   String
+  clinic     Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// zenoti | mindbody | aesthetic_record (an uploaded export)
+  source     String
+  /// The CRM's id for the note (a hash of the row for an export), so pulling
+  /// or importing again never adds it twice.
+  externalId String
+  /// When it was written in the CRM.
+  notedAt    DateTime
+  /// Who wrote it, as the CRM gives it.
+  author     String?
+  /// Encrypted (encryptField).
+  body       String
+  /// The notes import that made it; undo deletes it.
+  importId   String?
+  createdAt  DateTime @default(now())
+
+  @@unique([clinicId, source, externalId])
+  @@index([customerId, notedAt])
+  @@index([importId])
+}
+
+/// A secret calendar link (ICS) that Google Calendar subscribes to: one
+/// person's days and consults, or one clinic's consults and team for one
+/// person (each person has their own clinic link, so it stops working when
+/// they lose access). Lookups use a sha256 of the token; an encrypted copy
+/// lets its owner copy it again.
+model CalendarFeed {
+  id            String    @id @default(cuid())
+  /// user | clinic
+  kind          String
+  /// Whose link it is (both kinds).
+  userId        String?
+  user          User?     @relation("CalendarFeeds", fields: [userId], references: [id], onDelete: Cascade)
+  clinicId      String?
+  clinic        Clinic?   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  tokenHash     String    @unique
+  tokenEnc      String
+  /// kind|userId|clinicId while the link works, null once it's off: at most
+  /// one working link per person and clinic, even if "New link" is pressed twice.
+  liveKey       String?   @unique
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+  lastFetchedAt DateTime?
+
+  @@index([userId])
+  @@index([clinicId])
+}
+
+/// Settings for the schedule, bookings and their checks: one row, id "default".
+model ScheduleSettings {
+  id                      String   @id @default("default")
+  /// A desk booking that hasn't reached the CRM after this many hours shows as an anomaly.
+  crmBookingGraceHours    Int      @default(24)
+  /// A sale on a flash report with no plan in RevOS after this many days.
+  saleNoPlanGraceDays     Int      @default(3)
+  /// A sale paid outside RevOS that isn't logged after this many days.
+  outsidePaymentGraceDays Int      @default(7)
+  /// How far back those checks look.
+  checkLookbackDays       Int      @default(60)
+  /// Calendar links cover this many days back and ahead.
+  feedDaysBack            Int      @default(30)
+  feedDaysAhead           Int      @default(120)
+  updatedById             String?
+  updatedAt               DateTime @updatedAt
 }
 
 // ============================================================================

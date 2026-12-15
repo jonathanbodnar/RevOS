@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { markLead } from "@/lib/call-center/desk-server";
+import { bookingsAfterChange, sendBooking } from "@/lib/schedule/bookings-server";
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { MARKS, STAGES } from "@/lib/call-center/stages";
 import { textsAfterMark } from "@/lib/texting/appointments";
@@ -33,6 +34,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
   });
+  // A moved or cancelled consult: keep the clinic's CRM booking in step. A
+  // no-show or a cancel the clinic reported is already in its CRM.
+  const send = await bookingsAfterChange({
+    clinicId: r.clinicId,
+    leadId: r.params.leadId,
+    userId: r.session.user.id,
+    userRole: r.session.user.originalRole ?? null,
+    apptBefore: res.apptBefore,
+    apptAfter: res.apptAfter,
+    crmCancel: parsed.data.action !== "mark",
+  });
+  if (send) after(() => sendBooking(send).then(() => undefined, () => undefined));
   // The patient's no-show: a fee waiting for a super admin's approval
   // (src/lib/flows/noshow.ts). "Clinic: cancelled" never makes one. Never
   // fails the request.
