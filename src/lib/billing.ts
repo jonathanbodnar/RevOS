@@ -389,6 +389,8 @@ async function chargeClaimed(opts: {
   clinicId: string | null;
   customerId: string;
   description: string;
+  /** This payment's place in its series (Fortis needs it with the recurring flags). */
+  series: { number: number; total?: number };
 }): Promise<{ outcome: "paid"; txn: Txn } | { outcome: "declined" | "rejected" | "unknown"; error: string }> {
   try {
     const res = await payments.charge({
@@ -397,6 +399,7 @@ async function chargeClaimed(opts: {
       description: opts.description,
       kind: opts.kind === "subscription" ? "renewal" : "installment",
       reference: opts.attemptId,
+      series: opts.series,
     });
     return { outcome: "paid", txn: { id: res.data.id, amount: res.data.amount, type: res.data.paymentMethod } };
   } catch (e) {
@@ -498,7 +501,9 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
   if (!attemptId) return { ...base, outcome: "blocked" };
   const result: BillingResult = { ...base, attempt: gate.nextAttempt, outcome: "blocked" };
 
-  const r = await chargeClaimed({ kind: "subscription", attemptId, amountCents: sub.amountCents, card, clinicId: sub.clinicId, customerId: sub.customerId, description: RENEWAL_DESCRIPTION });
+  // Renewal number: the first payment was #1; each paid renewal RevOS billed adds one.
+  const paidBefore = await prisma.billingAttempt.count({ where: { kind: "subscription", targetId: sub.id, status: "paid" } });
+  const r = await chargeClaimed({ kind: "subscription", attemptId, amountCents: sub.amountCents, card, clinicId: sub.clinicId, customerId: sub.customerId, description: RENEWAL_DESCRIPTION, series: { number: paidBefore + 2 } });
   if (r.outcome === "paid") {
     result.outcome = "paid";
     result.fortisTransactionId = r.txn.id;
@@ -587,7 +592,8 @@ async function billSchedule(id: string, now: Date, dryRun: boolean): Promise<Bil
   const today = dayKey(now);
   const results: BillingResult[] = [];
 
-  for (const item of parseScheduleItems(sched.paymentsJson)) {
+  const planItems = parseScheduleItems(sched.paymentsJson);
+  for (const [index, item] of planItems.entries()) {
     if (item.status !== "pending" || !item.date || item.date > today) continue;
     const base = { kind: "installment" as const, targetId: sched.id, periodKey: item.id, attempt: 0, amountCents: item.amount };
     const gate = await gatePeriod("installment", sched.id, item.id, now);
@@ -629,7 +635,7 @@ async function billSchedule(id: string, now: Date, dryRun: boolean): Promise<Bil
       continue;
     }
     const result: BillingResult = { ...base, attempt: gate.nextAttempt, outcome: "blocked" };
-    const r = await chargeClaimed({ kind: "installment", attemptId, amountCents: item.amount, card, clinicId: sched.clinicId, customerId: sched.customerId, description: INSTALLMENT_DESCRIPTION });
+    const r = await chargeClaimed({ kind: "installment", attemptId, amountCents: item.amount, card, clinicId: sched.clinicId, customerId: sched.customerId, description: INSTALLMENT_DESCRIPTION, series: { number: index + 1, total: planItems.length } });
     if (r.outcome === "paid") {
       result.outcome = "paid";
       result.fortisTransactionId = r.txn.id;

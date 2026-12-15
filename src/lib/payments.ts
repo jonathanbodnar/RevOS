@@ -74,6 +74,13 @@ export type ChargeKind =
   /** A scheduled installment (billing cron). */
   | "installment";
 
+/**
+ * Fortis's rules for these flags (checked against production, Dec 15 2026):
+ * recurring_flag "yes" needs installment_counter (this payment's number in
+ * the series); "installment" needs installment_counter and installment_total.
+ * Without them Fortis refuses the sale (422 "Installment Counter cannot be
+ * blank"). See `series` on charge().
+ */
 const FLAGS: Record<ChargeKind, { recurring_flag: "yes" | "no" | "installment"; initiation_type: string }> = {
   customer_once: { recurring_flag: "no", initiation_type: "C101" },
   first: { recurring_flag: "yes", initiation_type: "C103" },
@@ -180,6 +187,18 @@ export function fortisTransactionOf(charge: { fortisTransactionId: string | null
 
 const clip = (s: string | undefined, n: number) => (s ? s.slice(0, n) : undefined);
 
+const clamp999 = (n: number) => Math.min(999, Math.max(1, Math.round(n)));
+
+/** installment_counter / installment_total for the kinds whose recurring_flag needs them. */
+function seriesFields(kind: ChargeKind, series?: { number: number; total?: number }): { installment_counter?: number; installment_total?: number } {
+  const flag = FLAGS[kind].recurring_flag;
+  if (flag === "no") return {};
+  const number = clamp999(series?.number ?? (kind === "renewal" ? 2 : 1));
+  if (flag === "yes") return { installment_counter: number };
+  const total = clamp999(Math.max(series?.total ?? number, number));
+  return { installment_counter: number, installment_total: total };
+}
+
 /** transaction_api_id (≤ 64): "rev-" + our reference. */
 function apiId(reference: string): string {
   return `rev-${reference}`.slice(0, 64);
@@ -269,9 +288,10 @@ export const payments = {
   /**
    * Charge a saved card. Approved → the transaction; anything else throws.
    *
-   * - If Fortis refuses the stored-credential flags themselves (412), it's
-   *   sent once more without them (what LunarPay did for years); a 412 means
-   *   nothing was processed.
+   * - If Fortis refuses the flagged request (412 or 422: validation, nothing
+   *   processed), it's sent once more without the flags (what LunarPay did
+   *   for years), so a field Fortis wants and we didn't send never stops a
+   *   payment.
    * - No answer: it's looked up once by its reference; found approved →
    *   success, else PaymentError "unknown" carrying the reference.
    * - A partial approval is voided and reported as a decline (the shortfall
@@ -289,6 +309,12 @@ export const payments = {
      * not given.
      */
     reference?: string;
+    /**
+     * Where this payment sits in its series: `number` (1 = the first
+     * payment) and, for an installment plan, `total`. Defaults: 1 for a
+     * first payment, 2 for a renewal; installments default to 1 of 1.
+     */
+    series?: { number: number; total?: number };
   }): Promise<{ data: ProcessorTxn; reference: string }> {
     const reference = opts.reference ?? newReference();
     const base = {
@@ -300,10 +326,10 @@ export const payments = {
     let t: FortisTransaction;
     try {
       try {
-        t = await fortis.saleByToken({ ...base, ...FLAGS[opts.kind] });
+        t = await fortis.saleByToken({ ...base, ...FLAGS[opts.kind], ...seriesFields(opts.kind, opts.series) });
       } catch (e) {
-        if (!(e instanceof FortisError) || e.status !== 412) throw e;
-        console.warn(`[payments] Fortis refused the stored-credential flags (412: ${e.message}); resending without them`);
+        if (!(e instanceof FortisError) || (e.status !== 412 && e.status !== 422)) throw e;
+        console.warn(`[payments] Fortis refused the flagged sale (${e.status}: ${e.message}); resending without the flags`);
         t = await fortis.saleByToken(base);
       }
     } catch (e) {

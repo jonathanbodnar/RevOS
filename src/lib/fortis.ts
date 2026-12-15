@@ -197,6 +197,8 @@ export const fortis = {
     transaction_api_id?: string;
     recurring_flag?: "yes" | "no" | "installment";
     initiation_type?: string;
+    installment_counter?: number;
+    installment_total?: number;
   }): Promise<FortisTransaction> {
     return (
       await request<{ data: FortisTransaction }>("POST", "transactions/cc/sale/token", {

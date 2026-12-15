@@ -62,6 +62,7 @@ function setup(opts: { subs?: Row[]; schedules?: Row[]; stuck?: Row[]; periodAtt
     return { id: `att-${claims.length}` };
   });
   const attemptUpdate = mock.method(prisma.billingAttempt, "update", async () => ({}));
+  mock.method(prisma.billingAttempt, "count", async () => 0);
   mock.method(prisma.charge, "findUnique", async () => null);
   const chargeCreate = mock.method(prisma.charge, "create", async () => ({ id: "charge-1" }));
   const subUpdate = mock.method(prisma.subscription, "updateMany", async () => ({ count: 1 }));
@@ -89,6 +90,7 @@ test("a due renewal is claimed first, charged once as a renewal, recorded, and m
   assert.equal(sent.kind, "renewal");
   assert.equal(sent.accountVaultId, VAULT);
   assert.equal(sent.reference, "att-1", "the attempt id goes to Fortis so a lost answer can be looked up");
+  assert.deepEqual(sent.series, { number: 2 }, "renewal #2: the first payment was #1");
   assert.equal(m.chargeCreate.mock.calls[0].arguments[0]?.data.description, "Subscription renewal");
   const paidMark = (m.attemptUpdate.mock.calls.at(-1)!.arguments[0] as { data: Row }).data;
   assert.equal(paidMark.status, "paid");

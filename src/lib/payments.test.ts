@@ -26,6 +26,33 @@ test("approved: the renewal goes out with M103 / recurring and our reference", a
   assert.equal(body.recurring_flag, "yes");
   assert.equal(body.transaction_api_id, "rev-att-1");
   assert.equal(body.token_id, VAULT);
+  assert.equal(body.installment_counter, 2, "Fortis requires the series number with recurring_flag yes");
+});
+
+test("first payments, installments and one-offs carry what Fortis requires for their flags", async () => {
+  const send = mock.method(fortis, "saleByToken", async () => sale());
+  const go = (kind: Parameters<typeof payments.charge>[0]["kind"], series?: { number: number; total?: number }) =>
+    payments.charge({ accountVaultId: VAULT, amount: 100, description: "x", kind, series });
+  await go("first");
+  await go("installment", { number: 2, total: 3 });
+  await go("one_off");
+  await go("customer_once");
+  const bodies = send.mock.calls.map((c) => c.arguments[0] as Record<string, unknown>);
+  assert.deepEqual([bodies[0].initiation_type, bodies[0].recurring_flag, bodies[0].installment_counter], ["C103", "yes", 1]);
+  assert.deepEqual([bodies[1].initiation_type, bodies[1].recurring_flag, bodies[1].installment_counter, bodies[1].installment_total], ["M104", "installment", 2, 3]);
+  assert.equal(bodies[2].installment_counter, undefined);
+  assert.equal(bodies[3].installment_counter, undefined);
+});
+
+test("a 422 on the flagged sale (a field Fortis wants) is sent once more without the flags", async () => {
+  let n = 0;
+  const send = mock.method(fortis, "saleByToken", async () => {
+    if (n++ === 0) throw new FortisError("Data Validation Failed.", 422);
+    return sale();
+  });
+  await charge();
+  assert.equal(send.mock.callCount(), 2);
+  assert.equal((send.mock.calls[1].arguments[0] as Record<string, unknown>).recurring_flag, undefined);
 });
 
 test("declined (301) is a decline; 1801 'duplicate' is unknown (an earlier identical charge went through)", async () => {
