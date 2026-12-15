@@ -88,7 +88,14 @@ export function AnomalyQueue({
     act("run");
     const res = await fetch("/api/admin/anomalies/run", { method: "POST" });
     setBusy(null);
-    const d = (await res.json().catch(() => ({}))) as { found?: number; opened?: number; cleared?: number; failed?: string[]; error?: string };
+    const d = (await res.json().catch(() => ({}))) as {
+      found?: number;
+      opened?: number;
+      cleared?: number;
+      failed?: string[];
+      notRun?: string[];
+      error?: string;
+    };
     if (!res.ok) {
       const msg = d.error || "The checks didn't run.";
       setRunNote(msg);
@@ -96,7 +103,7 @@ export function AnomalyQueue({
       return;
     }
     setRunNote(
-      `Found ${d.found ?? 0}: ${d.opened ?? 0} new, ${d.cleared ?? 0} no longer found.${d.failed?.length ? ` These checks failed: ${d.failed.join(", ")}.` : ""}`,
+      `Found ${d.found ?? 0}: ${d.opened ?? 0} new, ${d.cleared ?? 0} no longer found.${d.failed?.length ? ` These checks failed: ${d.failed.join(", ")}.` : ""}${d.notRun?.length ? ` Out of time before: ${d.notRun.join(", ")}.` : ""}`,
     );
     refresh();
   }

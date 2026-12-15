@@ -11,8 +11,9 @@
  *
  * When a patient RevOS marked inactive gets an active plan again (a restart,
  * a new subscription), they're made active again (customer.activate.auto). A
- * patient a person marked inactive stays as they were: any change to isActive
- * by a person clears `autoInactiveAt`.
+ * person's choice sticks: any change to isActive by a person clears
+ * `autoInactiveAt` and stamps `activeSetByPersonAt`, and RevOS only marks that
+ * patient inactive again for a plan that ends after then.
  *
  * It runs right after a person cancels a plan (the cancel routes and cancel
  * requests) and nightly (/api/cron/churn) for everything else: billing's
@@ -23,15 +24,31 @@ import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { loadChurnSettings } from "./settings";
 
-export type InactiveOutcome = "marked" | "has_active_plan" | "no_plans" | "already_inactive" | "not_found" | "disabled";
+export type InactiveOutcome =
+  | "marked"
+  | "has_active_plan"
+  | "no_plans"
+  | "set_by_person"
+  | "unchanged"
+  | "already_inactive"
+  | "not_found"
+  | "disabled";
 
 type Actor = { id: string | null; role: string | null };
 const SYSTEM: Actor = { id: null, role: "SYSTEM" };
 
+/** When a plan ended: a subscription's cancelledAt, else (completed installments) its last update. */
+export const planEndedAt = (p: { cancelledAt?: Date | null; updatedAt: Date }) => p.cancelledAt ?? p.updatedAt;
+
+/** A person set isActive after the last plan ended: leave the patient as they set them. */
+export const personDecidedSince = (activeSetByPersonAt: Date | null | undefined, lastEnded: Date) =>
+  !!activeSetByPersonAt && activeSetByPersonAt.getTime() >= lastEnded.getTime();
+
 /**
  * Mark this patient inactive if they had plans and none is active now.
- * `evenWithoutPlans`: a decided cancel request ends the relationship even for
- * a patient who never got a plan (a Push), so it marks them too.
+ * `evenWithoutPlans`: a decided cancel request ends the relationship now, even
+ * for a patient who never got a plan (a Push) or one a person set active
+ * earlier, so it marks them too.
  */
 export async function markInactiveIfPlansEnded(
   customerId: string,
@@ -42,7 +59,7 @@ export async function markInactiveIfPlansEnded(
   const now = opts.now ?? new Date();
   const customer = await prisma.customer.findUnique({
     where: { id: customerId },
-    select: { id: true, isActive: true, clinicId: true },
+    select: { id: true, isActive: true, clinicId: true, activeSetByPersonAt: true },
   });
   if (!customer) return "not_found";
   if (!customer.isActive) return "already_inactive";
@@ -61,23 +78,27 @@ export async function markInactiveIfPlansEnded(
   if (subs.some((s) => s.status === "active") || schedules.some((s) => s.status === "active")) {
     return "has_active_plan";
   }
+  const ended = [
+    ...subs.map((s) => ({ at: planEndedAt(s), how: s.cancelReason === "auto_failed" ? "failed_card" : s.status })),
+    ...schedules.map((s) => ({ at: planEndedAt(s), how: s.status === "completed" ? "installments_completed" : s.status })),
+  ].sort((a, b) => b.at.getTime() - a.at.getTime());
+  // A decided cancel request ends the relationship now, plan or no plan.
+  const lastEnded = opts.evenWithoutPlans ? now : ended[0]?.at ?? now;
+  if (personDecidedSince(customer.activeSetByPersonAt, lastEnded)) return "set_by_person";
 
-  // The guard is in the UPDATE itself, so a plan created a moment ago still wins.
+  // The guards are in the UPDATE itself, so a plan created (or a person's
+  // choice made) a moment ago still wins.
   const res = await prisma.customer.updateMany({
     where: {
       id: customerId,
       isActive: true,
+      OR: [{ activeSetByPersonAt: null }, { activeSetByPersonAt: { lt: lastEnded } }],
       subscriptions: { none: { status: "active" } },
       schedules: { none: { status: "active" } },
     },
     data: { isActive: false, autoInactiveAt: now },
   });
-  if (res.count === 0) return "has_active_plan";
-
-  const ended = [
-    ...subs.map((s) => ({ at: s.cancelledAt ?? s.updatedAt, how: s.cancelReason === "auto_failed" ? "failed_card" : s.status })),
-    ...schedules.map((s) => ({ at: s.updatedAt, how: s.status === "completed" ? "installments_completed" : s.status })),
-  ].sort((a, b) => b.at.getTime() - a.at.getTime());
+  if (res.count === 0) return "unchanged";
   const actor = opts.actor ?? SYSTEM;
   await logAudit({
     actorId: actor.id,
@@ -149,13 +170,14 @@ export async function runInactivePass(opts: { now: Date; dryRun?: boolean; timeB
   if (!settings.autoInactive && !dryRun) return summary;
 
   const [subs, schedules] = await Promise.all([
-    prisma.subscription.findMany({ select: { customerId: true, status: true } }),
-    prisma.paymentSchedule.findMany({ select: { customerId: true, status: true } }),
+    prisma.subscription.findMany({ select: { customerId: true, status: true, cancelledAt: true, updatedAt: true } }),
+    prisma.paymentSchedule.findMany({ select: { customerId: true, status: true, updatedAt: true } }),
   ]);
-  const plans = new Map<string, { active: boolean }>();
+  const plans = new Map<string, { active: boolean; lastEnded: Date }>();
   for (const p of [...subs, ...schedules]) {
-    const cur = plans.get(p.customerId) ?? { active: false };
+    const cur = plans.get(p.customerId) ?? { active: false, lastEnded: new Date(0) };
     if (p.status === "active") cur.active = true;
+    else if (planEndedAt(p) > cur.lastEnded) cur.lastEnded = planEndedAt(p);
     plans.set(p.customerId, cur);
   }
   const ended = [...plans.entries()].filter(([, p]) => !p.active).map(([id]) => id);
@@ -163,7 +185,10 @@ export async function runInactivePass(opts: { now: Date; dryRun?: boolean; timeB
 
   const [toDeactivate, toReactivate] = await Promise.all([
     ended.length
-      ? prisma.customer.findMany({ where: { id: { in: ended }, isActive: true }, select: { id: true } })
+      ? prisma.customer
+          .findMany({ where: { id: { in: ended }, isActive: true }, select: { id: true, activeSetByPersonAt: true } })
+          // Someone set them active after their last plan ended: leave them.
+          .then((rows) => rows.filter((c) => !personDecidedSince(c.activeSetByPersonAt, plans.get(c.id)!.lastEnded)))
       : Promise.resolve([] as { id: string }[]),
     live.length
       ? prisma.customer.findMany({

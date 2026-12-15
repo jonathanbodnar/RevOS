@@ -34,10 +34,18 @@ export async function POST(
       metadata: { processor: sub.processor },
     });
     // Their last plan ended: the patient goes inactive (src/lib/churn/inactive).
-    const inactive = await markInactiveIfPlansEnded(sub.customerId, {
-      trigger: "subscription.cancel",
-      actor: { id: session.user.id, role: session.user.originalRole },
-    });
+    // Billing has already stopped, so a failure here never fails the cancel;
+    // the nightly pass picks it up.
+    let inactive: string;
+    try {
+      inactive = await markInactiveIfPlansEnded(sub.customerId, {
+        trigger: "subscription.cancel",
+        actor: { id: session.user.id, role: session.user.originalRole },
+      });
+    } catch (e) {
+      console.error("[churn] marking inactive after a cancel failed", e);
+      inactive = "error";
+    }
     return NextResponse.json({ ok: true, inactive });
   } catch (e) {
     const status = 500;

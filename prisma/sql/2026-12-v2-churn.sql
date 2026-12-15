@@ -4,19 +4,25 @@
 --
 -- Run this ONCE on each database (Dev, then production) BEFORE the branch is
 -- deployed there (Prisma selects every column, so the code fails without it).
--- It only ADDS things: 1 nullable column on "Customer" ("autoInactiveAt"),
--- 4 tables ("CancellationRequest", "CancellationImport", "Anomaly",
--- "ChurnSettings"), their indexes and 2 foreign keys. Nothing is dropped,
--- renamed or changed, and no existing row is touched. It runs as one
--- transaction: if any line fails, nothing is applied.
+-- It only ADDS things: 2 nullable columns on "Customer" ("autoInactiveAt",
+-- "activeSetByPersonAt"), 4 tables ("CancellationRequest",
+-- "CancellationImport", "Anomaly", "ChurnSettings"), their indexes and 2
+-- foreign keys. Nothing is dropped, renamed or changed, and no existing row
+-- is touched. It runs as one transaction: if any line fails, nothing is
+-- applied. If a lock can't be had within 5 seconds it stops (nothing
+-- applied); run it again when the app is quieter.
 --
--- Generated with `prisma migrate diff` from main's schema (61d799b) to this
--- branch's schema.
+-- Generated with `prisma migrate diff` from main's schema to this branch's
+-- schema.
 
 BEGIN;
 
+-- Give up rather than queue behind a long-running query (and block the app).
+SET LOCAL lock_timeout = '5s';
+
 -- AlterTable
-ALTER TABLE "Customer" ADD COLUMN     "autoInactiveAt" TIMESTAMP(3);
+ALTER TABLE "Customer" ADD COLUMN     "activeSetByPersonAt" TIMESTAMP(3),
+ADD COLUMN     "autoInactiveAt" TIMESTAMP(3);
 
 -- CreateTable
 CREATE TABLE "CancellationRequest" (
@@ -145,6 +151,6 @@ ALTER TABLE "CancellationRequest" ADD CONSTRAINT "CancellationRequest_customerId
 
 COMMIT;
 
--- Check (should list 4 tables and 1 column):
+-- Check (should list 4 tables and 2 columns):
 -- SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('CancellationRequest', 'CancellationImport', 'Anomaly', 'ChurnSettings');
--- SELECT column_name FROM information_schema.columns WHERE table_name = 'Customer' AND column_name = 'autoInactiveAt';
+-- SELECT column_name FROM information_schema.columns WHERE table_name = 'Customer' AND column_name IN ('autoInactiveAt', 'activeSetByPersonAt');

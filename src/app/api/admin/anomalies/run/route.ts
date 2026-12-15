@@ -17,5 +17,5 @@ export async function POST() {
     action: "anomaly.run",
     metadata: { ...summary, via: "page" },
   });
-  return NextResponse.json({ ok: summary.failed.length === 0, ...summary });
+  return NextResponse.json({ ok: summary.failed.length === 0 && summary.notRun.length === 0, ...summary });
 }

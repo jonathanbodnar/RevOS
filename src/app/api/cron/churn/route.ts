@@ -34,7 +34,8 @@ export async function GET(req: Request) {
   if (step === "anomalies") {
     const summary = await runAnomalyChecks(now);
     await logAudit({ actorId: null, actorRole: "CRON", action: "churn.cron.anomalies", metadata: { ...summary } });
-    return NextResponse.json({ ok: summary.failed.length === 0, step, ...summary });
+    // A failed or unrun check fails the workflow, so someone hears about it.
+    return NextResponse.json({ ok: summary.failed.length === 0 && summary.notRun.length === 0, step, ...summary });
   }
   return NextResponse.json({ ok: false, error: "step must be inactive or anomalies" }, { status: 400 });
 }

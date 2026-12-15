@@ -75,6 +75,20 @@ test("matching a name: first + last (or last initial, or 'Last, First'); the sal
   assert.deepEqual(matchPatient({ name: "Sam Sample", saleDay: "2026-09-11", downPaymentCents: 125050 }, patients), { ok: true, id: "p2" });
   assert.deepEqual(matchPatient({ name: "Sam Sample", saleDay: null, downPaymentCents: null }, patients), { ok: false, why: "several" });
   assert.deepEqual(matchPatient({ name: "Nobody Here", saleDay: null, downPaymentCents: null }, patients), { ok: false, why: "none" });
+  // A whole last name must match whole; only an initial matches by prefix.
+  const smiths = [{ id: "p4", firstName: "Jo", lastName: "Smithson", charges: [] }];
+  assert.deepEqual(matchPatient({ name: "Jo Smith", saleDay: null, downPaymentCents: null }, smiths), { ok: false, why: "none" });
+  assert.deepEqual(matchPatient({ name: "Jo S.", saleDay: null, downPaymentCents: null }, smiths), { ok: true, id: "p4" });
+});
+
+test("a row with no date anywhere goes to the report as needing one, not to this month", async () => {
+  setup();
+  const undated: CancelledRow = { row: 9, name: "Sam Sample", saleDay: null, downPaymentCents: null, reason: "Cancellation", writtenOn: null, accounting: "" };
+  db.tables.subscription.length = 0;
+  const out = await importCancelledRows({ clinicId: "clinic-1", fileName: null, rows: [undated], commit: true, actor, now: NOW });
+  assert.deepEqual([out.created, out.skipped], [0, 1]);
+  assert.equal(out.report[0].result, "needs_date");
+  assert.equal(db.rows("cancellationRequest").length, 0);
 });
 
 function setup() {

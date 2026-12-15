@@ -208,6 +208,9 @@ model Customer {
   // (src/lib/churn/inactive.ts); cleared when anyone changes isActive. Only
   // these patients are made active again automatically by a new plan.
   autoInactiveAt DateTime?
+  // When a person last set isActive (either way). RevOS doesn't mark the
+  // patient inactive again for plans that ended before then.
+  activeSetByPersonAt DateTime?
 
   // Date the customer signed onto the program — anchors the weekly program
   // chart (week 1 = signed week). Falls back to first paid charge when unset.

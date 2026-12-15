@@ -94,8 +94,54 @@ test("a plan that turns active between the check and the write keeps the patient
     db.tables.subscription.push(sub("s2", "c1", "active"));
     return rows;
   });
-  assert.equal(await markInactiveIfPlansEnded("c1", { trigger: "t", now: NOW }), "has_active_plan");
+  assert.equal(await markInactiveIfPlansEnded("c1", { trigger: "t", now: NOW }), "unchanged");
   assert.equal(db.rows("customer", { id: "c1" })[0].isActive, true);
+});
+
+test("a person marking someone active sticks: the nightly pass leaves them until a later plan ends", async () => {
+  setup({
+    // Plan ended Jan 10; Lisa set them active again by hand on Jan 15.
+    customer: [customer("kept", { activeSetByPersonAt: new Date("2027-01-15T00:00:00Z") })],
+    subscription: [sub("s1", "kept", "cancelled")],
+  });
+  assert.equal((await runInactivePass({ now: NOW, dryRun: true })).toDeactivate, 0);
+  const pass = await runInactivePass({ now: NOW });
+  assert.equal(pass.deactivated, 0);
+  assert.equal(await markInactiveIfPlansEnded("kept", { trigger: "t", now: NOW }), "set_by_person");
+  assert.equal(db.rows("customer", { id: "kept" })[0].isActive, true);
+  assert.equal(guardCalls.length, 0, "nothing even tried to write");
+
+  // A newer plan that ends after her choice marks them again.
+  db.tables.subscription.push(sub("s2", "kept", "cancelled", { cancelledAt: new Date("2027-01-18T00:00:00Z") }));
+  const later = await runInactivePass({ now: NOW });
+  assert.equal(later.deactivated, 1);
+  assert.equal(db.rows("customer", { id: "kept" })[0].isActive, false);
+  assert.deepEqual(guardCalls.at(-1)?.OR, [
+    { activeSetByPersonAt: null },
+    { activeSetByPersonAt: { lt: new Date("2027-01-18T00:00:00Z") } },
+  ]);
+});
+
+test("the guarded update refuses when a person set them active between the read and the write", async () => {
+  setup({ customer: [customer("c1")], subscription: [sub("s1", "c1", "cancelled")] });
+  const subs = Reflect.get(prisma, "subscription") as { findMany: (a: unknown) => Promise<Row[]> };
+  const read = subs.findMany;
+  Reflect.set(subs, "findMany", async (a: unknown) => {
+    const rows = await read(a);
+    // A new row object, so the copy already read stays as it was.
+    db.tables.customer[0] = { ...db.tables.customer[0], activeSetByPersonAt: new Date("2027-01-19T00:00:00Z") };
+    return rows;
+  });
+  assert.equal(await markInactiveIfPlansEnded("c1", { trigger: "t", now: NOW }), "unchanged");
+  assert.equal(db.rows("customer", { id: "c1" })[0].isActive, true);
+});
+
+test("a decided cancel request still marks someone a person set active earlier", async () => {
+  setup({
+    customer: [customer("c1", { activeSetByPersonAt: new Date("2027-01-15T00:00:00Z") })],
+    subscription: [sub("s1", "c1", "cancelled")],
+  });
+  assert.equal(await markInactiveIfPlansEnded("c1", { trigger: "cancel_request", now: NOW, evenWithoutPlans: true }), "marked");
 });
 
 test("the setting turns it off", async () => {

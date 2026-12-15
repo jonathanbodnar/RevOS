@@ -76,9 +76,11 @@ export async function PATCH(
       ...(d.lastName !== undefined ? { lastName: d.lastName } : {}),
       ...(d.email !== undefined ? { email: d.email } : {}),
       ...(d.phone !== undefined ? { phone: storablePhone(d.phone) } : {}),
-      // A person decided: RevOS stops flipping this patient on its own
-      // (src/lib/churn/inactive.ts).
-      ...(d.isActive !== undefined ? { isActive: d.isActive, autoInactiveAt: null } : {}),
+      // A person decided: RevOS won't mark them inactive again for plans that
+      // ended before now (src/lib/churn/inactive.ts).
+      ...(d.isActive !== undefined
+        ? { isActive: d.isActive, autoInactiveAt: null, activeSetByPersonAt: new Date() }
+        : {}),
     },
   });
 

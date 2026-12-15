@@ -192,9 +192,39 @@ test("a decision needs a refund choice (and an amount for a partial one), and on
   const partial = await decideCancelRequest(res.id, { outcome: "cancelled", plans: [], refundDecision: "partial", refundCents: null }, staff, NOW);
   assert.equal(!partial.ok && partial.status, 400);
   assert.equal(db.rows("subscription", { id: "s1" })[0].status, "active");
-  assert.ok((await decideCancelRequest(res.id, { outcome: "cancelled", plans: [], refundDecision: "full", refundCents: null }, staff, NOW)).ok);
+  // Cancelling with no plan picked while billing runs is refused (that's Keep).
+  const nothingPicked = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:not-theirs"], refundDecision: "full", refundCents: null }, staff, NOW);
+  assert.equal(!nothingPicked.ok && nothingPicked.status, 400);
+  assert.equal(db.rows("cancellationRequest")[0].status, "open");
+  assert.ok((await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1", "schedule:p1"], refundDecision: "full", refundCents: null }, staff, NOW)).ok);
   const twice = await decideCancelRequest(res.id, { outcome: "kept", plans: [], refundDecision: null, refundCents: null }, staff, NOW);
   assert.equal(!twice.ok && twice.status, 409);
+});
+
+test("a patient with no plan left can be cancelled with nothing picked (a Push)", async () => {
+  setup({ subscription: [], paymentSchedule: [] });
+  const res = await forward();
+  assert.ok(res.ok);
+  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: [], refundDecision: "none", refundCents: null }, staff, NOW);
+  assert.ok(out.ok);
+  assert.equal(out.inactive, "marked");
+});
+
+test("two people deciding at once: the second gets a 409 and changes nothing", async () => {
+  setup();
+  const res = await forward();
+  assert.ok(res.ok);
+  // Someone else decides it between this decision's read and its write.
+  const requests = Reflect.get(prisma, "cancellationRequest") as { findUnique: (a: unknown) => Promise<Row | null> };
+  const read = requests.findUnique;
+  Reflect.set(requests, "findUnique", async (a: unknown) => {
+    const row = await read(a);
+    db.tables.cancellationRequest[0] = { ...db.tables.cancellationRequest[0], status: "closed", outcome: "kept" };
+    return row;
+  });
+  const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "full", refundCents: null }, staff, NOW);
+  assert.equal(!out.ok && out.status, 409);
+  assert.equal(db.rows("cancellationRequest")[0].outcome, "kept", "the other decision stands");
 });
 
 test("if billing won't stop for a plan, the request stays open and says so", async () => {

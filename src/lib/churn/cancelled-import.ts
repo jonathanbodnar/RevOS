@@ -99,8 +99,9 @@ export function matchPatient(row: Pick<CancelledRow, "name" | "saleDay" | "downP
     return want.last && last === want.last.replace(/ /g, "");
   });
   let found = exact;
-  if (!found.length && want.last) {
-    // "Jane D" or "Jane D." in the sheet: the last name starts with what's there.
+  if (!found.length && want.last.length === 1) {
+    // Only an initial in the sheet ("Jane D" or "Jane D."): the last name
+    // starts with it. A whole last name must match whole ("Smith" isn't "Smithson").
     found = firstMatches.filter((p) => nameKey(p.lastName ?? "").replace(/ /g, "").startsWith(want.last));
   }
   if (!found.length) return { ok: false, why: "none" };
@@ -131,7 +132,7 @@ export function importKeyFor(clinicId: string, row: Pick<CancelledRow, "name" | 
 
 export type ReportLine = {
   row: number;
-  result: "created" | "updated" | "skipped" | "unmatched" | "ambiguous";
+  result: "created" | "updated" | "skipped" | "unmatched" | "ambiguous" | "needs_date";
   notes: string[];
 };
 export type ImportResult = {
@@ -247,8 +248,18 @@ export async function importCancelledRows(input: {
       notes.push("A plan is still active in RevOS.");
     }
     const written = day(row.writtenOn);
+    const when = written ?? ended?.cancelledAt ?? day(row.saleDay);
+    if (!when) {
+      // Dating it today would count it as this month's churn.
+      result.skipped++;
+      result.report.push({
+        row: row.row,
+        result: "needs_date",
+        notes: ["No Date or In writing? date, and no ended plan in RevOS. Add a date and import again."],
+      });
+      continue;
+    }
     if (!written) notes.push("No written-notice date.");
-    const when = written ?? ended?.cancelledAt ?? day(row.saleDay) ?? now;
 
     const prior = existingByKey.get(key);
     if (prior) {

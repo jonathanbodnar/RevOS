@@ -12,6 +12,11 @@ on:
     - cron: "0 11 * * *" # 11:00 UTC (5 AM Central): after billing (02:00) and reconcile (08:00)
   workflow_dispatch: {}
 
+# One run at a time; a manual run waits for the nightly one instead of overlapping it.
+concurrency:
+  group: churn-nightly
+  cancel-in-progress: false
+
 jobs:
   churn:
     runs-on: ubuntu-latest
@@ -19,16 +24,23 @@ jobs:
       - name: Mark patients inactive whose plans ended
         run: |
           set -euo pipefail
+          more=true
           for i in $(seq 1 10); do
             resp=$(curl -fsS --max-time 90 \
               -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
               "https://revosportal.com/api/cron/churn?step=inactive")
             echo "$resp"
             echo "$resp" | grep -q '"ok":true'
-            echo "$resp" | grep -q '"more":true' || break
+            if ! echo "$resp" | grep -q '"more":true'; then more=false; break; fi
           done
+          if [ "$more" = true ]; then
+            echo "Still more patients to go after 10 calls; failing so someone looks."
+            exit 1
+          fi
 
+      # Runs even when the step above failed: the anomaly queue is still worth having.
       - name: Run the anomaly checks
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           resp=$(curl -fsS --max-time 90 \

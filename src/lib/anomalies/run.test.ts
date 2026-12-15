@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { prisma } from "../prisma";
 import { isolatePrisma } from "../test-helpers/prisma";
 import { memoryDb, type MemoryDb } from "../test-helpers/memory-db";
 import { anomalyKey, runAnomalyChecks } from "./run";
@@ -91,6 +92,38 @@ test("a snoozed item stays snoozed while it's still found; a failing check leave
   const run = await runAnomalyChecks(day(22), checks);
   assert.deepEqual(run.failed, ["k"]);
   assert.equal(status()["customer:c1"], "snoozed", "not cleared because its check didn't run");
+});
+
+test("checks the time budget leaves unrun are reported and their items left alone", async () => {
+  const slow: AnomalyCheck = {
+    kind: "slow",
+    label: "Slow",
+    run: async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return [];
+    },
+  };
+  await runAnomalyChecks(day(20), [check(() => [item("c1", undefined, { kind: "late" })], "late")]);
+  assert.equal(db.rows("anomaly")[0].status, "open");
+  // The slow check uses up the budget; "late" isn't run, so its item isn't cleared.
+  const run = await runAnomalyChecks(day(21), [slow, check(() => [], "late")], { timeBudgetMs: 10 });
+  assert.deepEqual(run.notRun, ["late"]);
+  assert.equal(db.rows("anomaly")[0].status, "open");
+});
+
+test("a resolve made while a run is going stands", async () => {
+  await runAnomalyChecks(day(20), [check(() => [item("c1")])]);
+  // The run reads the item as open, then someone resolves it before the run clears it.
+  const anomalies = Reflect.get(prisma, "anomaly") as { findMany: (a: unknown) => Promise<Record<string, unknown>[]> };
+  const read = anomalies.findMany;
+  Reflect.set(anomalies, "findMany", async (a: unknown) => {
+    const rows = (await read(a)).map((r) => ({ ...r }));
+    db.rows("anomaly")[0].status = "resolved";
+    return rows;
+  });
+  const run = await runAnomalyChecks(day(21), [check(() => [])]);
+  assert.equal(run.cleared, 0);
+  assert.equal(db.rows("anomaly")[0].status, "resolved");
 });
 
 test("items with another check's kind are ignored", async () => {

@@ -136,6 +136,12 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Cancel requests cascade-delete too; losing an open one would leave the
+    // patient billed with nobody deciding it.
+    await tx.cancellationRequest.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
 
     // Carry over attribution / notes / contact gaps from the duplicate.
     await tx.customer.update({

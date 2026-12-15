@@ -28,6 +28,7 @@ const RESULT_LABEL: Record<string, string> = {
   skipped: "Already there",
   unmatched: "No patient found",
   ambiguous: "Several patients match",
+  needs_date: "Needs a date",
 };
 
 const act = (detail: string, target?: string) => trackEvent("ui.admin_churn_import.action", { detail, target });
@@ -206,7 +207,7 @@ export function CancelledImport({ clinics, past }: { clinics: { id: string; name
                 {result.report.map((l) => (
                   <tr key={l.row}>
                     <td>{l.row}</td>
-                    <td className={l.result === "unmatched" || l.result === "ambiguous" ? "text-amber-700" : ""}>
+                    <td className={l.result === "unmatched" || l.result === "ambiguous" || l.result === "needs_date" ? "text-amber-700" : ""}>
                       {done && l.result === "created" ? "Added" : RESULT_LABEL[l.result] ?? l.result}
                     </td>
                     <td className="text-xs text-slate-600">{l.notes.join(" ") || "—"}</td>

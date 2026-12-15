@@ -28,6 +28,7 @@ import {
   type CancelChannel,
   type CancelReason,
   type Outcome,
+  type PlanRef,
   type RefundDecision,
   type RequestStatus,
 } from "./vocab";
@@ -37,6 +38,9 @@ type Failure = { ok: false; status: number; error: string; requestId?: string };
 type Ok<T> = { ok: true } & T;
 
 const isUndecided = (s: string) => (UNDECIDED as readonly string[]).includes(s);
+/** Writes that decide a request only land while it's still undecided. */
+const stillUndecided = (id: string) => ({ id, status: { in: [...UNDECIDED] } });
+const LOST_RACE: Failure = { ok: false, status: 409, error: "Someone else decided this request just now. Reload to see it." };
 
 /** One dated line for the notes ("12/15: …"), appended to what's there. */
 function appendNote(stored: string | null, line: string, day: string): string | null {
@@ -252,8 +256,8 @@ export async function decideCancelRequest(
   const notice = input.writtenNoticeOn !== undefined ? { writtenNoticeOn: input.writtenNoticeOn } : {};
 
   if (input.outcome === "kept") {
-    await prisma.cancellationRequest.update({
-      where: { id },
+    const kept = await prisma.cancellationRequest.updateMany({
+      where: stillUndecided(id),
       data: {
         ...notice,
         notes,
@@ -266,6 +270,7 @@ export async function decideCancelRequest(
         closedAt: now,
       },
     });
+    if (kept.count === 0) return LOST_RACE;
     await logAudit({
       actorId: actor.id,
       actorRole: actor.role,
@@ -287,13 +292,18 @@ export async function decideCancelRequest(
     prisma.subscription.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
     prisma.paymentSchedule.findMany({ where: { customerId: req.customerId, status: "active" }, select: { id: true, processor: true } }),
   ]);
+  // Only this patient's plans that are still active count.
+  const picked = [...new Set(input.plans)]
+    .map(parsePlanRef)
+    .filter((p): p is NonNullable<typeof p> => !!p)
+    .map((p) => ({ ref: p, plan: (p.kind === "subscription" ? subs : schedules).find((x) => x.id === p.id) }))
+    .filter((x): x is { ref: PlanRef; plan: { id: string; processor: string } } => !!x.plan);
+  if (!picked.length && subs.length + schedules.length > 0) {
+    return { ok: false, status: 400, error: "Pick the plans to stop. To leave billing running, choose Keep." };
+  }
   const done: string[] = [];
   const errors: string[] = [];
-  for (const ref of new Set(input.plans)) {
-    const p = parsePlanRef(ref);
-    if (!p) continue;
-    const plan = (p.kind === "subscription" ? subs : schedules).find((x) => x.id === p.id);
-    if (!plan) continue; // not this patient's, or already ended
+  for (const { ref: p, plan } of picked) {
     try {
       if (p.kind === "subscription") await cancelSubscriptionBilling(plan);
       else await cancelScheduleBilling(plan);
@@ -314,7 +324,7 @@ export async function decideCancelRequest(
   const cancelledPlans = [...new Set([...req.cancelledPlans, ...done])];
 
   if (errors.length) {
-    await prisma.cancellationRequest.update({ where: { id }, data: { cancelledPlans, notes, ...notice } });
+    await prisma.cancellationRequest.updateMany({ where: stillUndecided(id), data: { cancelledPlans, notes, ...notice } });
     await logAudit({
       actorId: actor.id,
       actorRole: actor.role,
@@ -332,8 +342,9 @@ export async function decideCancelRequest(
   }
 
   const status: RequestStatus = input.refundDecision === "none" ? "closed" : "decided";
-  await prisma.cancellationRequest.update({
-    where: { id },
+  // Only if nobody decided it meanwhile (the plans stopped either way).
+  const saved = await prisma.cancellationRequest.updateMany({
+    where: stillUndecided(id),
     data: {
       ...notice,
       notes,
@@ -347,12 +358,19 @@ export async function decideCancelRequest(
       closedAt: status === "closed" ? now : null,
     },
   });
-  const inactive = await markInactiveIfPlansEnded(req.customerId, {
-    trigger: "cancel_request",
-    now,
-    actor,
-    evenWithoutPlans: true,
-  });
+  if (saved.count === 0) return LOST_RACE;
+  // Billing has stopped; a failure here is left to the nightly pass.
+  let inactive: InactiveOutcome | null = null;
+  try {
+    inactive = await markInactiveIfPlansEnded(req.customerId, {
+      trigger: "cancel_request",
+      now,
+      actor,
+      evenWithoutPlans: true,
+    });
+  } catch (e) {
+    console.error("[churn] marking inactive after a decision failed", e);
+  }
   await logAudit({
     actorId: actor.id,
     actorRole: actor.role,
@@ -376,7 +394,11 @@ export async function closeCancelRequest(id: string, actor: Actor, now: Date): P
   const req = await prisma.cancellationRequest.findUnique({ where: { id } });
   if (!req) return { ok: false, status: 404, error: "Cancel request not found." };
   if (req.status !== "decided") return { ok: false, status: 409, error: "Only a decided request can be closed." };
-  await prisma.cancellationRequest.update({ where: { id }, data: { status: "closed", closedAt: now } });
+  const closed = await prisma.cancellationRequest.updateMany({
+    where: { id, status: "decided" },
+    data: { status: "closed", closedAt: now },
+  });
+  if (closed.count === 0) return { ok: false, status: 409, error: "Someone else closed this request just now." };
   await logAudit({
     actorId: actor.id,
     actorRole: actor.role,
