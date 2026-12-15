@@ -322,6 +322,50 @@ test("setup stops at a bad key: nothing else changes", () => {
   assert.ok(e.alerts[0].includes("doesn't look like a RevOS sync key"));
 });
 
+test("the contacts tab is found below title rows, with headers like Phone # and Lead Status", () => {
+  const master = new FakeSheet("MASTER", 3, [
+    ["Call list"],
+    [],
+    ["Total", 0],
+    [],
+    [],
+    ["Last name", "First name", "Phone #", "Lead Status", "Notes"],
+    ["Test", "Ana", "555-010-0101", "Attempt 1", ""],
+  ]);
+  const sheets = [new FakeSheet("Status ", 1, [["Status"], ["Attempt 1"]]), master];
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api);
+  e.fns.revosConnect();
+  assert.ok(e.alerts[0].includes("Connected to"), e.alerts[0]);
+  assert.deepEqual(master.row(6), ["Last name", "First name", "Phone #", "Lead Status", "Notes", "Appointment", "Call back", "RevOS ID", "RevOS edited"]);
+  e.fns.revosSyncNow();
+  const sent = revos.pushes.at(-1)!.rows[0];
+  assert.deepEqual(sent.phones, ["555-010-0101"]);
+  assert.equal(sent.status, "Attempt 1");
+  assert.equal(sent.row, 7);
+});
+
+test("no contacts tab: the error says what each tab's top looks like, never a row of contact details", () => {
+  const sheets = [
+    new FakeSheet("Status ", 1, [["Status"], ["Attempt 1"]]),
+    new FakeSheet("MASTER", 2, [["Name", "Number", "Result"]]),
+    new FakeSheet("Data", 3, [["Ana Test", "ana@example.com", "555-010-0101"]]),
+    new FakeSheet("Blank", 4),
+  ];
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api);
+  e.fns.revosConnect();
+  const msg = e.alerts[0];
+  assert.match(msg, /couldn't find the contacts tab/);
+  assert.match(msg, /"MASTER": row 1 has Name \| Number \| Result \(no phone column, no Status column\)/);
+  assert.match(msg, /"Data": row 1 looks like contact details/);
+  assert.match(msg, /"Blank": empty/);
+  assert.match(msg, /"Status ": skipped/);
+  assert.ok(!msg.includes("ana@example.com") && !msg.includes("555-010-0101") && !msg.includes("Ana Test"), "no contact details in the message");
+  assert.equal(e.props.get("REVOS_KEY"), undefined, "the key isn't kept when connecting fails");
+  assert.deepEqual(revos.events, ["error:no_tab"], "the failure is reported (a code only)");
+});
+
 test("a bad key is refused before anything is saved", () => {
   const e = env(stMarys([]), fakeRevos().api, { promptKey: "not-a-key" });
   e.fns.revosConnect();
