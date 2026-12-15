@@ -426,7 +426,8 @@ test("unanswered texts: a patient texted and nobody answered within a business d
   assert.equal((await check.run(new Date("2026-12-14T15:00:00Z"))).length, 0, "Monday 9 AM: still within a business day");
   const items = await check.run(new Date("2026-12-14T17:00:00Z"));
   assert.equal(items.length, 1);
-  assert.deepEqual([items[0].customerId, items[0].clinicId, items[0].title], ["cust-1", "clinic-a", "Pat Doe texted and nobody answered"]);
+  assert.deepEqual([items[0].customerId, items[0].clinicId, items[0].title, items[0].href], ["cust-1", "clinic-a", "Texted and nobody answered", "/clinic/customers/cust-1"]);
+  assert.ok(!/Pat|Doe/.test(items[0].title + items[0].detail), "no names: the queue shows the patient");
   assert.ok(!items[0].detail.includes("payment date"), "never what they wrote");
   // A person texted them back: answered.
   db.tables.smsMessage.push({ id: "out-1", direction: "out", kind: "test", purpose: "test", phone: PAT, body: "", status: "sent", sentById: "staff-1", createdAt: new Date("2026-12-11T18:00:00Z") });

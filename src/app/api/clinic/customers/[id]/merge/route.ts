@@ -136,6 +136,24 @@ export async function POST(
       where: { customerId: source.id },
       data: { customerId: primary.id },
     });
+    // Cancel requests cascade-delete too; losing an open one would leave the
+    // patient billed with nobody deciding it.
+    await tx.cancellationRequest.updateMany({
+      where: { customerId: source.id },
+      data: { customerId: primary.id },
+    });
+    // The flows (src/lib/flows/): texts, done steps and fees follow the
+    // patient, so nothing is sent twice or left pointing nowhere. The
+    // duplicate's running card-request / win-back steps stop (the kept
+    // patient is enrolled afresh if they still apply; moving them could clash
+    // with the kept patient's own).
+    await tx.smsMessage.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.flowEvent.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.noShowFee.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
+    await tx.flowEnrollment.updateMany({
+      where: { customerId: source.id, status: "active" },
+      data: { status: "stopped", stopReason: "merged", nextAt: null },
+    });
 
     // Carry over attribution / notes / contact gaps from the duplicate.
     await tx.customer.update({

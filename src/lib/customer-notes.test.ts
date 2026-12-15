@@ -192,3 +192,70 @@ test("merging a duplicate profile moves its notes onto the profile that's kept, 
   assert.deepEqual(notesMove, { where: { customerId: "duplicate" }, data: { customerId: "kept" } });
   assert.ok(calls.indexOf("customerNote.updateMany") < calls.indexOf("customer.delete"));
 });
+
+test("merging a duplicate profile moves its cancel requests onto the profile that's kept, before deleting it", async () => {
+  signIn(superAdmin);
+  mock.method(prisma.customer, "findFirst", async (args: { where: { id: string } }) => ({
+    id: args.where.id,
+    paymentNotes: null,
+    implementorId: null,
+    email: null,
+    phone: null,
+    firstName: "Maria",
+    lastName: "Lopez",
+  }));
+  mock.method(prisma.paymentMethod, "count", async () => 0);
+  const calls: string[] = [];
+  let requestsMove: unknown;
+  const tx = new Proxy({}, {
+    get: (_t, model: string) =>
+      new Proxy({}, {
+        get: (_m, op: string) => async (args: unknown) => {
+          calls.push(`${model}.${op}`);
+          if (model === "cancellationRequest") requestsMove = args;
+          return {};
+        },
+      }),
+  });
+  mock.method(prisma, "$transaction", async (callback: (client: unknown) => unknown) => callback(tx));
+
+  const res = await mergeCustomer(post({ sourceCustomerId: "duplicate" }), addCtx("kept"));
+  assert.equal(res?.status, 200);
+  assert.deepEqual(requestsMove, { where: { customerId: "duplicate" }, data: { customerId: "kept" } });
+  assert.ok(calls.indexOf("cancellationRequest.updateMany") < calls.indexOf("customer.delete"));
+});
+
+test("merging a duplicate profile moves its texts, flow steps and fees to the kept profile, and stops its running flows", async () => {
+  signIn(superAdmin);
+  mock.method(prisma.customer, "findFirst", async (args: { where: { id: string } }) => ({
+    id: args.where.id,
+    paymentNotes: null,
+    implementorId: null,
+    email: null,
+    phone: null,
+    firstName: "Maria",
+    lastName: "Lopez",
+  }));
+  mock.method(prisma.paymentMethod, "count", async () => 0);
+  const calls: string[] = [];
+  const moves: Record<string, unknown> = {};
+  const tx = new Proxy({}, {
+    get: (_t, model: string) =>
+      new Proxy({}, {
+        get: (_m, op: string) => async (args: unknown) => {
+          calls.push(`${model}.${op}`);
+          if (["smsMessage", "flowEvent", "noShowFee", "flowEnrollment"].includes(model)) moves[model] = args;
+          return {};
+        },
+      }),
+  });
+  mock.method(prisma, "$transaction", async (callback: (client: unknown) => unknown) => callback(tx));
+
+  const res = await mergeCustomer(post({ sourceCustomerId: "duplicate" }), addCtx("kept"));
+  assert.equal(res?.status, 200);
+  for (const model of ["smsMessage", "flowEvent", "noShowFee"]) {
+    assert.deepEqual(moves[model], { where: { customerId: "duplicate" }, data: { customerId: "kept" } }, model);
+    assert.ok(calls.indexOf(`${model}.updateMany`) < calls.indexOf("customer.delete"), model);
+  }
+  assert.deepEqual(moves.flowEnrollment, { where: { customerId: "duplicate", status: "active" }, data: { status: "stopped", stopReason: "merged", nextAt: null } });
+});

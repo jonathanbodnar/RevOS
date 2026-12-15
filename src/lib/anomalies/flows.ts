@@ -48,20 +48,17 @@ async function unansweredTexts(now: Date): Promise<AnomalyItem[]> {
       m.leadId ? prisma.leadActivity.count({ where: { leadId: m.leadId, userId: { not: null }, at: { gt: m.createdAt } } }) : Promise.resolve(0),
     ]);
     if (staffText || deskTouch) continue;
-    const who = m.customerId
-      ? await prisma.customer.findUnique({ where: { id: m.customerId }, select: { firstName: true, lastName: true } })
-      : m.leadId
-        ? await prisma.lead.findUnique({ where: { id: m.leadId }, select: { firstName: true, lastName: true } })
-        : null;
-    const name = [who?.firstName, who?.lastName].filter(Boolean).join(" ") || formatPhone(m.phone);
+    // No names here: the queue shows the patient. A lead with no patient record
+    // keeps a masked number so its row can be told apart.
+    const who = m.customerId ? "" : ` (number ending ${formatPhone(m.phone).slice(-4)})`;
     items.push({
       kind: "unanswered_text",
       clinicId: m.clinicId,
       customerId: m.customerId,
-      title: `${name} texted and nobody answered`,
+      title: `Texted and nobody answered${who}`,
       detail: `They texted on ${shortDate(m.createdAt, zone)}. Nobody replied or called within a business day.`,
       since: m.createdAt,
-      href: m.leadId && m.clinicId ? `/call-center/${m.clinicId}?open=${m.leadId}` : m.customerId ? `/clinic/customers/${m.customerId}` : "/admin/flows",
+      href: m.customerId ? `/clinic/customers/${m.customerId}` : m.leadId && m.clinicId ? `/call-center/${m.clinicId}?open=${m.leadId}` : "/admin/flows",
     });
   }
   return items;
