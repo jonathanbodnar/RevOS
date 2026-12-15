@@ -23,16 +23,16 @@ import { payments, PaymentError } from "@/lib/payments";
 export type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
 
 /**
- * Declined renewals: JB's retry ladder (set for Aligned, Dec 11 2026; the
- * default for Premier until he says otherwise). A declined renewal is tried
- * again this many days after its ORIGINAL due date, for the same period: due
- * day, +3, +7, +14. If the last try is declined too, the subscription is
+ * Declined renewals: JB's retry ladder, the same as Aligned's (set Dec 11
+ * 2026; the +30 try added Dec 15). A declined renewal is tried again this
+ * many days after its ORIGINAL due date, for the same period: due day, +3,
+ * +7, +14, +30. If the last try is declined too, the subscription is
  * cancelled (auto_failed). Each decline is a failed Charge row + alert
  * (collections). A paid try resets the count and moves on one period from the
  * original due date. Subscriptions people cancelled themselves are never
  * touched. Installments aren't retried (LunarPay didn't either).
  */
-export const RETRY_LADDER_DAYS = [3, 7, 14] as const;
+export const RETRY_LADDER_DAYS = [3, 7, 14, 30] as const;
 /** Declines in a row (due day + every retry) before the subscription is cancelled. */
 export const MAX_FAILED_PERIODS = RETRY_LADDER_DAYS.length + 1;
 /** A "pending" attempt older than this never got an answer: treat it as unknown. */

@@ -159,11 +159,11 @@ test("a decline goes to collections and keeps the period, to be tried again on t
   assert.equal(subData(m).data.nextPaymentOn, undefined, "the due date stays: the retry ladder tries it again");
 });
 
-test("retry ladder: tried again 3, 7 and 14 days after the original due date, not before", async () => {
+test("retry ladder: tried again 3, 7, 14 and 30 days after the original due date, not before", async () => {
   const due = new Date("2027-01-08T00:00:00Z");
   const at = (d: number) => new Date(due.getTime() + d * 86_400_000 + 15 * 3_600_000);
   const declines = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `att-${i}`, status: "declined", attempt: i + 1, createdAt: due }));
-  for (const [n, waitDay, goDay] of [[1, 2, 3], [2, 6, 7], [3, 13, 14]] as const) {
+  for (const [n, waitDay, goDay] of [[1, 2, 3], [2, 6, 7], [3, 13, 14], [4, 29, 30]] as const) {
     mock.restoreAll();
     mock.method(prisma.auditLog, "create", async () => ({}));
     mock.method(prisma, "$transaction", async (fn: (tx: typeof prisma) => unknown) => fn(prisma));
@@ -184,6 +184,17 @@ test(`the ${MAX_FAILED_PERIODS}th decline in a row cancels it as auto_failed`, a
   assert.equal(sum.counts.cancelled_after_declines, 1);
   assert.equal(subData(m).data.status, "cancelled");
   assert.equal(subData(m).data.cancelReason, "auto_failed");
+});
+
+test("the day-14 decline no longer ends it: the 5th try, 30 days after the due date, is the last", async () => {
+  assert.equal(MAX_FAILED_PERIODS, 5);
+  const m = setup({ subs: [dueSub({ consecutiveFailures: 3 })] });
+  mock.method(payments, "charge", async () => { throw new PaymentError("Declined", 402, "declined"); });
+  const sum = await runBilling({ now: NOW });
+  assert.equal(sum.counts.declined, 1);
+  assert.equal(sum.counts.cancelled_after_declines, 0);
+  assert.equal(subData(m).data.status, undefined, "still active, waiting for day 30");
+  assert.equal(subData(m).data.consecutiveFailures, 4);
 });
 
 test("no answer from Fortis: the attempt is unknown, nothing else changes, and the run reports it", async () => {
