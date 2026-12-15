@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { isolatePrisma } from "./test-helpers/prisma";
 import { payments, PaymentError } from "./payments";
-import { addFrequency, MAX_FAILED_PERIODS, nextAfterPaid, nextDueAfter, runBilling } from "./billing";
+import { addFrequency, billingAnchor, MAX_FAILED_PERIODS, nextAfterPaid, nextDueAfter, runBilling } from "./billing";
 
 // The billing cron: what's due is charged once, through Fortis, with the
 // renewal flags; declines go to collections; an unanswered charge blocks its
@@ -98,6 +98,7 @@ test("a due renewal is claimed first, charged once as a renewal, recorded, and m
   const upd = subData(m);
   assert.deepEqual(upd.where, { id: "sub-1", nextPaymentOn: new Date("2027-01-08T00:00:00Z") }, "only if nobody moved it meanwhile");
   assert.equal((upd.data.nextPaymentOn as Date).toISOString().slice(0, 10), "2027-02-08");
+  assert.equal(upd.data.billingAnchorOn, undefined, "paid on its due day: the billing day doesn't move");
 });
 
 test("a period with an earlier PAID attempt is repaired (recorded, moved on), never charged again", async () => {
@@ -200,17 +201,23 @@ test("the day-14 decline no longer ends it: the 5th try, 30 days after the due d
 test("paid late, close to or past the next date: the billing day moves to the payment day (no catch-up, no free month)", () => {
   const d = (s: string) => new Date(`${s}T00:00:00Z`);
   const at = (s: string) => new Date(`${s}T02:00:00Z`); // the 8 PM Central run
-  const day = (x: Date) => x.toISOString().slice(0, 10);
-  const anchor = d("2026-11-01");
-  assert.equal(day(nextAfterPaid(d("2027-02-01"), "monthly", at("2027-03-03"), anchor)), "2027-04-03", "the day-30 try after March came due");
-  assert.equal(day(nextAfterPaid(d("2027-04-03"), "monthly", at("2027-04-03"), anchor)), "2027-05-03", "then the 3rd of each month");
-  assert.equal(day(nextAfterPaid(d("2027-01-01"), "monthly", at("2027-01-31"), anchor)), "2027-02-28", "a month after the payment, not Feb 1 the next day");
-  assert.equal(day(nextAfterPaid(d("2027-02-01"), "monthly", at("2027-02-04"), anchor)), "2027-03-01", "a 3-day retry keeps the usual day");
-  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-01-22"), anchor)), "2027-02-08", "a 14-day retry keeps it too (17 days to go)");
-  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-02-02"), anchor)), "2027-03-02", "6 days before the next date: moved");
-  assert.equal(day(nextAfterPaid(d("2027-01-08"), "yearly", at("2027-02-07"), anchor)), "2028-01-08", "annual paid at +30 keeps its date");
-  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-01-08"), anchor)), "2027-02-08", "on time: one period on");
-  assert.equal(day(nextAfterPaid(d("2027-01-31"), "monthly", at("2027-01-31"), d("2026-10-31"))), "2027-02-28", "on time at a month end still clamps");
+  const day = (x: Date | null) => x?.toISOString().slice(0, 10) ?? null;
+  const go = (due: string, freq: string, paid: string, anchor = d("2026-11-01")) => {
+    const r = nextAfterPaid(d(due), freq, at(paid), anchor);
+    return [day(r.next), day(r.anchor)];
+  };
+  assert.deepEqual(go("2027-02-01", "monthly", "2027-03-03"), ["2027-04-03", "2027-03-03"], "the day-30 try after March came due");
+  assert.deepEqual(go("2027-04-03", "monthly", "2027-04-03", d("2027-03-03")), ["2027-05-03", null], "then the 3rd of each month");
+  assert.deepEqual(go("2027-01-01", "monthly", "2027-01-31"), ["2027-02-28", "2027-01-31"], "a month after the payment, not Feb 1 the next day");
+  assert.deepEqual(go("2027-02-28", "monthly", "2027-02-28", d("2027-01-31")), ["2027-03-31", null], "a moved 31st goes back to the 31st after February");
+  assert.deepEqual(go("2027-02-01", "monthly", "2027-02-04"), ["2027-03-01", null], "a 3-day retry keeps the usual day");
+  assert.deepEqual(go("2027-01-08", "monthly", "2027-01-22"), ["2027-02-08", null], "a 14-day retry keeps it too (17 days to go)");
+  assert.deepEqual(go("2027-01-08", "monthly", "2027-02-02"), ["2027-03-02", "2027-02-02"], "6 days before the next date: moved");
+  assert.deepEqual(go("2027-01-08", "yearly", "2027-02-07"), ["2028-01-08", null], "annual paid at +30 keeps its date");
+  assert.deepEqual(go("2027-01-08", "monthly", "2027-01-08"), ["2027-02-08", null], "on time: one period on");
+  assert.deepEqual(go("2027-01-31", "monthly", "2027-01-31", d("2026-10-31")), ["2027-02-28", null], "on time at a month end still clamps");
+  assert.equal(day(billingAnchor({ billingAnchorOn: d("2027-03-03"), startOn: d("2026-10-31") })), "2027-03-03");
+  assert.equal(day(billingAnchor({ billingAnchorOn: null, startOn: d("2026-10-31") })), "2026-10-31");
 });
 
 test("the day-30 try is paid: the subscription moves to a month after that payment, never billed twice in a row", async () => {
@@ -224,7 +231,17 @@ test("the day-30 try is paid: the subscription moves to a month after that payme
   assert.equal(m.claims[0].attempt, 5);
   const upd = subData(m);
   assert.equal((upd.data.nextPaymentOn as Date).toISOString().slice(0, 10), "2027-04-03");
+  assert.equal((upd.data.billingAnchorOn as Date).toISOString().slice(0, 10), "2027-03-03", "later dates count from the payment day");
   assert.equal(upd.data.consecutiveFailures, 0);
+});
+
+test("a subscription whose billing day was moved to the 31st bills Feb 28, then Mar 31", async () => {
+  const m = setup({ subs: [dueSub({ nextPaymentOn: new Date("2027-02-28T00:00:00Z"), billingAnchorOn: new Date("2027-01-31T00:00:00Z"), startOn: new Date("2026-10-08T00:00:00Z") })] });
+  approved();
+  await runBilling({ now: new Date("2027-02-28T02:00:00Z") });
+  const upd = subData(m);
+  assert.equal((upd.data.nextPaymentOn as Date).toISOString().slice(0, 10), "2027-03-31");
+  assert.equal(upd.data.billingAnchorOn, undefined, "paid on time: the anchor stays");
 });
 
 test("no answer from Fortis: the attempt is unknown, nothing else changes, and the run reports it", async () => {

@@ -100,7 +100,8 @@ const DAY_MS = 86_400_000;
 export const REANCHOR_WITHIN_DAYS = 7;
 
 /**
- * Where billing goes after the period due on `due` is paid at `paidAt`.
+ * Where billing goes after the period due on `due` is paid at `paidAt`, and
+ * the new billing anchor when the billing day moved (null: it didn't).
  *
  * Paid on its due day: one period on, as always. Paid later (a retry, or a
  * first try that ran late), JB's rule for Aligned and Premier, Dec 15 2026:
@@ -114,12 +115,22 @@ export const REANCHOR_WITHIN_DAYS = 7;
  *   due Jan 1, paid Jan 31 → Feb 28 (a month after the payment, not Feb 1)
  *   due Feb 1, paid Feb 4 → Mar 1
  */
-export function nextAfterPaid(due: Date, frequency: string, paidAt: Date, anchor?: Date | null): Date {
+export function nextAfterPaid(due: Date, frequency: string, paidAt: Date, anchor?: Date | null): { next: Date; anchor: Date | null } {
   const paidDay = new Date(Date.UTC(paidAt.getUTCFullYear(), paidAt.getUTCMonth(), paidAt.getUTCDate()));
-  if (paidDay.getTime() <= due.getTime()) return nextDueAfter(due, frequency, paidAt, anchor);
+  if (paidDay.getTime() <= due.getTime()) return { next: nextDueAfter(due, frequency, paidAt, anchor), anchor: null };
   const regular = keepMonthEnd(due, addFrequency(due, frequency, 1), frequency, anchor);
-  if (regular.getTime() - paidAt.getTime() < REANCHOR_WITHIN_DAYS * DAY_MS) return addFrequency(paidDay, frequency, 1);
-  return regular;
+  if (regular.getTime() - paidAt.getTime() < REANCHOR_WITHIN_DAYS * DAY_MS) {
+    return { next: addFrequency(paidDay, frequency, 1), anchor: paidDay };
+  }
+  return { next: regular, anchor: null };
+}
+
+/** The anchor billing keeps the billing day from: a moved one, else the start date. */
+export const billingAnchor = (sub: { billingAnchorOn?: Date | null; startOn?: Date | null }) => sub.billingAnchorOn ?? sub.startOn ?? null;
+
+/** The subscription fields a paid period sets. */
+function movedOn(after: { next: Date; anchor: Date | null }) {
+  return { nextPaymentOn: after.next, consecutiveFailures: 0, ...(after.anchor ? { billingAnchorOn: after.anchor } : {}) };
 }
 
 const lastDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
@@ -365,7 +376,7 @@ async function settlePaid(opts: {
   customerId: string;
   paymentMethodId: string | null;
   description: string;
-  subscription?: { id: string; due: Date; next: Date };
+  subscription?: { id: string; due: Date; after: { next: Date; anchor: Date | null } };
 }): Promise<string | undefined> {
   try {
     return await prisma.$transaction(async (tx) => {
@@ -392,7 +403,7 @@ async function settlePaid(opts: {
         // Only if nobody moved it meanwhile (a reschedule wins).
         await tx.subscription.updateMany({
           where: { id: opts.subscription.id, nextPaymentOn: opts.subscription.due },
-          data: { nextPaymentOn: opts.subscription.next, consecutiveFailures: 0 },
+          data: movedOn(opts.subscription.after),
         });
       }
       return charge.id;
@@ -493,7 +504,7 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
   const due = sub.nextPaymentOn;
   const periodKey = dayKey(due);
   const base = { kind: "subscription" as const, targetId: sub.id, periodKey, attempt: 0, amountCents: sub.amountCents };
-  const next = nextAfterPaid(due, sub.frequency, now, sub.startOn);
+  const after = nextAfterPaid(due, sub.frequency, now, billingAnchor(sub));
 
   const gate = await gatePeriod("subscription", sub.id, periodKey, now);
   if (gate.state === "blocked") return { ...base, outcome: "blocked" };
@@ -501,7 +512,7 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
   if (gate.state === "paid") {
     if (!dryRun) {
       // Moved on from when that try was made, not from now.
-      const next = nextAfterPaid(due, sub.frequency, gate.attempt.createdAt, sub.startOn);
+      const after = nextAfterPaid(due, sub.frequency, gate.attempt.createdAt, billingAnchor(sub));
       const txnId = gate.attempt.fortisTransactionId;
       if (txnId) {
         await settlePaid({
@@ -512,10 +523,10 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
           customerId: sub.customerId,
           paymentMethodId: sub.paymentMethodId,
           description: RENEWAL_DESCRIPTION,
-          subscription: { id: sub.id, due, next },
+          subscription: { id: sub.id, due, after },
         });
       } else {
-        await prisma.subscription.updateMany({ where: { id: sub.id, nextPaymentOn: due }, data: { nextPaymentOn: next, consecutiveFailures: 0 } });
+        await prisma.subscription.updateMany({ where: { id: sub.id, nextPaymentOn: due }, data: movedOn(after) });
       }
     }
     return { ...base, outcome: "repaired", fortisTransactionId: gate.attempt.fortisTransactionId ?? undefined };
@@ -546,7 +557,7 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
       customerId: sub.customerId,
       paymentMethodId: card.id,
       description: RENEWAL_DESCRIPTION,
-      subscription: { id: sub.id, due, next },
+      subscription: { id: sub.id, due, after },
     });
   } else {
     result.outcome = r.outcome;
@@ -743,7 +754,7 @@ export async function settleFoundAttempt(
       customerId: sub.customerId,
       paymentMethodId: sub.paymentMethodId,
       description: RENEWAL_DESCRIPTION,
-      ...(stillDue && due ? { subscription: { id: sub.id, due, next: nextAfterPaid(due, sub.frequency, a.createdAt ?? now, sub.startOn) } } : {}),
+      ...(stillDue && due ? { subscription: { id: sub.id, due, after: nextAfterPaid(due, sub.frequency, a.createdAt ?? now, billingAnchor(sub)) } } : {}),
     });
   } else {
     const sched = await prisma.paymentSchedule.findUnique({ where: { id: a.targetId } });
