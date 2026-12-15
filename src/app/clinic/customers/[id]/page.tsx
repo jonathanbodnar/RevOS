@@ -32,6 +32,9 @@ import { ProgramChart, type ChartWeekRow } from "./program-chart";
 import { formatDateOnly, parsePaymentsJson } from "@/lib/csv";
 import { kgToLbs } from "@/lib/inbody-display";
 import { NOTE_MAX_LENGTH, toNoteViews } from "@/lib/customer-notes";
+import { CancelRequestCard } from "./cancel-request";
+import { UNDECIDED, requestOutcomeText } from "@/lib/churn/vocab";
+import { logPageView } from "@/lib/page-view";
 import {
   programWeekOf,
   weekBounds,
@@ -178,6 +181,26 @@ export default async function CustomerDetailPage({
     "Customer";
 
   const notes = await toNoteViews(customer.notes, session.user);
+
+  // Cancel request card: one waiting for a decision, else the latest.
+  const cancelRequest =
+    (await prisma.cancellationRequest.findFirst({
+      where: { customerId: customer.id, status: { in: [...UNDECIDED] } },
+      orderBy: { receivedAt: "desc" },
+    })) ??
+    (await prisma.cancellationRequest.findFirst({
+      where: { customerId: customer.id },
+      orderBy: { receivedAt: "desc" },
+    }));
+  const canForwardCancel = ["SUPER_ADMIN", "CLINIC_ADMIN", "PROVIDER"].includes(session.user.originalRole);
+  if (cancelRequest) {
+    await logPageView(
+      session,
+      "ui.customer_cancel_request.view",
+      { targetType: "CancellationRequest", targetId: cancelRequest.id, clinicId },
+      { status: cancelRequest.status, outcome: cancelRequest.outcome },
+    );
+  }
 
   const inbodyTests = customer.inbodyTests.map((t) => ({
     id: t.id,
@@ -680,6 +703,13 @@ export default async function CustomerDetailPage({
         </div>
 
         <div className="space-y-6">
+          <CancelRequestCard
+            customerId={customer.id}
+            statusText={cancelRequest ? requestOutcomeText(cancelRequest) : null}
+            undecided={!!cancelRequest && (UNDECIDED as readonly string[]).includes(cancelRequest.status)}
+            canForward={canForwardCancel}
+            isStaff={canPerformSensitiveActions}
+          />
           {!isProviderRole && (
             <AssignProviders
               customerId={customer.id}
