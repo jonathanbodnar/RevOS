@@ -303,9 +303,17 @@ async function findAppointment(creds: Credentials, _config: BookingConfig, req: 
   const body = await get(apiKey, `/guests/${encodeURIComponent(guestId)}/appointments`, { start_date: day, end_date: day });
   for (const raw of arr(body.appointments)) {
     const a = obj(raw);
-    const start = str(a.start_time) ?? str(a.start_time_in_center) ?? str(a.appointment_start_time);
-    if (start && sameMinute(start, req.startLocal) && !/cancel|deleted/i.test(str(a.status) ?? "")) {
-      return str(a.appointment_id) ?? str(a.id) ?? str(a.appointment_group_id) ?? "found";
+    if (/cancel|deleted|no.?show/i.test(str(a.status) ?? "")) continue;
+    // Times in the center's own zone (what was booked): the appointment's or
+    // its services'. Only when none is given, the plain start times (which
+    // may be UTC, so they're the fallback, not a first try).
+    const services = arr(a.appointment_services).map(obj);
+    const inCenter = [str(a.start_time_in_center), ...services.map((s) => str(s.start_time_in_center))].filter((t): t is string => !!t);
+    const times = inCenter.length
+      ? inCenter
+      : [...services.map((s) => str(s.start_time)), str(a.start_time), str(a.appointment_start_time)].filter((t): t is string => !!t);
+    if (times.some((t) => sameMinute(t, req.startLocal))) {
+      return str(a.appointment_id) ?? str(obj(services[0]).appointment_id) ?? str(a.id) ?? str(a.appointment_group_id) ?? "found";
     }
   }
   return null;

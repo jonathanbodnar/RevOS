@@ -316,7 +316,7 @@ async function findAppointment(creds: Credentials, _config: BookingConfig, req: 
   const body = await call("GET", "/appointment/staffappointments", siteId, {
     token,
     query: [
-      ["request.clientIds[0]", clientId],
+      ["request.clientId", clientId],
       ["request.startDate", `${day}T00:00:00`],
       ["request.endDate", `${day}T23:59:59`],
     ],
@@ -324,6 +324,8 @@ async function findAppointment(creds: Credentials, _config: BookingConfig, req: 
   for (const raw of arr(body.Appointments)) {
     const a = obj(raw);
     const start = str(a.StartDateTime);
+    // This client's appointment at this time; a staff list can hold others.
+    if (str(a.ClientId) !== clientId) continue;
     if (start && start.slice(0, 16) === req.startLocal.slice(0, 16) && !/cancel/i.test(str(a.Status) ?? "")) {
       return str(a.Id) ?? "found";
     }

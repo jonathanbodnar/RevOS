@@ -70,6 +70,25 @@ async function bookingFor(clinicId: string, leadId: string, at: Date): Promise<B
 }
 
 /**
+ * Change a booking only if nobody (a send's final write, another desk result)
+ * changed it since it was read: `decide` sees the row as it is now and
+ * returns the fields to write (or null for nothing). Retried a few times.
+ * Returns the row it acted on, or null.
+ */
+async function changeBooking(id: string, decide: (cur: BookingRowDb) => Record<string, unknown> | null): Promise<BookingRowDb | null> {
+  for (let i = 0; i < 5; i++) {
+    const cur = await prisma.consultBooking.findUnique({ where: { id } });
+    if (!cur) return null;
+    const data = decide(cur);
+    if (!data) return cur;
+    const r = await prisma.consultBooking.updateMany({ where: { id, crmStatus: cur.crmStatus, updatedAt: cur.updatedAt }, data });
+    if (r.count === 1) return cur;
+  }
+  console.error("[bookings] couldn't record a desk change", id);
+  return null;
+}
+
+/**
  * Record what a desk result did to a lead's appointment. Returns the booking
  * to send (only a brand-new booking, or a moved one still waiting for its
  * first send); the caller sends it after responding. Never throws.
@@ -124,16 +143,15 @@ export async function bookingsAfterChange(input: Change): Promise<string | null>
         await audit("crm.booking.cancelled", row.id, { inCrm: true, recorded: false });
         return null;
       }
-      // Mid-send: the send's final write decides; mark it cancelled for it.
-      const maybeInCrm = inCrm(existing.crmStatus) || existing.crmStatus === "unknown";
-      const data =
-        existing.crmStatus === "sending"
-          ? { cancelledAt: now }
-          : maybeInCrm && crmCancel
-            ? { cancelledAt: now, crmStatus: "cancel_in_crm" }
-            : { cancelledAt: now, crmStatus: "cancelled" };
-      await prisma.consultBooking.update({ where: { id: existing.id }, data });
-      await audit("crm.booking.cancelled", existing.id, { inCrm: maybeInCrm, status: existing.crmStatus, crmCancel });
+      const acted = await changeBooking(existing.id, (cur) => {
+        // Mid-send: never overwrite "sending"; the send's final write lands it.
+        if (cur.crmStatus === "sending") return { cancelledAt: now, cancelNeedsCrm: crmCancel };
+        const maybeInCrm = inCrm(cur.crmStatus) || cur.crmStatus === "unknown";
+        return maybeInCrm && crmCancel
+          ? { cancelledAt: now, cancelNeedsCrm: true, crmStatus: "cancel_in_crm" }
+          : { cancelledAt: now, cancelNeedsCrm: crmCancel, crmStatus: "cancelled" };
+      });
+      if (acted) await audit("crm.booking.cancelled", existing.id, { status: acted.crmStatus, crmCancel });
       return null;
     }
 
@@ -156,19 +174,17 @@ export async function bookingsAfterChange(input: Change): Promise<string | null>
       await audit("crm.booking.moved", row.id, { inCrm: true, recorded: false });
       return null;
     }
-    if (existing.crmStatus === "pending") {
-      // Not sent yet: send it with the new time.
-      await prisma.consultBooking.update({ where: { id: existing.id }, data: { apptAt: change.to } });
-      return existing.id;
-    }
-    const data =
-      existing.crmStatus === "sending" || existing.crmStatus === "unknown"
-        ? { apptAt: change.to, changedAt: now }
-        : inCrm(existing.crmStatus)
-          ? { apptAt: change.to, changedAt: now, crmStatus: existing.crmStatus === "not_needed" ? "entered" : existing.crmStatus }
-          : { apptAt: change.to }; // to_enter / failed: the clinic enters it at the new time
-    await prisma.consultBooking.update({ where: { id: existing.id }, data });
-    await audit("crm.booking.moved", existing.id, { inCrm: inCrm(existing.crmStatus), status: existing.crmStatus });
+    const acted = await changeBooking(existing.id, (cur) => {
+      // Not sent yet: it goes with the new time.
+      if (cur.crmStatus === "pending") return { apptAt: change.to };
+      // Mid-send or may be in the CRM: the clinic changes it there.
+      if (cur.crmStatus === "sending" || cur.crmStatus === "unknown") return { apptAt: change.to, changedAt: now };
+      if (inCrm(cur.crmStatus)) return { apptAt: change.to, changedAt: now, crmStatus: cur.crmStatus === "not_needed" ? "entered" : cur.crmStatus };
+      return { apptAt: change.to }; // to_enter / failed: the clinic enters it at the new time
+    });
+    if (!acted) return null;
+    if (acted.crmStatus === "pending") return acted.id;
+    await audit("crm.booking.moved", acted.id, { inCrm: inCrm(acted.crmStatus), status: acted.crmStatus });
     return null;
   } catch (e) {
     console.error("[bookings] recording a booking failed", e);
@@ -184,12 +200,20 @@ type Outcome =
   | { kind: "to_enter"; reason: string };
 
 /** The final fields for an outcome, given the booking as it is now. */
-export function finalFields(outcome: Outcome, cur: { apptAt: Date; cancelledAt: Date | null; changedAt: Date | null }, sentAt: Date, now: Date) {
+export function finalFields(
+  outcome: Outcome,
+  cur: { apptAt: Date; cancelledAt: Date | null; changedAt: Date | null; cancelNeedsCrm?: boolean | null },
+  sentAt: Date,
+  now: Date,
+) {
   const moved = cur.apptAt.getTime() !== sentAt.getTime();
+  // Cancelled while it was being sent: the clinic cancels it in its CRM,
+  // unless it was a no-show or a cancel the clinic itself reported.
+  const cancelled = cur.cancelledAt ? (cur.cancelNeedsCrm === false ? "cancelled" : "cancel_in_crm") : null;
   switch (outcome.kind) {
     case "sent":
       return {
-        crmStatus: cur.cancelledAt ? "cancel_in_crm" : "sent",
+        crmStatus: cancelled ?? "sent",
         crmExternalId: outcome.externalId.slice(0, 120),
         crmSentAt: now,
         crmError: null,
@@ -197,7 +221,7 @@ export function finalFields(outcome: Outcome, cur: { apptAt: Date; cancelledAt: 
       };
     case "unknown":
       // It may be in the CRM: the clinic checks (or cancels it if it's there).
-      return { crmStatus: cur.cancelledAt ? "cancel_in_crm" : "unknown", crmError: outcome.error.slice(0, 300) };
+      return { crmStatus: cancelled ?? "unknown", crmError: outcome.error.slice(0, 300) };
     case "failed":
       return { crmStatus: cur.cancelledAt ? "cancelled" : "failed", crmError: outcome.error.slice(0, 300), changedAt: null };
     case "to_enter":
@@ -411,7 +435,7 @@ export async function bookingsToEnter(clinicId: string, now = new Date()): Promi
       clinicId,
       apptAt: { gte: new Date(now.getTime() - TO_ENTER_DAYS_BACK * 86_400_000) },
       OR: [
-        { crmStatus: { in: ["to_enter", "failed", "unknown", "cancel_in_crm", "sending"] } },
+        { crmStatus: { in: ["to_enter", "failed", "unknown", "cancel_in_crm", "sending", "pending"] } },
         { crmStatus: { in: ["sent", "entered", "not_needed"] }, changedAt: { not: null }, cancelledAt: null },
       ],
     },
@@ -440,7 +464,10 @@ export async function markDone(clinicId: string, bookingId: string, actor: { id:
       ? { crmStatus: "cancelled" }
       : action === "update"
         ? { changedAt: null, ...(b.crmStatus === "not_needed" ? { crmStatus: "entered" } : {}) }
-        : { crmStatus: "entered", enteredAt: now, enteredById: actor.id, crmError: null, changedAt: null };
+        : action === "check"
+          ? // "It's in our CRM": if the time moved meanwhile, it still needs changing there.
+            { crmStatus: "entered", enteredAt: now, enteredById: actor.id, crmError: null }
+          : { crmStatus: "entered", enteredAt: now, enteredById: actor.id, crmError: null, changedAt: null };
   // Only if nobody changed it meanwhile.
   const r = await prisma.consultBooking.updateMany({ where: { id: b.id, updatedAt: b.updatedAt }, data });
   if (r.count !== 1) return { ok: false as const, status: 409, error: "It changed while you were looking. Refresh and try again." };

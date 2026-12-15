@@ -82,6 +82,8 @@ Every consult booked on the desk (a new appointment, a moved one, or a cancel) b
   - (super admins) the CRM's booking settings, with choices read from the CRM.
 - **Logging:** each send is recorded on the booking (`crmStatus`, `crmError`, `crmAttempts`) and in the AuditLog as `crm.booking.sent`, `crm.booking.failed`, `crm.booking.unknown` or `crm.booking.to_enter`.
 - **Not yet run live:** both Zenoti and Mindbody booking are built to the vendors' public docs. They need a clinic's real connection to verify (see "Going live" below).
+- **⚠️ Verify the pre-retry checks against a live account before turning sending on.** Zenoti: `GET /v1/guests/{id}/appointments?start_date&end_date`, matched on `start_time_in_center` (or each `appointment_services` entry's), falling back to `start_time` only when no center time is given. Mindbody: `GET /appointment/staffappointments?request.clientId&request.startDate&request.endDate`, matched on `StartDateTime` and requiring `ClientId` to be this client. If either field name differs on a real account, "Send again" could miss an existing appointment.
+- **Stuck sends:** a booking waiting to send, or mid-send, for over 15 minutes shows on the clinic's list as "check your CRM" and in the anomaly queue (`booking_stuck`). Cancelled while stuck, it shows as "cancel it in your CRM" (unless it was a no-show or a cancel the clinic reported).
 
 ## Clinic notes in RevOS
 

@@ -1564,6 +1564,9 @@ model ConsultBooking {
   changedAt     DateTime?
   /// Cancelled in RevOS after it was booked.
   cancelledAt   DateTime?
+  /// False when a no-show or a cancel the clinic reported ended it: the
+  /// clinic has nothing to cancel in its CRM (also once a send in flight lands).
+  cancelNeedsCrm Boolean  @default(true)
   /// The Consults Booked import that made it; undo deletes it.
   importId      String?
   /// Imported rows only: clinic|lead|day, so importing the same sheet twice

@@ -86,26 +86,49 @@ export function startingStatus(canSend: boolean): CrmStatus {
   return canSend ? "pending" : "to_enter";
 }
 
-/** How long a send may sit in "sending" before it counts as stuck (the clinic checks the CRM). */
-export const STALE_SENDING_MS = 5 * 60_000;
+/**
+ * How long a booking may sit waiting to send ("pending") or mid-send
+ * ("sending") before it counts as stuck: the clinic checks its CRM, and it
+ * shows in the anomaly queue.
+ */
+export const STALE_SENDING_MS = 15 * 60_000;
+
+/** Waiting to send, or mid-send, for longer than STALE_SENDING_MS. */
+export function isStuck(b: { crmStatus: string; updatedAt?: Date | string | null }, now?: Date): boolean {
+  return (
+    (b.crmStatus === "pending" || b.crmStatus === "sending") &&
+    !!now &&
+    !!b.updatedAt &&
+    now.getTime() - new Date(b.updatedAt).getTime() > STALE_SENDING_MS
+  );
+}
 
 /**
  * What the clinic still has to do in its CRM for a booking, or null.
  *  - enter:  RevOS didn't send it (no connection, sending off, or a send the CRM refused)
- *  - check:  a send got no clear answer, so the CRM may have it: check, enter it if not
+ *  - check:  a send got no clear answer or got stuck, so the CRM may have it: check, enter it if not
  *  - update: its time moved after it reached the CRM
  *  - cancel: it was cancelled after it reached (or may have reached) the CRM
  */
 export type ClinicAction = "enter" | "check" | "update" | "cancel";
 
 export function clinicAction(
-  b: { crmStatus: string; changedAt: Date | string | null; cancelledAt: Date | string | null; updatedAt?: Date | string | null },
+  b: {
+    crmStatus: string;
+    changedAt: Date | string | null;
+    cancelledAt: Date | string | null;
+    updatedAt?: Date | string | null;
+    /** False when a no-show or a cancel the clinic reported ended it: nothing to cancel there. */
+    cancelNeedsCrm?: boolean | null;
+  },
   now?: Date,
 ): ClinicAction | null {
   if (b.crmStatus === "cancel_in_crm") return "cancel";
-  if (b.cancelledAt) return null;
-  if (b.crmStatus === "unknown") return "check";
-  if (b.crmStatus === "sending" && now && b.updatedAt && now.getTime() - new Date(b.updatedAt).getTime() > STALE_SENDING_MS) return "check";
+  if (b.cancelledAt) {
+    // Cancelled while a send was stuck: it may be in the CRM, so cancel it there if it is.
+    return b.crmStatus === "sending" && isStuck(b, now) && b.cancelNeedsCrm !== false ? "cancel" : null;
+  }
+  if (b.crmStatus === "unknown" || isStuck(b, now)) return "check";
   if (b.crmStatus === "to_enter" || b.crmStatus === "failed") return "enter";
   if (inCrm(b.crmStatus) && b.changedAt) return "update";
   return null;
@@ -113,7 +136,7 @@ export function clinicAction(
 
 export const CLINIC_ACTION_LABEL: Record<ClinicAction, string> = {
   enter: "Enter it in your CRM",
-  check: "RevOS may have sent it: check your CRM, enter it if it's not there",
+  check: "RevOS may have sent it: check your CRM, enter it at this time if it's not there",
   update: "New time: change it in your CRM",
   cancel: "Cancelled: cancel it in your CRM",
 };

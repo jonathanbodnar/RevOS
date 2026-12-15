@@ -282,20 +282,40 @@ test("no clear answer to the call that makes the appointment is 'maybe booked'; 
 test("before booking again, each CRM is checked for an appointment at that time", async () => {
   replies.push(
     json({ guests: [{ id: "g-5", personal_info: { mobile_phone: { number: "5552010001" } } }] }),
-    json({ appointments: [{ appointment_id: "a-1", start_time: "2026-12-16T09:00:00" }, { appointment_id: "a-2", start_time: "2026-12-16T10:00:00" }] }),
+    json({
+      appointments: [
+        // 10:00 in UTC is 4 AM at the center: not this one.
+        { appointment_id: "a-0", start_time: "2026-12-16T10:00:00", start_time_in_center: "2026-12-16T04:00:00" },
+        { appointment_id: "a-1", start_time: "2026-12-16T15:00:00", start_time_in_center: "2026-12-16T09:00:00" },
+        // The center time is on the service.
+        { appointment_id: "a-2", start_time: "2026-12-16T16:00:00", appointment_services: [{ start_time_in_center: "2026-12-16T10:00:00" }] },
+      ],
+    }),
   );
   assert.equal(await zenoti.findAppointment!(ZCREDS, { serviceId: "svc" }, req), "a-2");
   assert.equal(calls[1].url.pathname, "/v1/guests/g-5/appointments");
   assert.equal(calls[1].url.searchParams.get("start_date"), "2026-12-16");
   calls = [];
   replies.push(
+    json({ guests: [{ id: "g-5", personal_info: { mobile_phone: { number: "5552010001" } } }] }),
+    // No center time given: the plain start time is the fallback.
+    json({ appointments: [{ appointment_id: "a-3", start_time: "2026-12-16T10:00:00" }] }),
+  );
+  assert.equal(await zenoti.findAppointment!(ZCREDS, { serviceId: "svc" }, req), "a-3");
+  calls = [];
+  replies.push(
     json({ AccessToken: "t" }),
     json({ Clients: [{ Id: "100015", MobilePhone: "5552010001" }] }),
-    json({ Appointments: [{ Id: 77, StartDateTime: "2026-12-16T10:00:00", Status: "Booked" }] }),
+    json({
+      Appointments: [
+        { Id: 70, ClientId: "100099", StartDateTime: "2026-12-16T10:00:00", Status: "Booked" },
+        { Id: 77, ClientId: "100015", StartDateTime: "2026-12-16T10:00:00", Status: "Booked" },
+      ],
+    }),
   );
-  assert.equal(await mindbody.findAppointment!({ siteId: "-99" }, {}, req), "77");
+  assert.equal(await mindbody.findAppointment!({ siteId: "-99" }, {}, req), "77", "never another client's appointment");
   assert.equal(calls[2].url.pathname, "/public/v6/appointment/staffappointments");
-  assert.equal(calls[2].url.searchParams.get("request.clientIds[0]"), "100015");
+  assert.equal(calls[2].url.searchParams.get("request.clientId"), "100015", "the documented v6 parameter");
   calls = [];
   replies.push(json({ guests: [] }));
   assert.equal(await zenoti.findAppointment!(ZCREDS, {}, req), null, "a guest Zenoti doesn't have can't have the appointment");

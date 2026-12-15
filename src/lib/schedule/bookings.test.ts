@@ -37,11 +37,24 @@ test("what the clinic still has to do in its CRM", () => {
   assert.equal(clinicAction(b("unknown")), "check", "a send with no clear answer: the clinic checks its CRM");
 });
 
-test("a send stuck in 'sending' for minutes is for the clinic to check, never resent", () => {
+test("a booking stuck waiting to send, or mid-send, for over 15 minutes is for the clinic to check, never resent", () => {
   const now = new Date("2026-12-15T16:00:00Z");
-  const sending = (ageMs: number) => ({ crmStatus: "sending", changedAt: null, cancelledAt: null, updatedAt: new Date(now.getTime() - ageMs) });
-  assert.equal(clinicAction(sending(1000), now), null);
-  assert.equal(clinicAction(sending(STALE_SENDING_MS + 1000), now), "check");
+  assert.equal(STALE_SENDING_MS, 15 * 60_000);
+  const row = (crmStatus: string, ageMs: number, extra: Record<string, unknown> = {}) => ({
+    crmStatus,
+    changedAt: null,
+    cancelledAt: null,
+    updatedAt: new Date(now.getTime() - ageMs),
+    ...extra,
+  });
+  for (const s of ["pending", "sending"]) {
+    assert.equal(clinicAction(row(s, 60_000), now), null, `${s}, a minute`);
+    assert.equal(clinicAction(row(s, STALE_SENDING_MS + 1000), now), "check", `${s}, stuck`);
+  }
+  // Cancelled while a send was stuck: it may be in the CRM, so cancel it there…
+  assert.equal(clinicAction(row("sending", STALE_SENDING_MS + 1000, { cancelledAt: now }), now), "cancel");
+  // …unless it was a no-show or a cancel the clinic reported.
+  assert.equal(clinicAction(row("sending", STALE_SENDING_MS + 1000, { cancelledAt: now, cancelNeedsCrm: false }), now), null);
   assert.ok(!canRetry({ crmStatus: "sending", cancelledAt: null }));
 });
 

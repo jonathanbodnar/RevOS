@@ -309,6 +309,44 @@ test("'Send again' is refused for bookings the clinic enters, cancelled ones, an
   assert.equal(book.mock.callCount(), 0);
 });
 
+test("a desk cancel never overwrites a send that started after it read the booking: it retries on the fresh row", async () => {
+  rows.set("b", { id: "b", clinicId: "clinic-a", leadId: "lead-1", apptAt: APPT, crmStatus: "pending", cancelledAt: null, changedAt: null, createdAt: NOW, updatedAt: NOW });
+  // The send claims the booking right after the desk reads it.
+  const real = prisma.consultBooking.findUnique;
+  let reads = 0;
+  mock.method(prisma.consultBooking, "findUnique", async (a: Row) => {
+    const out = await (real as unknown as (a: Row) => Promise<Row | null>)(a);
+    if (++reads === 1) Object.assign(rows.get("b")!, { crmStatus: "sending", updatedAt: new Date(NOW.getTime() + 999) });
+    return out;
+  });
+  await bookingsAfterChange({ ...change, apptBefore: APPT, apptAfter: null });
+  const r = rows.get("b")!;
+  assert.equal(r.crmStatus, "sending", "the send's own final write decides");
+  assert.ok(r.cancelledAt instanceof Date);
+  assert.equal(r.cancelNeedsCrm, true);
+});
+
+test("a no-show marked while the send is in flight lands as cancelled, with nothing for the clinic to cancel", async () => {
+  const id = await pendingBooking();
+  mock.method(crm, "bookAppointment", async () => {
+    await bookingsAfterChange({ ...change, apptBefore: APPT, apptAfter: null, crmCancel: false });
+    return { externalId: "z-appt-1" };
+  });
+  await sendBooking(id, undefined, NOW);
+  const r = rows.get(id)!;
+  assert.equal(r.crmStatus, "cancelled");
+  assert.equal(clinicAction(r), null);
+});
+
+test("moved while the result is unknown: 'It's in our CRM' still leaves the new time to change", async () => {
+  rows.set("u", { id: "u", clinicId: "clinic-a", leadId: "lead-1", apptAt: APPT, crmStatus: "unknown", cancelledAt: null, changedAt: null, createdAt: NOW, updatedAt: NOW });
+  await bookingsAfterChange({ ...change, apptBefore: APPT, apptAfter: LATER });
+  assert.deepEqual([rows.get("u")!.apptAt, clinicAction(rows.get("u")!)], [LATER, "check"]);
+  assert.deepEqual(await markDone("clinic-a", "u", { id: "admin-1", role: "CLINIC_ADMIN" }, NOW), { ok: true, action: "check" });
+  assert.equal(rows.get("u")!.crmStatus, "entered");
+  assert.equal(clinicAction(rows.get("u")!), "update", "New time: change it in your CRM");
+});
+
 test("the clinic's list: only what needs doing, from a week back, upcoming first; marking it done records who", async () => {
   const add = (id: string, apptAt: Date, crmStatus: string, extra: Row = {}) =>
     rows.set(id, { id, clinicId: "clinic-a", leadId: `lead-${id}`, apptAt, source: "desk", crmStatus, crmError: null, crmAttempts: 0, bookedById: null, bookedByName: null, bookedAt: NOW, changedAt: null, cancelledAt: null, createdAt: NOW, updatedAt: NOW, ...extra });
@@ -318,11 +356,14 @@ test("the clinic's list: only what needs doing, from a week back, upcoming first
   add("yesterday", new Date("2026-12-14T15:00:00Z"), "sent", { changedAt: NOW });
   add("old", new Date("2026-11-01T15:00:00Z"), "to_enter");
   add("done", new Date("2026-12-18T15:00:00Z"), "sent");
+  add("stuck", new Date("2026-12-19T15:00:00Z"), "pending", { updatedAt: new Date(NOW.getTime() - 20 * 60_000) });
+  add("fresh", new Date("2026-12-19T16:00:00Z"), "pending", { updatedAt: NOW });
   mock.method(prisma.lead, "findMany", async () => []);
   mock.method(prisma.user, "findMany", async () => []);
   const list = await bookingsToEnter("clinic-a", NOW);
   assert.deepEqual(list.map((b) => [b.id, b.action]), [
     ["soon", "enter"],
+    ["stuck", "check"],
     ["later", "check"],
     ["yesterday", "update"],
     ["lastweek", "enter"],

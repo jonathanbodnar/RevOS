@@ -3,30 +3,45 @@
  * runs every check's `run(now)` and lists the items, each linked to fix it).
  *
  *  - booking_not_in_crm: a consult booked on the desk still isn't in the
- *    clinic's CRM after crmBookingGraceHours (sending failed, or the clinic
- *    hasn't entered it).
+ *    clinic's CRM after crmBookingGraceHours (the CRM refused it, it may be
+ *    there without a clear answer, or the clinic hasn't entered it).
+ *  - booking_stuck: a booking waiting to send, or mid-send, for over 15
+ *    minutes (the send never finished): the clinic checks its CRM.
  *  - sold_no_plan: a consult marked Sold on a flash report has no plan in
  *    RevOS (no subscription or installment plan) after saleNoPlanGraceDays.
  *  - outside_payment_not_logged: a Sold consult paid outside RevOS (Care
  *    Credit, Cherry, cash, PatientNow…) with no outside payment logged for the
  *    patient after outsidePaymentGraceDays.
  *
- * Settings: ScheduleSettings (src/lib/schedule/settings.ts). Titles and
- * details carry dates and statuses only; the item links to the patient.
+ * The queue's rules (src/lib/anomalies/index.ts): no patient names in titles
+ * or details, absolute dates only, and one item per patient (customerId) or
+ * per booking / sale (its own href) when there's no patient.
+ * Settings: ScheduleSettings (src/lib/schedule/settings.ts).
  */
 import { prisma } from "../prisma";
 import { addDays, dayInTz, formatDateTime, formatDay } from "../call-center/time";
 import { methodLabel } from "../flash/report";
-import { CRM_STATUS_LABEL, isCrmStatus } from "../schedule/bookings";
+import { CRM_STATUS_LABEL, STALE_SENDING_MS, isCrmStatus } from "../schedule/bookings";
 import { loadScheduleSettings } from "../schedule/settings";
 import { SCHEDULE_TIMEZONE } from "../schedule/team";
 import type { AnomalyCheck, AnomalyItem } from "./types";
 
 const TZ = SCHEDULE_TIMEZONE;
-const NOT_YET_IN_CRM = ["pending", "sending", "failed", "unknown", "to_enter"];
+/** Not in the CRM yet, and not still being sent (stuck sends are booking_stuck). */
+const NOT_YET_IN_CRM = ["failed", "unknown", "to_enter"];
 const OUTSIDE_METHODS = ["care_credit", "cherry", "cash", "patientnow", "other"];
 /** Most items one check returns. */
 const MAX_ITEMS = 500;
+
+/** The patient's page, else the booking on the call center's Bookings tab (one item per booking). */
+function bookingHref(clinicId: string, bookingId: string, customerId: string | null): string {
+  return customerId ? `/clinic/customers/${customerId}` : `/call-center/${clinicId}/bookings?booking=${bookingId}`;
+}
+
+/** The patient's page, else the sale on its flash report (one item per sale). */
+function saleHref(c: { id: string; customerId: string | null; report: { id: string } }): string {
+  return c.customerId ? `/clinic/customers/${c.customerId}` : `/admin/flash-reports/${c.report.id}?consult=${c.id}`;
+}
 
 async function clinicNames(ids: string[]): Promise<Map<string, string>> {
   if (!ids.length) return new Map();
@@ -70,7 +85,7 @@ export const bookingNotInCrm: AnomalyCheck = {
           .filter(Boolean)
           .join(" · "),
         since: r.createdAt,
-        href: `/call-center/${r.clinicId}/bookings`,
+        href: bookingHref(r.clinicId, r.id, customerOf.get(r.leadId) ?? null),
       }),
     );
   },
@@ -136,7 +151,7 @@ export const soldNoPlan: AnomalyCheck = {
         title: c.customerId ? "Sold, but no plan in RevOS" : "Sold, but no patient in RevOS",
         detail: `${names.get(c.report.clinicId) ?? "Clinic"} · flash report ${formatDay(c.report.day)}`,
         since: new Date(`${saleDay}T12:00:00Z`),
-        href: `/admin/flash-reports/${c.report.id}`,
+        href: saleHref(c),
       });
       if (out.length >= MAX_ITEMS) break;
     }
@@ -173,7 +188,7 @@ export const outsidePaymentNotLogged: AnomalyCheck = {
         title: `Paid outside RevOS (${methodLabel(c.method, c.methodOther)}), not logged`,
         detail: `${names.get(c.report.clinicId) ?? "Clinic"} · sold ${formatDay(saleDay)}`,
         since: new Date(`${saleDay}T12:00:00Z`),
-        href: `/admin/flash-reports/${c.report.id}`,
+        href: saleHref(c),
       });
       if (out.length >= MAX_ITEMS) break;
     }
@@ -181,4 +196,39 @@ export const outsidePaymentNotLogged: AnomalyCheck = {
   },
 };
 
-export const scheduleChecks: AnomalyCheck[] = [bookingNotInCrm, soldNoPlan, outsidePaymentNotLogged];
+export const bookingStuck: AnomalyCheck = {
+  kind: "booking_stuck",
+  label: "A booking has been waiting to send to the clinic's CRM for over 15 minutes",
+  async run(now) {
+    const rows = await prisma.consultBooking.findMany({
+      where: { crmStatus: { in: ["pending", "sending"] }, updatedAt: { lt: new Date(now.getTime() - STALE_SENDING_MS) } },
+      orderBy: { updatedAt: "asc" },
+      take: MAX_ITEMS,
+    });
+    const names = await clinicNames(rows.map((r) => r.clinicId));
+    const leads = rows.length
+      ? await prisma.lead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } }, select: { id: true, customerId: true } })
+      : [];
+    const customerOf = new Map(leads.map((l) => [l.id, l.customerId]));
+    return rows.map(
+      (r): AnomalyItem => ({
+        kind: "booking_stuck",
+        clinicId: r.clinicId,
+        customerId: customerOf.get(r.leadId) ?? null,
+        title: `Consult booking stuck sending to the CRM (${names.get(r.clinicId) ?? "clinic"})`,
+        detail: [
+          `Consult ${formatDateTime(r.apptAt, TZ)}`,
+          `booked ${formatDay(dayInTz(r.bookedAt, TZ))}`,
+          r.cancelledAt ? "cancelled since" : null,
+          "the clinic checks its CRM",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        since: r.updatedAt,
+        href: bookingHref(r.clinicId, r.id, customerOf.get(r.leadId) ?? null),
+      }),
+    );
+  },
+};
+
+export const scheduleChecks: AnomalyCheck[] = [bookingNotInCrm, bookingStuck, soldNoPlan, outsidePaymentNotLogged];

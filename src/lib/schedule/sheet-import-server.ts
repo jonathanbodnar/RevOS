@@ -404,8 +404,13 @@ async function importFlash(ctx: Ctx, rows: FlashHistoryRow[], report: ReportItem
 // ── Clinic notes exports ─────────────────────────────────────────────────────
 
 /** A stable id for a note from an export, so importing it again finds it. */
-export function exportNoteId(customerId: string, r: { day: string; time: string | null; note: string }): string {
-  return crypto.createHash("sha256").update(`${customerId}|${r.day}|${r.time ?? ""}|${r.note}`, "utf8").digest("hex").slice(0, 40);
+/**
+ * A stable id for a note from an export, made from the row itself (the
+ * person key it was matched by, its date and text), never the RevOS patient
+ * id, so importing it again after two profiles were merged still finds it.
+ */
+export function exportNoteId(personKey: string, r: { day: string; time: string | null; note: string }): string {
+  return crypto.createHash("sha256").update(`${personKey}|${r.day}|${r.time ?? ""}|${r.note}`, "utf8").digest("hex").slice(0, 40);
 }
 
 async function importNotes(ctx: Ctx, rows: NoteRow[], source: string, report: ReportItem[]): Promise<SheetImportResult> {
@@ -445,7 +450,7 @@ async function importNotes(ctx: Ctx, rows: NoteRow[], source: string, report: Re
       report.push({ row: r.row, code: "bad_date" });
       continue;
     }
-    drafts.push({ row: r.row, customerId: found.id, externalId: exportNoteId(found.id, r), notedAt, author: r.author, note: r.note });
+    drafts.push({ row: r.row, customerId: found.id, externalId: exportNoteId(`${byNameOnly ? "name" : r.phone ? "phone" : "email"}:${key}`, r), notedAt, author: r.author, note: r.note });
   }
   const existing = drafts.length
     ? await prisma.crmNote.findMany({

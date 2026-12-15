@@ -76,6 +76,7 @@ CREATE TABLE "ConsultBooking" (
     "enteredById" TEXT,
     "changedAt" TIMESTAMP(3),
     "cancelledAt" TIMESTAMP(3),
+    "cancelNeedsCrm" BOOLEAN NOT NULL DEFAULT true,
     "importId" TEXT,
     "importKey" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

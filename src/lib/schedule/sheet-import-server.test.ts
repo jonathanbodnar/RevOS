@@ -222,7 +222,7 @@ test("clinic notes: matched by phone, then email, then name; shared keys find no
   assert.equal(data.length, 2);
   assert.deepEqual([data[0].customerId, data[0].source, data[0].author, data[0].importId], ["cust-1", "aesthetic_record", "Provider A", "imp-3"]);
   assert.equal(decryptField(data[0].body as string), "Visit note text");
-  assert.equal(data[0].externalId, exportNoteId("cust-1", { day: "2026-10-02", time: "15:15", note: "Visit note text" }));
+  assert.equal(data[0].externalId, exportNoteId("phone:5552010001", { day: "2026-10-02", time: "15:15", note: "Visit note text" }), "keyed by the row, not the patient id");
 });
 
 test("clinic notes never land on the wrong patient: a phone or email that points at nobody is never overridden by a name", async () => {
