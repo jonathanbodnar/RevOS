@@ -28,8 +28,8 @@ export type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
  * many days after its ORIGINAL due date, for the same period: due day, +3,
  * +7, +14, +30. If the last try is declined too, the subscription is
  * cancelled (auto_failed). Each decline is a failed Charge row + alert
- * (collections). A paid try resets the count and moves on one period from the
- * original due date. Subscriptions people cancelled themselves are never
+ * (collections). A paid try resets the count; where billing goes next is
+ * nextAfterPaid (a late payment can move the billing day). Subscriptions people cancelled themselves are never
  * touched. Installments aren't retried (LunarPay didn't either).
  */
 export const RETRY_LADDER_DAYS = [3, 7, 14, 30] as const;
@@ -93,6 +93,33 @@ export function nextDueAfter(due: Date, frequency: string, now: Date, anchor?: D
     next = addFrequency(due, frequency, n);
   }
   return keepMonthEnd(due, next, frequency, anchor);
+}
+
+const DAY_MS = 86_400_000;
+/** Paid this close to the next regular date (or after it), a late payment moves the billing day. */
+export const REANCHOR_WITHIN_DAYS = 7;
+
+/**
+ * Where billing goes after the period due on `due` is paid at `paidAt`.
+ *
+ * Paid on its due day: one period on, as always. Paid later (a retry, or a
+ * first try that ran late), JB's rule for Aligned and Premier, Dec 15 2026:
+ * if the next regular date has already passed or is under 7 days after the
+ * payment, the billing day moves to the payment day and the next charge is
+ * one period after the payment. So a late payment never pulls a second charge
+ * right behind it, and no period goes unbilled: the payment covers the period
+ * starting on its own date. Otherwise (a 3-day retry on a monthly plan) the
+ * usual day stays.
+ *   due Feb 1, paid Mar 3 → Apr 3 (then the 3rd)
+ *   due Jan 1, paid Jan 31 → Feb 28 (a month after the payment, not Feb 1)
+ *   due Feb 1, paid Feb 4 → Mar 1
+ */
+export function nextAfterPaid(due: Date, frequency: string, paidAt: Date, anchor?: Date | null): Date {
+  const paidDay = new Date(Date.UTC(paidAt.getUTCFullYear(), paidAt.getUTCMonth(), paidAt.getUTCDate()));
+  if (paidDay.getTime() <= due.getTime()) return nextDueAfter(due, frequency, paidAt, anchor);
+  const regular = keepMonthEnd(due, addFrequency(due, frequency, 1), frequency, anchor);
+  if (regular.getTime() - paidAt.getTime() < REANCHOR_WITHIN_DAYS * DAY_MS) return addFrequency(paidDay, frequency, 1);
+  return regular;
 }
 
 const lastDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
@@ -276,7 +303,7 @@ class StopRun extends Error {}
 type Gate =
   | { state: "open"; nextAttempt: number }
   | { state: "wait" }
-  | { state: "paid"; attempt: { id: string; fortisTransactionId: string | null; chargeId: string | null; amountCents: number } }
+  | { state: "paid"; attempt: { id: string; fortisTransactionId: string | null; chargeId: string | null; amountCents: number; createdAt: Date } }
   | { state: "blocked" };
 
 /**
@@ -466,13 +493,15 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
   const due = sub.nextPaymentOn;
   const periodKey = dayKey(due);
   const base = { kind: "subscription" as const, targetId: sub.id, periodKey, attempt: 0, amountCents: sub.amountCents };
-  const next = nextDueAfter(due, sub.frequency, now, sub.startOn);
+  const next = nextAfterPaid(due, sub.frequency, now, sub.startOn);
 
   const gate = await gatePeriod("subscription", sub.id, periodKey, now);
   if (gate.state === "blocked") return { ...base, outcome: "blocked" };
   if (gate.state === "wait") return { ...base, outcome: "retry_later" };
   if (gate.state === "paid") {
     if (!dryRun) {
+      // Moved on from when that try was made, not from now.
+      const next = nextAfterPaid(due, sub.frequency, gate.attempt.createdAt, sub.startOn);
       const txnId = gate.attempt.fortisTransactionId;
       if (txnId) {
         await settlePaid({
@@ -697,7 +726,7 @@ async function resolveStuckAttempts(now: Date): Promise<number> {
 
 /** An attempt confirmed paid in Fortis (found by lookup, or a person entered the id): record and settle it. */
 export async function settleFoundAttempt(
-  a: { id: string; kind: string; targetId: string; periodKey: string; amountCents: number },
+  a: { id: string; kind: string; targetId: string; periodKey: string; amountCents: number; createdAt?: Date },
   txn: Txn,
   now: Date = new Date(),
 ): Promise<boolean> {
@@ -714,7 +743,7 @@ export async function settleFoundAttempt(
       customerId: sub.customerId,
       paymentMethodId: sub.paymentMethodId,
       description: RENEWAL_DESCRIPTION,
-      ...(stillDue && due ? { subscription: { id: sub.id, due, next: nextDueAfter(due, sub.frequency, now, sub.startOn) } } : {}),
+      ...(stillDue && due ? { subscription: { id: sub.id, due, next: nextAfterPaid(due, sub.frequency, a.createdAt ?? now, sub.startOn) } } : {}),
     });
   } else {
     const sched = await prisma.paymentSchedule.findUnique({ where: { id: a.targetId } });

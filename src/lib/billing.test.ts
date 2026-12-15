@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { isolatePrisma } from "./test-helpers/prisma";
 import { payments, PaymentError } from "./payments";
-import { addFrequency, MAX_FAILED_PERIODS, nextDueAfter, runBilling } from "./billing";
+import { addFrequency, MAX_FAILED_PERIODS, nextAfterPaid, nextDueAfter, runBilling } from "./billing";
 
 // The billing cron: what's due is charged once, through Fortis, with the
 // renewal flags; declines go to collections; an unanswered charge blocks its
@@ -101,7 +101,7 @@ test("a due renewal is claimed first, charged once as a renewal, recorded, and m
 });
 
 test("a period with an earlier PAID attempt is repaired (recorded, moved on), never charged again", async () => {
-  const m = setup({ subs: [dueSub()], periodAttempts: [{ id: "att-0", status: "paid", attempt: 1, fortisTransactionId: "11e95f8ec39de8fbdb0a4f1d", chargeId: null, amountCents: 26014 }] });
+  const m = setup({ subs: [dueSub()], periodAttempts: [{ id: "att-0", status: "paid", attempt: 1, fortisTransactionId: "11e95f8ec39de8fbdb0a4f1d", chargeId: null, amountCents: 26014, createdAt: new Date("2027-01-08T02:00:00Z") }] });
   const charge = approved();
 
   const sum = await runBilling({ now: NOW });
@@ -195,6 +195,36 @@ test("the day-14 decline no longer ends it: the 5th try, 30 days after the due d
   assert.equal(sum.counts.cancelled_after_declines, 0);
   assert.equal(subData(m).data.status, undefined, "still active, waiting for day 30");
   assert.equal(subData(m).data.consecutiveFailures, 4);
+});
+
+test("paid late, close to or past the next date: the billing day moves to the payment day (no catch-up, no free month)", () => {
+  const d = (s: string) => new Date(`${s}T00:00:00Z`);
+  const at = (s: string) => new Date(`${s}T02:00:00Z`); // the 8 PM Central run
+  const day = (x: Date) => x.toISOString().slice(0, 10);
+  const anchor = d("2026-11-01");
+  assert.equal(day(nextAfterPaid(d("2027-02-01"), "monthly", at("2027-03-03"), anchor)), "2027-04-03", "the day-30 try after March came due");
+  assert.equal(day(nextAfterPaid(d("2027-04-03"), "monthly", at("2027-04-03"), anchor)), "2027-05-03", "then the 3rd of each month");
+  assert.equal(day(nextAfterPaid(d("2027-01-01"), "monthly", at("2027-01-31"), anchor)), "2027-02-28", "a month after the payment, not Feb 1 the next day");
+  assert.equal(day(nextAfterPaid(d("2027-02-01"), "monthly", at("2027-02-04"), anchor)), "2027-03-01", "a 3-day retry keeps the usual day");
+  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-01-22"), anchor)), "2027-02-08", "a 14-day retry keeps it too (17 days to go)");
+  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-02-02"), anchor)), "2027-03-02", "6 days before the next date: moved");
+  assert.equal(day(nextAfterPaid(d("2027-01-08"), "yearly", at("2027-02-07"), anchor)), "2028-01-08", "annual paid at +30 keeps its date");
+  assert.equal(day(nextAfterPaid(d("2027-01-08"), "monthly", at("2027-01-08"), anchor)), "2027-02-08", "on time: one period on");
+  assert.equal(day(nextAfterPaid(d("2027-01-31"), "monthly", at("2027-01-31"), d("2026-10-31"))), "2027-02-28", "on time at a month end still clamps");
+});
+
+test("the day-30 try is paid: the subscription moves to a month after that payment, never billed twice in a row", async () => {
+  const due = new Date("2027-02-01T00:00:00Z");
+  // Newest first, as gatePeriod reads them.
+  const declines = Array.from({ length: 4 }, (_, i) => ({ id: `att-${4 - i}`, status: "declined", attempt: 4 - i, createdAt: due }));
+  const m = setup({ subs: [dueSub({ nextPaymentOn: due, consecutiveFailures: 4 })], periodAttempts: declines });
+  approved();
+  const sum = await runBilling({ now: new Date("2027-03-03T02:00:00Z") });
+  assert.equal(sum.counts.paid, 1);
+  assert.equal(m.claims[0].attempt, 5);
+  const upd = subData(m);
+  assert.equal((upd.data.nextPaymentOn as Date).toISOString().slice(0, 10), "2027-04-03");
+  assert.equal(upd.data.consecutiveFailures, 0);
 });
 
 test("no answer from Fortis: the attempt is unknown, nothing else changes, and the run reports it", async () => {
