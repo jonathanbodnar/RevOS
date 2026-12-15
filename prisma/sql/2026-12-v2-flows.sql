@@ -1,18 +1,21 @@
 -- RevOS 2.0 flows (Dec 2026): automated patient texts and steps
 -- (src/lib/flows/): welcome, receipts, notices before a renewal, failed-card
--- and card requests (Push), win-back, late-cancel / no-show fees, and each
--- clinic's flow settings.
+-- and card requests (Push), win-back, late-cancel / no-show fees, each
+-- clinic's flow settings, and the account-texts switch.
 --
 -- Run once on each database BEFORE deploying the code that uses it (Prisma
--- selects every column, so without them texting, leads and consent queries
--- fail). Additive only: three nullable or defaulted columns and four new
--- tables; no data changes. One transaction: if any statement fails, nothing
--- is applied.
+-- selects every column, so without them texting, leads, consent and the
+-- texting settings fail). Additive only: four nullable or defaulted columns
+-- and four new tables; no data changes. One transaction: if any statement
+-- fails, nothing is applied.
 
 BEGIN;
 
 -- AlterTable
 ALTER TABLE "Lead" ADD COLUMN     "winBackAt" TIMESTAMP(3);
+
+-- AlterTable
+ALTER TABLE "CallCenterSettings" ADD COLUMN     "accountTextsEnabled" BOOLEAN NOT NULL DEFAULT false;
 
 -- AlterTable
 ALTER TABLE "SmsMessage" ADD COLUMN     "customerId" TEXT;
@@ -27,6 +30,7 @@ CREATE TABLE "ClinicFlowSettings" (
     "templatesJson" TEXT,
     "preChargeDays" INTEGER,
     "cardRequestDays" INTEGER[] DEFAULT ARRAY[]::INTEGER[],
+    "cardRequestLookbackDays" INTEGER,
     "lateCancelHours" INTEGER,
     "noShowFeeCents" INTEGER,
     "winBackDays" INTEGER,
