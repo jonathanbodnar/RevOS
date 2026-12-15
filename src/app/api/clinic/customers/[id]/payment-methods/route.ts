@@ -4,24 +4,19 @@ import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
 import { requireClinicApi } from "@/lib/api-guard";
 import { customerScopeWhere } from "@/lib/roles";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 
 const Body = z
   .object({
-    // Preferred: tokenizeId from a tokenization intention (no $0.01 auth).
-    tokenizeId: z.string().min(1).optional(),
-    // Legacy: ticketId from a hasRecurring intention (triggers $0.01 auth).
-    ticketId: z.string().min(1).optional(),
+    // The Fortis account vault id from a tokenization intention.
+    tokenizeId: z.string().min(1).max(64),
     paymentMethod: z.enum(["cc", "ach"]).optional(),
     nameHolder: z.string().optional(),
     setDefault: z.boolean().optional(),
     lastFour: z.string().optional(),
     expMonth: z.string().optional(),
     expYear: z.string().optional(),
-  })
-  .refine((d) => !!d.tokenizeId || !!d.ticketId, {
-    message: "tokenizeId or ticketId required",
   });
 
 export async function POST(
@@ -41,11 +36,8 @@ export async function POST(
   const customer = await prisma.customer.findFirst({
     where: { id, ...customerScopeWhere(session.user, clinicId) },
   });
-  if (!customer || !customer.lunarpayCustomerId) {
-    return NextResponse.json(
-      { error: "Customer has no LunarPay id yet." },
-      { status: 400 },
-    );
+  if (!customer) {
+    return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 
   try {
@@ -54,30 +46,22 @@ export async function POST(
     });
     const setDefault = parsed.data.setDefault ?? pmCount === 0;
 
-    const lp = await lunarpay.savePaymentMethod(customer.lunarpayCustomerId, {
-      tokenizeId: parsed.data.tokenizeId,
-      ticketId: parsed.data.ticketId,
-      paymentMethod: parsed.data.paymentMethod,
-      nameHolder: parsed.data.nameHolder,
-      lastFour: parsed.data.lastFour,
-      expMonth: parsed.data.expMonth,
-      expYear: parsed.data.expYear,
-      setDefault,
-    });
+    // Read the card back from Fortis: the vault must exist in our location,
+    // and its last four / expiry come from Fortis, not the browser.
+    const vault = await payments.vaultedCard(parsed.data.tokenizeId);
 
     // Re-adding a card already on file (commonly to renew an expiry) updates
     // that row instead of leaving two identical cards in the wallet.
     const upserted = await upsertVaultedCard({
       customerId: customer.id,
-      setDefault: !!lp.data.isDefault || setDefault,
+      setDefault,
       card: {
-        lunarpayPaymentMethodId: lp.data.id,
-        lunarpayCustomerId: customer.lunarpayCustomerId,
-        sourceType: lp.data.sourceType,
-        lastDigits: lp.data.lastDigits ?? null,
-        nameHolder: lp.data.nameHolder ?? null,
-        expMonth: lp.data.expMonth ?? null,
-        expYear: lp.data.expYear ?? null,
+        fortisAccountVaultId: vault.accountVaultId,
+        sourceType: vault.sourceType,
+        lastDigits: vault.lastDigits,
+        nameHolder: vault.nameHolder ?? parsed.data.nameHolder ?? null,
+        expMonth: vault.expMonth,
+        expYear: vault.expYear,
       },
     });
     const pm = await prisma.paymentMethod.findUniqueOrThrow({
@@ -95,7 +79,7 @@ export async function POST(
 
     return NextResponse.json({ data: { id: pm.id } }, { status: 201 });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Failed to save card.";
     return NextResponse.json({ error: msg }, { status });
   }

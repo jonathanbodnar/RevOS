@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
 import { assignDefaultProvider } from "@/lib/default-provider";
 import { storablePhone } from "@/lib/phone";
@@ -33,37 +32,13 @@ export async function POST(req: Request) {
   }
   const d = parsed.data;
 
-  // Create on LunarPay first so we get the canonical id. LunarPay does an
-  // email upsert globally under our single merchant — so two clinics sharing
-  // the same customer email will point to the same LunarPay customer id.
-  // That's intentional (they're really the same person/card) but the charge
-  // description below always carries the clinic context for auditability.
-  let lpCustomerId: number | null = null;
-  try {
-    if (d.email || d.firstName || d.lastName) {
-      const lp = await lunarpay.createCustomer({
-        firstName: d.firstName || undefined,
-        lastName: d.lastName || undefined,
-        email: d.email || undefined,
-        phone: d.phone || undefined,
-        address: d.address || undefined,
-        city: d.city || undefined,
-        state: d.state || undefined,
-        zip: d.zip || undefined,
-      });
-      lpCustomerId = lp.data.id;
-    }
-  } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
-    const msg = e instanceof Error ? e.message : "LunarPay error";
-    return NextResponse.json({ error: `LunarPay: ${msg}` }, { status });
-  }
-
-  // If the same LP customer id already exists on a local record for this
-  // clinic, don't duplicate.
-  if (lpCustomerId) {
+  // One record per person per clinic: the same email in this clinic is the
+  // same patient (cards are saved per record, so a duplicate would split them).
+  if (d.email) {
     const existing = await prisma.customer.findFirst({
-      where: { clinicId, lunarpayCustomerId: lpCustomerId },
+      where: { clinicId, email: { equals: d.email, mode: "insensitive" } },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
     });
     if (existing) {
       return NextResponse.json({ data: { id: existing.id } }, { status: 200 });
@@ -73,7 +48,6 @@ export async function POST(req: Request) {
   const customer = await prisma.customer.create({
     data: {
       clinicId,
-      lunarpayCustomerId: lpCustomerId ?? undefined,
       firstName: d.firstName || null,
       lastName: d.lastName || null,
       email: d.email || null,
@@ -92,7 +66,6 @@ export async function POST(req: Request) {
     action: "customer.create",
     targetType: "Customer",
     targetId: customer.id,
-    metadata: { lunarpayCustomerId: lpCustomerId },
   });
 
   await assignDefaultProvider(customer.id, clinicId);

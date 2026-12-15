@@ -2,15 +2,17 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError, UNCONFIRMED_MESSAGE, type ChargeKind } from "@/lib/payments";
+import { isUniqueViolation } from "@/lib/charge-record";
 import { logAudit } from "@/lib/audit";
 import { assignDefaultProvider } from "@/lib/default-provider";
 import { requireStringParams } from "@/lib/route-params";
 import { calcFee } from "@/lib/fees";
 import { resolveOrCreateImplementorByName } from "@/lib/implementor";
 import { recordFailedCharge } from "@/lib/failed-charge";
-import { recordLunarPayCharge } from "@/lib/charge-record";
+import { recordProcessorCharge } from "@/lib/charge-record";
 import { formatMoneyCents } from "@/lib/format";
+import { addFrequency, createScheduleRecord, createSubscriptionRecord, parseDay } from "@/lib/billing";
 import {
   MASTER_SUBSCRIPTION_CENTS,
   MASTER_SUBSCRIPTION_OPTIONS_CENTS,
@@ -19,36 +21,51 @@ import {
 } from "@/lib/master-link";
 
 /**
- * Public submit endpoint for a reusable hosted payment link.
+ * Public submit endpoint for a hosted payment link (reusable links, the Master
+ * Link, invoices and one-time subscription links).
  *
- * Two distinct flows depending on the Fortis intention type:
+ * The page tokenizes the card with Fortis Elements (no charge) and sends us
+ * the account vault id. We:
+ *   1) find or create the patient (by email; a link made for one patient is
+ *      always that patient),
+ *   2) read the vault back from Fortis and save the card,
+ *   3) charge what's due today through Fortis (setup fee, first payment, down
+ *      payment, or the whole one-time amount),
+ *   4) save any subscription / installment plan, which RevOS's billing cron
+ *      charges from then on.
  *
- * A) transactionId present (mode: "payment" → transaction intention):
- *    Fortis already charged the card inside the iframe. We create the customer
- *    and record the charge in our DB. We must NOT call lunarpay.createCharge()
- *    again — the money already moved.
+ * The amount always comes from the link, never the browser. A reusable link
+ * stays open; a one-time link (invoice, single-patient subscription) closes
+ * once it's paid.
  *
- * B) tokenizeId present (mode: "subscription" | "combined" | "installments" →
- *    tokenization intention): Fortis vaulted the card without ANY charge.
- *    We:
- *    1) Create LunarPay customer.
- *    2) Attach the saved payment method via tokenizeId.
- *    3) Run the day-of charge via createCharge (setup fee, first sub
- *       payment, or first installment) — skipped for trials and for
- *       installments where the first payment is deferred.
- *    4) Create the LunarPay subscription / installment schedule.
- *
- * `ticketId` (legacy hasRecurring path) is still accepted for backward compat.
- *
- * The CheckoutSession is never marked completed — payment links are reusable.
+ * Never twice: before anything is charged, the submission takes a lock: a
+ * one-time link goes open → processing (a second tab or a retried request
+ * gets "already being paid"); a reusable link records one lock per saved card
+ * (the vault Fortis made for this card entry), so the same submission can't
+ * charge twice. A charge Fortis didn't answer is never reported as a decline
+ * and keeps the lock: the payer is told not to pay again.
  */
+
+/** The payer's own input was wrong: nothing was charged; the lock is released. */
+class BadInput extends Error {}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** A real "YYYY-MM-DD", no earlier than today and no more than a year out. */
+function validDay(day: string | undefined): boolean {
+  if (day === undefined) return true;
+  if (!DAY_RE.test(day)) return false;
+  const d = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== day) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  const limit = new Date(Date.now() + 366 * 86_400_000).toISOString().slice(0, 10);
+  return day >= today && day <= limit;
+}
 const Body = z.object({
-  // Exactly one of these must be present:
-  tokenizeId: z.string().min(1).optional(),    // tokenization (vault-only) flow
-  ticketId: z.string().min(1).optional(),      // legacy hasRecurring flow
-  transactionId: z.string().min(1).optional(), // transaction (charge-in-iframe) flow
+  // The Fortis account vault id from the tokenization intention.
+  tokenizeId: z.string().min(1).max(64),
   paymentMethod: z.enum(["cc", "ach"]).optional(),
-  // Card metadata Fortis returns alongside tokenize_success.
+  // Card metadata Fortis returns alongside tokenize_success (Fortis's own
+  // record wins; these are only a fallback for the name).
   lastFour: z.string().optional(),
   expMonth: z.string().optional(),
   expYear: z.string().optional(),
@@ -84,12 +101,41 @@ const Body = z.object({
         .optional(),
     })
     .optional(),
-}).refine(
-  (d) => !!d.tokenizeId || !!d.ticketId || !!d.transactionId,
-  { message: "tokenizeId, ticketId, or transactionId required" },
-);
+});
 
 type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
+
+type LinkMeta = {
+  frequency?: Frequency;
+  setupFeeCents?: number;
+  subscriptionAmountCents?: number;
+  startAfterDays?: number;
+  startsToday?: boolean;
+  trial?: boolean;
+  startOn?: string;
+  // installments (all modes)
+  installments?: boolean;
+  scheduleType?: "frequency" | "dates";
+  totalCents?: number;
+  count?: number;
+  perPaymentCents?: number[]; // array — one amount per payment
+  remainingCount?: number;
+  installFirstToday?: boolean;
+  // custom-dates installments
+  scheduledDates?: string[];
+  daysDelays?: number[];
+  firstIsToday?: boolean;
+  // optional concurrent subscription
+  subAmountCents?: number;
+  subFrequency?: Frequency;
+  subFirstChargeDate?: string | null; // "YYYY-MM-DD"; null = start immediately
+  subStartAfterDays?: number;
+  // one-time links
+  invoice?: boolean; // the exact amount, no processing fee
+  singleUse?: boolean;
+  expiresAt?: string;
+  firstChargeOn?: string; // subscription link with a later first charge
+};
 
 export async function POST(
   req: Request,
@@ -108,10 +154,12 @@ export async function POST(
     where: { token },
     include: { clinic: true },
   });
+  const meta = (sess?.metadataJson ? safeJson(sess.metadataJson) : {}) as LinkMeta;
   if (
     !sess ||
     !["payment", "subscription", "combined", "installments", "master"].includes(sess.mode) ||
-    sess.status !== "open"
+    sess.status !== "open" ||
+    (meta.expiresAt && new Date(meta.expiresAt).getTime() < Date.now())
   ) {
     return NextResponse.json(
       { error: "Link expired or invalid" },
@@ -121,12 +169,6 @@ export async function POST(
 
   const {
     tokenizeId,
-    ticketId,
-    transactionId,
-    paymentMethod,
-    lastFour,
-    expMonth,
-    expYear,
     email,
     firstName,
     lastName,
@@ -138,100 +180,118 @@ export async function POST(
   // For global links (sess.clinicId = null) use the clinic passed by the pay
   // page so transactions are attributed to the clinic that shared the link.
   const resolvedClinicId = sess.clinicId ?? bodyClinicId ?? null;
+  // A one-time link closes once it's paid.
+  const singleUse = !!meta.singleUse || !!meta.invoice || !!sess.customerId;
 
-  // Only the one-time "payment" mode can use the pure-transaction shortcut.
-  // For sub/combined/installments we MUST have a vaulted card (need a
-  // payment method id for future charges), so a tokenizeId/ticketId is
-  // required.
-  const isTransactionFlow = sess.mode === "payment" && !!transactionId;
-  if (sess.mode !== "payment" && !tokenizeId && !ticketId) {
+  if (masterCfg && ![masterCfg.firstPaymentDate, masterCfg.secondPaymentDate, masterCfg.subscriptionDate].every(validDay)) {
     return NextResponse.json(
-      {
-        error:
-          "Card was not vaulted — cannot start subscription/installment plan. Please try again.",
-      },
+      { error: "Pick dates from today up to a year out." },
       { status: 400 },
     );
   }
-  const meta = (sess.metadataJson ? safeJson(sess.metadataJson) : {}) as {
-    frequency?: Frequency;
-    setupFeeCents?: number;
-    subscriptionAmountCents?: number;
-    startAfterDays?: number;
-    startsToday?: boolean;
-    trial?: boolean;
-    startOn?: string;
-    // installments (all modes)
-    installments?: boolean;
-    scheduleType?: "frequency" | "dates";
-    totalCents?: number;
-    count?: number;
-    perPaymentCents?: number[];  // array — one amount per payment
-    remainingCount?: number;
-    installFirstToday?: boolean;
-    // custom-dates installments
-    scheduledDates?: string[];
-    daysDelays?: number[];
-    firstIsToday?: boolean;
-    // optional concurrent subscription
-    subAmountCents?: number;
-    subFrequency?: Frequency;
-    subFirstChargeDate?: string | null; // "YYYY-MM-DD"; null = start immediately
-    subStartAfterDays?: number;
+
+  // ── The lock (see the header) ─────────────────────────────────────────────
+  let lockId: string | null = null;
+  if (singleUse) {
+    const took = await prisma.checkoutSession.updateMany({
+      where: { id: sess.id, status: "open" },
+      data: { status: "processing" },
+    });
+    if (took.count !== 1) {
+      return NextResponse.json(
+        { error: "This payment is already being processed. Don't pay again: refresh in a minute to see if it went through." },
+        { status: 409 },
+      );
+    }
+  } else {
+    try {
+      const lock = await prisma.billingAttempt.create({
+        data: { kind: "checkout", targetId: sess.id, periodKey: tokenizeId, attempt: 1, amountCents: 0, status: "locked" },
+      });
+      lockId = lock.id;
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+      return NextResponse.json(
+        { error: "This card was already submitted. Don't pay again: check with the clinic that it went through." },
+        { status: 409 },
+      );
+    }
+  }
+  /** Finish the lock: "charged" keeps it (and closes a one-time link), "released" frees it, "unconfirmed" keeps it for a person. */
+  const finishLock = async (how: "charged" | "released" | "unconfirmed", customerId?: string) => {
+    if (singleUse) {
+      if (how === "unconfirmed") return; // stays "processing" until someone checks
+      await prisma.checkoutSession.update({
+        where: { id: sess.id },
+        data:
+          how === "charged"
+            ? { status: "completed", completedAt: new Date(), ...(customerId ? { customerId } : {}) }
+            : { status: "open" },
+      });
+    } else if (lockId) {
+      if (how === "released") await prisma.billingAttempt.delete({ where: { id: lockId } }).catch(() => {});
+      else await prisma.billingAttempt.update({ where: { id: lockId }, data: { status: how } }).catch(() => {});
+    }
   };
 
   // Track which stage we're in so the error log tells us exactly where the
-  // failure happened (LunarPay call N out of M).
+  // failure happened.
   let stage = "start";
-  // Set as soon as LunarPay has charged the card. A failure in any later step
+  // Set as soon as the card has been charged. A failure in any later step
   // must not reach the payer as a plain "try again" — every retry charges the
   // card again.
-  let charged: { amountCents: number; customerId: string; lunarpayChargeId: string } | null = null;
+  let charged: { amountCents: number; customerId: string; fortisTransactionId: string } | null = null;
   try {
-    // Create-or-reuse the customer. LunarPay upserts by email (returns the
-    // same customer id with created:false for a repeat email), and our
-    // Customer.lunarpayCustomerId is unique — so a returning customer (e.g.
-    // someone whose first attempt was declined but whose account was already
-    // created) maps back to the SAME LunarPay id. We must reuse the existing
-    // local row instead of trying to create a duplicate, which would otherwise
-    // fail the unique constraint and lock them out of ever paying.
-    stage = "createCustomer";
-    const lpCustomer = await lunarpay.createCustomer({
-      firstName,
-      lastName,
-      email,
-      phone,
-    });
-
-    const existingCustomer = await prisma.customer.findUnique({
-      where: { lunarpayCustomerId: lpCustomer.data.id },
-    });
-
+    stage = "customer";
     // Resolve the ?implementor= tag to an implementor id (creating it if new).
     const implementorId = await resolveOrCreateImplementorByName(implementorName);
+
+    // A link made for one patient is that patient. Otherwise the same email is
+    // the same person: this clinic's record first, then any (so a returning
+    // patient who once paid elsewhere keeps one record, like before).
+    const existingCustomer = sess.customerId
+      ? await prisma.customer.findUnique({ where: { id: sess.customerId } })
+      : (resolvedClinicId
+          ? await prisma.customer.findFirst({
+              where: { clinicId: resolvedClinicId, email: { equals: email, mode: "insensitive" } },
+              orderBy: { createdAt: "asc" },
+            })
+          : null) ??
+        (await prisma.customer.findFirst({
+          where: { email: { equals: email, mode: "insensitive" } },
+          orderBy: { createdAt: "asc" },
+        }));
 
     const customer = existingCustomer
       ? await prisma.customer.update({
           where: { id: existingCustomer.id },
-          data: {
-            email,
-            firstName,
-            lastName,
-            phone: phone ?? existingCustomer.phone,
-            // Attribute to this clinic only if not already attributed, so a
-            // returning customer is never silently moved between clinics.
-            ...(existingCustomer.clinicId ? {} : { clinicId: resolvedClinicId }),
-            // Set the implementor only if the tag is present and the customer
-            // isn't already attributed to one.
-            ...(implementorId && !existingCustomer.implementorId
-              ? { implementorId }
-              : {}),
-          },
+          data: sess.customerId
+            ? {
+                // A patient's own link: fill blanks only.
+                email: existingCustomer.email ?? email,
+                firstName: existingCustomer.firstName ?? firstName,
+                lastName: existingCustomer.lastName ?? lastName,
+                phone: existingCustomer.phone ?? phone ?? null,
+              }
+            : {
+                // Fill blanks only: a payer typing a name never rewrites an
+                // existing patient's details.
+                firstName: existingCustomer.firstName || firstName,
+                lastName: existingCustomer.lastName || lastName,
+                phone: existingCustomer.phone || phone || null,
+                // Attribute to this clinic only if not already attributed, so a
+                // returning customer is never silently moved between clinics.
+                ...(existingCustomer.clinicId ? {} : { clinicId: resolvedClinicId }),
+                // Set the implementor only if the tag is present and the customer
+                // isn't already attributed to one.
+                ...(implementorId && !existingCustomer.implementorId
+                  ? { implementorId }
+                  : {}),
+              },
         })
       : await prisma.customer.create({
           data: {
             clinicId: resolvedClinicId,
-            lunarpayCustomerId: lpCustomer.data.id,
             email,
             firstName,
             lastName,
@@ -257,93 +317,86 @@ export async function POST(
       metadata: { email, paymentLinkId: sess.id, returning: !!existingCustomer },
     });
 
-    const lpCustomerId = customer.lunarpayCustomerId;
-    if (!lpCustomerId) {
-      return NextResponse.json(
-        { error: "Failed to create LunarPay customer" },
-        { status: 500 },
-      );
-    }
-
-    // ─── PURE TRANSACTION FLOW (one-time payment, no vault) ───────────────
-    // Fortis already charged the card inside the iframe (with processing fee
-    // included in the intention amount). Record the fee-included total in DB.
-    if (isTransactionFlow) {
-      const clinicLabel = sess.clinic?.name ?? "RevOS";
-      const { totalCents } = calcFee(sess.amountCents);
-      await prisma.charge.create({
-        data: {
-          clinicId: resolvedClinicId,
-          customerId: customer.id,
-          paymentMethodId: null,
-          paymentLinkId: sess.id,
-          lunarpayChargeId: transactionId!,
-          fortisTransactionId: transactionId!,
-          amountCents: totalCents,
-          status: "paid",
-          paymentMethodType: paymentMethod ?? "cc",
-          description: sess.description ?? `[${clinicLabel}]`,
-        },
-      });
-
-      await logAudit({
-        actorId: null,
-        actorRole: "CUSTOMER",
-        clinicId: resolvedClinicId,
-        action: "charge.complete.payment_link",
-        targetType: "CheckoutSession",
-        targetId: sess.id,
-        metadata: { amountCents: totalCents, customerId: customer.id, transactionId },
-      });
-
-      return NextResponse.json({ ok: true });
-    }
-
-    // ─── VAULT FLOW (subscription / combined / installments / trial) ──────
-    // Fortis saved the card only (no $0.01 auth when using tokenization).
-    // Vault it, optionally charge, then create the sub / schedule.
-
+    // ─── SAVE THE CARD ──────────────────────────────────────────────────────
+    // Read the vault back from Fortis: it must exist in our location, and its
+    // last four / expiry come from Fortis, not the browser.
+    stage = "saveCard";
+    const vault = await payments.vaultedCard(tokenizeId, { fresh: true });
     const existingCount = await prisma.paymentMethod.count({
       where: { customerId: customer.id, isActive: true },
     });
     const setDefault = existingCount === 0;
-
-    stage = "savePaymentMethod";
-    const lpPm = await lunarpay.savePaymentMethod(lpCustomerId, {
-      tokenizeId,
-      ticketId,
-      paymentMethod,
-      nameHolder: `${firstName} ${lastName}`.trim(),
-      lastFour,
-      expMonth,
-      expYear,
-      setDefault,
-    });
-
     // A patient who already saved this card (e.g. via the update-card link)
     // and then types it again here should update that row, not gain a second
-    // one — LunarPay returns a fresh id each time, so nothing else catches it.
+    // one — Fortis makes a new vault each time, so nothing else catches it.
     const upserted = await upsertVaultedCard({
       customerId: customer.id,
-      setDefault: !!lpPm.data.isDefault || setDefault,
+      setDefault,
       card: {
-        lunarpayPaymentMethodId: lpPm.data.id,
-        lunarpayCustomerId: lpCustomerId,
-        sourceType: lpPm.data.sourceType,
-        lastDigits: lpPm.data.lastDigits ?? null,
-        nameHolder: lpPm.data.nameHolder ?? null,
-        expMonth: lpPm.data.expMonth ?? null,
-        expYear: lpPm.data.expYear ?? null,
+        fortisAccountVaultId: vault.accountVaultId,
+        sourceType: vault.sourceType,
+        lastDigits: vault.lastDigits,
+        nameHolder: vault.nameHolder ?? `${firstName} ${lastName}`.trim(),
+        expMonth: vault.expMonth,
+        expYear: vault.expYear,
       },
     });
     const pm = await prisma.paymentMethod.findUniqueOrThrow({
       where: { id: upserted.id },
     });
+    const accountVaultId = vault.accountVaultId;
 
     const clinicLabel = sess.clinic?.name ?? "RevOS";
     const description = sess.description
       ? `[${clinicLabel}] ${sess.description}`
       : `[${clinicLabel}]`;
+
+    /** Charge today through Fortis and record it (or the decline). */
+    const chargeNow = async (
+      amountCents: number,
+      kind: ChargeKind,
+      failDescription: string | null,
+    ) => {
+      let res: Awaited<ReturnType<typeof payments.charge>>;
+      try {
+        res = await payments.charge({ accountVaultId, amount: amountCents, description, kind });
+      } catch (e) {
+        // Only a real decline is a failed payment (and alert). Unconfirmed or
+        // refused charges aren't the patient's decline.
+        if (e instanceof PaymentError && e.kind === "declined") {
+          await recordFailedCharge({
+            clinicId: resolvedClinicId,
+            customerId: customer.id,
+            paymentMethodId: pm.id,
+            amountCents,
+            reason: e.message,
+            paymentLinkId: sess.id,
+            paymentMethodType: pm.sourceType,
+            description: failDescription,
+          });
+        }
+        throw e;
+      }
+      charged = {
+        amountCents: (charged?.amountCents ?? 0) + res.data.amount,
+        customerId: customer.id,
+        fortisTransactionId: res.data.id,
+      };
+      await recordProcessorCharge({
+        clinicId: resolvedClinicId,
+        customerId: customer.id,
+        paymentMethodId: pm.id,
+        paymentLinkId: sess.id,
+        fortisTransactionId: res.data.id,
+        amountCents: res.data.amount,
+        status: res.data.status,
+        paymentMethodType: res.data.paymentMethod,
+        description: sess.description ?? null,
+      });
+      return res;
+    };
+
+    const closeIfSingleUse = () => finishLock("charged", customer.id);
 
     // ─── MASTER (configurable) FLOW ───────────────────────────────────────
     // The payer chose the amounts at checkout. Charge the down payment now
@@ -352,10 +405,7 @@ export async function POST(
     // applied to every payment.
     if (sess.mode === "master") {
       if (!masterCfg) {
-        return NextResponse.json(
-          { error: "Missing payment configuration. Please try again." },
-          { status: 400 },
-        );
+        throw new BadInput("Missing payment configuration. Please try again.");
       }
       const subscriptionBaseCents = masterCfg.subscriptionCents ?? MASTER_SUBSCRIPTION_CENTS;
 
@@ -365,10 +415,7 @@ export async function POST(
       const isSplit = masterCfg.split && downCents > 0;
 
       if (downCents === 0 && !masterCfg.subscription) {
-        return NextResponse.json(
-          { error: "Enter a down payment or enable the subscription." },
-          { status: 400 },
-        );
+        throw new BadInput("Enter a down payment or enable the subscription.");
       }
 
       // Amount due today: payer-specified when split (defaults to half), else
@@ -379,31 +426,19 @@ export async function POST(
       const secondBase = isSplit ? downCents - firstBase : 0;
 
       if (isSplit && (firstBase < 50 || secondBase < 50 || firstBase > downCents)) {
-        return NextResponse.json(
-          {
-            error:
-              "Each split payment must be at least $0.50 and the first payment can't exceed the total.",
-          },
-          { status: 400 },
-        );
+        throw new BadInput("Each split payment must be at least $0.50 and the first payment can't exceed the total.");
       }
       if (isSplit && !masterCfg.secondPaymentDate) {
-        return NextResponse.json(
-          { error: "A date for the second payment is required." },
-          { status: 400 },
-        );
+        throw new BadInput("A date for the second payment is required.");
       }
 
       // When the payer chose to schedule the first/down payment for later, we
       // defer it instead of charging at checkout.
-      const todayStr = todayIso().slice(0, 10);
+      const todayStr = todayDay();
       const deferFirst =
         !!masterCfg.firstPaymentDate && masterCfg.firstPaymentDate >= todayStr;
       if (masterCfg.firstPaymentDate && masterCfg.firstPaymentDate < todayStr) {
-        return NextResponse.json(
-          { error: "The first payment date can't be in the past." },
-          { status: 400 },
-        );
+        throw new BadInput("The first payment date can't be in the past.");
       }
 
       // Care-credit flags: such payments are financed by the clinic externally
@@ -413,10 +448,10 @@ export async function POST(
         isSplit && !!masterCfg.secondIsCareCredit && secondBase >= 1;
 
       // Collect every payment that should be scheduled (vs charged today) so we
-      // can register them in a single LunarPay payment-schedule.
+      // can save them as one payment plan.
       const scheduledPayments: { amount: number; date: string }[] = [];
-      let chargedTodayBase = 0;
       const careCreditLogs: { amountCents: number }[] = [];
+      const recurringFollows = masterCfg.subscription || isSplit || deferFirst;
 
       // 1) First/down payment: care credit (log only), charge today, or schedule.
       if (firstIsCareCredit) {
@@ -428,47 +463,12 @@ export async function POST(
             date: masterCfg.firstPaymentDate,
           });
         } else {
-          const { totalCents: firstTotal } = calcFee(firstBase);
-          stage = "createCharge.master.downPayment";
-          let lpCharge: Awaited<ReturnType<typeof lunarpay.createCharge>>;
-          try {
-            lpCharge = await lunarpay.createCharge({
-              customerId: lpCustomerId,
-              paymentMethodId: lpPm.data.id,
-              amount: firstTotal,
-              description,
-            });
-          } catch (e) {
-            await recordFailedCharge({
-              clinicId: resolvedClinicId,
-              customerId: customer.id,
-              paymentMethodId: pm.id,
-              amountCents: firstTotal,
-              reason: e instanceof Error ? e.message : "Charge declined.",
-              paymentLinkId: sess.id,
-              paymentMethodType: "cc",
-              description: sess.description ?? "Down payment",
-            });
-            throw e;
-          }
-          chargedTodayBase = firstBase;
-          charged = {
-            amountCents: lpCharge.data.amount,
-            customerId: customer.id,
-            lunarpayChargeId: String(lpCharge.data.id),
-          };
-          await recordLunarPayCharge({
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            paymentLinkId: sess.id,
-            lunarpayChargeId: String(lpCharge.data.id),
-            fortisTransactionId: lpCharge.data.fortisTransactionId ?? null,
-            amountCents: lpCharge.data.amount,
-            status: lpCharge.data.status,
-            paymentMethodType: lpCharge.data.paymentMethod,
-            description: sess.description ?? null,
-          });
+          stage = "charge.master.downPayment";
+          await chargeNow(
+            calcFee(firstBase).totalCents,
+            recurringFollows ? "first" : "customer_once",
+            sess.description ?? "Down payment",
+          );
         }
       }
 
@@ -496,68 +496,34 @@ export async function POST(
         });
       }
 
-      // Register any deferred payments as one LunarPay schedule.
+      // Save any deferred payments as one plan (the billing cron charges them).
       if (scheduledPayments.length > 0) {
-        stage = "createSchedule.master";
-        const lpSchedule = await lunarpay.createSchedule({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          description,
+        stage = "schedule.master";
+        await createScheduleRecord({
+          clinicId: resolvedClinicId,
+          customerId: customer.id,
+          paymentMethodId: pm.id,
+          description: sess.description ?? null,
           payments: scheduledPayments,
-        });
-        await prisma.paymentSchedule.create({
-          data: {
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            lunarpayScheduleId: lpSchedule.data.id,
-            // Mirror LunarPay's schedule ledger exactly. The previous values
-            // mixed base dollars with fee-included webhook amounts, causing
-            // the schedule to complete early and disagree with LunarPay.
-            totalAmountCents: Math.round(lpSchedule.data.totalAmount),
-            paidAmountCents: Math.round(lpSchedule.data.paidAmount),
-            status: lpSchedule.data.status,
-            description: sess.description ?? null,
-            paymentsJson: JSON.stringify(lpSchedule.data.payments),
-          },
         });
       }
 
-      // 3) $250 or $350/mo subscription starting on the chosen date (default +30d).
+      // 3) $250 or $350/mo subscription, first charged on the chosen date (default +30d).
       if (masterCfg.subscription) {
-        const subDate =
-          masterCfg.subscriptionDate ||
-          addDaysIso(todayIso(), MASTER_SUBSCRIPTION_DEFAULT_DAYS);
-        const lpStartOn = subtractOneFrequency(subDate, MASTER_SUBSCRIPTION_FREQUENCY);
-        const { totalCents: subTotal } = calcFee(subscriptionBaseCents);
-
-        stage = "createSubscription.master";
-        const lpSub = await lunarpay.createSubscription({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          amount: subTotal,
+        const subDay =
+          masterCfg.subscriptionDate && masterCfg.subscriptionDate >= todayStr
+            ? masterCfg.subscriptionDate
+            : addDaysDay(todayStr, MASTER_SUBSCRIPTION_DEFAULT_DAYS);
+        stage = "subscription.master";
+        await createSubscriptionRecord({
+          clinicId: resolvedClinicId,
+          customerId: customer.id,
+          paymentMethodId: pm.id,
+          paymentLinkId: sess.id,
+          amountCents: calcFee(subscriptionBaseCents).totalCents,
           frequency: MASTER_SUBSCRIPTION_FREQUENCY,
-          startOn: lpStartOn,
-        });
-
-        const nextPaymentOn = lpSub.data.nextPaymentOn
-          ? new Date(lpSub.data.nextPaymentOn)
-          : addOneFrequency(new Date(lpStartOn), MASTER_SUBSCRIPTION_FREQUENCY);
-
-        await prisma.subscription.create({
-          data: {
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            paymentLinkId: sess.id,
-            lunarpaySubscriptionId: lpSub.data.id,
-            amountCents: subTotal,
-            frequency: MASTER_SUBSCRIPTION_FREQUENCY,
-            status: lpSub.data.status,
-            startOn: lpSub.data.startOn ? new Date(lpSub.data.startOn) : new Date(lpStartOn),
-            nextPaymentOn,
-            description: sess.description ?? null,
-          },
+          firstChargeOn: parseDay(subDay),
+          description: sess.description ?? null,
         });
       }
 
@@ -578,59 +544,22 @@ export async function POST(
         },
       });
 
+      await closeIfSingleUse();
       return NextResponse.json({ ok: true });
     }
 
-    // 4) Day-of charge — skipped entirely for trial subscriptions.
-    //    Combined mode's `amountCents` already bundles setup fee + (sub if
-    //    starting today); subscription mode uses its amount; installments
-    //    use the first-payment amount (or 0 if first payment is deferred).
-    //    Processing fee (3.9% + $0.39) is added on top before sending to
-    //    LunarPay.
-    if (!meta.trial && sess.amountCents > 0) {
-      const { totalCents: chargeTotal } = calcFee(sess.amountCents);
-      stage = "createCharge.dayOf";
-      let lpCharge: Awaited<ReturnType<typeof lunarpay.createCharge>>;
-      try {
-        lpCharge = await lunarpay.createCharge({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          amount: chargeTotal,
-          description,
-        });
-      } catch (e) {
-        await recordFailedCharge({
-          clinicId: resolvedClinicId,
-          customerId: customer.id,
-          paymentMethodId: pm.id,
-          amountCents: chargeTotal,
-          reason: e instanceof Error ? e.message : "Charge declined.",
-          paymentLinkId: sess.id,
-          paymentMethodType: "cc",
-          description: sess.description ?? null,
-        });
-        throw e;
-      }
-      charged = {
-        amountCents: lpCharge.data.amount,
-        customerId: customer.id,
-        lunarpayChargeId: String(lpCharge.data.id),
-      };
-      await recordLunarPayCharge({
-        clinicId: resolvedClinicId,
-        customerId: customer.id,
-        paymentMethodId: pm.id,
-        paymentLinkId: sess.id,
-        lunarpayChargeId: String(lpCharge.data.id),
-        fortisTransactionId: lpCharge.data.fortisTransactionId ?? null,
-        amountCents: lpCharge.data.amount,
-        status: lpCharge.data.status,
-        paymentMethodType: lpCharge.data.paymentMethod,
-        description: sess.description ?? null,
-      });
+    // ─── DAY-OF CHARGE (one-time amount, setup fee, or first payment) ───────
+    const laterFirstCharge =
+      sess.mode === "subscription" && meta.firstChargeOn && meta.firstChargeOn > todayDay()
+        ? meta.firstChargeOn
+        : null;
+    if (!meta.trial && !laterFirstCharge && sess.amountCents > 0) {
+      // An invoice is the exact amount; everything else adds the processing fee.
+      const chargeTotal = meta.invoice ? sess.amountCents : calcFee(sess.amountCents).totalCents;
+      stage = "charge.dayOf";
+      await chargeNow(chargeTotal, sess.mode === "payment" ? "customer_once" : "first", sess.description ?? null);
     }
 
-    // 5a) Create installment schedule if this is an installments link.
     if (sess.mode === "installments" && meta.installments) {
       const perPaymentCentsArr = Array.isArray(meta.perPaymentCents)
         ? meta.perPaymentCents
@@ -638,12 +567,10 @@ export async function POST(
 
       const scheduleType = meta.scheduleType ?? "frequency";
 
-      // Build scheduled payments list (excluding the first if charged today)
-      let payments: { amount: number; date: string }[] = [];
+      let planPayments: { amount: number; date: string }[] = [];
 
       if (scheduleType === "dates") {
         if (meta.daysDelays) {
-          // Relative days delay mode
           const delays = meta.daysDelays;
           const today = new Date();
           const dates: string[] = [today.toISOString().slice(0, 10)];
@@ -656,17 +583,15 @@ export async function POST(
             currentDate = nextDate;
           }
 
-          // First payment is charged today, remaining are scheduled
-          payments = dates.slice(1).map((date, i) => {
+          planPayments = dates.slice(1).map((date, i) => {
             const base = perPaymentCentsArr[1 + i] ?? perPaymentCentsArr[0];
             return { amount: calcFee(base).totalCents, date };
           });
         } else {
-          // Legacy absolute dates fallback
           const dates = meta.scheduledDates ?? [];
           const firstIsToday = meta.firstIsToday ?? false;
           const startIdx = firstIsToday ? 1 : 0;
-          payments = dates.slice(startIdx).map((date, i) => {
+          planPayments = dates.slice(startIdx).map((date, i) => {
             const base = perPaymentCentsArr[startIdx + i] ?? perPaymentCentsArr[0];
             return { amount: calcFee(base).totalCents, date };
           });
@@ -674,91 +599,50 @@ export async function POST(
       } else {
         const frequency: Frequency = (meta.frequency as Frequency) || "monthly";
         const remainingCount = meta.remainingCount ?? 0;
-        let nextDate = addOneFrequency(new Date(), frequency);
+        let nextDate = addFrequency(parseDay(todayDay()), frequency);
         for (let i = 0; i < remainingCount; i++) {
           const base = perPaymentCentsArr[i + 1] ?? perPaymentCentsArr[0];
-          payments.push({
+          planPayments.push({
             amount: calcFee(base).totalCents,
             date: nextDate.toISOString().slice(0, 10),
           });
-          nextDate = addOneFrequency(nextDate, frequency);
+          nextDate = addFrequency(nextDate, frequency);
         }
       }
 
-      if (payments.length > 0) {
-        stage = "createSchedule.installments";
-        const lpSchedule = await lunarpay.createSchedule({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          description,
-          payments,
-        });
-
-        const firstPaymentCents = perPaymentCentsArr[0] ?? 0;
-        const chargedToday = scheduleType === "dates"
-          ? (meta.daysDelays ? firstPaymentCents : (meta.firstIsToday ? firstPaymentCents : 0))
-          : (meta.installFirstToday ? firstPaymentCents : 0);
-
-        await prisma.paymentSchedule.create({
-          data: {
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            lunarpayScheduleId: lpSchedule.data.id,
-            totalAmountCents: Math.round(lpSchedule.data.totalAmount),
-            paidAmountCents: Math.round(lpSchedule.data.paidAmount),
-            status: lpSchedule.data.status,
-            description: sess.description ?? null,
-            paymentsJson: JSON.stringify(lpSchedule.data.payments),
-          },
+      if (planPayments.length > 0) {
+        stage = "schedule.installments";
+        await createScheduleRecord({
+          clinicId: resolvedClinicId,
+          customerId: customer.id,
+          paymentMethodId: pm.id,
+          description: sess.description ?? null,
+          payments: planPayments,
         });
       }
 
-      // Optional concurrent subscription — startOn computed from desired first charge date.
       if (meta.subAmountCents && meta.subFrequency && meta.subAmountCents >= 50) {
-        let lpStartOn: string;
-        if (meta.subStartAfterDays !== undefined) {
-          const startAfterDays = Number(meta.subStartAfterDays);
-          if (startAfterDays > 0) {
-            const desired = addDaysIso(todayIso(), startAfterDays);
-            lpStartOn = subtractOneFrequency(desired, meta.subFrequency);
-          } else {
-            lpStartOn = todayIso();
-          }
-        } else if (meta.subFirstChargeDate) {
-          lpStartOn = subtractOneFrequency(meta.subFirstChargeDate, meta.subFrequency);
+        // First charge: N days out, or the chosen date, or (no date) one
+        // cycle from today.
+        let firstChargeOn: Date;
+        if (meta.subStartAfterDays !== undefined && Number(meta.subStartAfterDays) > 0) {
+          firstChargeOn = parseDay(addDaysDay(todayDay(), Number(meta.subStartAfterDays)));
+        } else if (meta.subStartAfterDays === undefined && meta.subFirstChargeDate) {
+          firstChargeOn = parseDay(meta.subFirstChargeDate);
         } else {
-          lpStartOn = todayIso();
+          firstChargeOn = addFrequency(parseDay(todayDay()), meta.subFrequency);
         }
 
-        const { totalCents: subTotal } = calcFee(meta.subAmountCents);
-        stage = "createSubscription.concurrent";
-        const lpSub = await lunarpay.createSubscription({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          amount: subTotal,
+        stage = "subscription.concurrent";
+        await createSubscriptionRecord({
+          clinicId: resolvedClinicId,
+          customerId: customer.id,
+          paymentMethodId: pm.id,
+          paymentLinkId: sess.id,
+          amountCents: calcFee(meta.subAmountCents).totalCents,
           frequency: meta.subFrequency,
-          startOn: lpStartOn,
-        });
-
-        const nextPaymentOn = lpSub.data.nextPaymentOn
-          ? new Date(lpSub.data.nextPaymentOn)
-          : addOneFrequency(new Date(lpStartOn), meta.subFrequency);
-
-        await prisma.subscription.create({
-          data: {
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            paymentLinkId: sess.id,
-            lunarpaySubscriptionId: lpSub.data.id,
-            amountCents: subTotal,
-            frequency: meta.subFrequency,
-            status: lpSub.data.status,
-            startOn: new Date(lpStartOn),
-            nextPaymentOn,
-            description: sess.description ?? null,
-          },
+          firstChargeOn,
+          description: sess.description ?? null,
         });
       }
 
@@ -772,17 +656,13 @@ export async function POST(
         metadata: { totalCents: meta.totalCents, count: meta.count, customerId: customer.id },
       });
 
+      await closeIfSingleUse();
       return NextResponse.json({ ok: true });
     }
 
-    // 5b) Create the LP subscription if applicable.
     if (sess.mode === "subscription" || sess.mode === "combined") {
       const frequency: Frequency = (meta.frequency as Frequency) || "monthly";
 
-      // Subscription amount: meta value for combined links; falls back to the
-      // session amount for legacy "subscription" links.
-      // For trial links the real subscription amount lives in meta since
-      // sess.amountCents is 0 (nothing charged day-of).
       const subAmountCents =
         sess.mode === "combined"
           ? meta.subscriptionAmountCents ?? 0
@@ -790,64 +670,33 @@ export async function POST(
           ? meta.subscriptionAmountCents ?? sess.amountCents
           : sess.amountCents;
 
-      // Calculate startOn so the FIRST LP charge lands when the clinic wants:
-      //   nextPaymentOn = startOn + 1 frequency (per LP)
-      //   ⇒ startOn = (desired_first_charge_date - 1 frequency)
-      // For "starts today" cases (subscription mode, or combined with
-      // startAfterDays = 0), startOn = today so the next LP charge happens
-      // 1 frequency from now (the first sub charge for today was already
-      // bundled into the createCharge above).
-      // For combined with N-day delay, desiredFirstCharge = today + N days,
-      // and startOn = (desiredFirstCharge - 1 frequency).
-      let lpStartOn: string;
-      if (sess.mode === "combined") {
-        const startAfterDays = resolveStartAfterDays(meta);
-        if (startAfterDays > 0) {
-          const desired = addDaysIso(todayIso(), startAfterDays);
-          lpStartOn = subtractOneFrequency(desired, frequency);
-        } else {
-          lpStartOn = todayIso();
-        }
+      // First charge by the billing cron. The day-of charge (or the trial)
+      // covers the first cycle, so it's one cycle from today unless the link
+      // starts later.
+      let firstChargeOn: Date;
+      if (laterFirstCharge) {
+        firstChargeOn = parseDay(laterFirstCharge);
+      } else if (sess.mode === "combined" && resolveStartAfterDays(meta) > 0) {
+        firstChargeOn = parseDay(addDaysDay(todayDay(), resolveStartAfterDays(meta)));
       } else {
-        lpStartOn = todayIso();
+        firstChargeOn = addFrequency(parseDay(todayDay()), frequency);
       }
 
       if (subAmountCents >= 50) {
-        const { totalCents: subBillingTotal } = calcFee(subAmountCents);
-        stage = "createSubscription";
-        const lpSub = await lunarpay.createSubscription({
-          customerId: lpCustomerId,
-          paymentMethodId: lpPm.data.id,
-          amount: subBillingTotal,
+        stage = "subscription";
+        await createSubscriptionRecord({
+          clinicId: resolvedClinicId,
+          customerId: customer.id,
+          paymentMethodId: pm.id,
+          paymentLinkId: sess.id,
+          amountCents: calcFee(subAmountCents).totalCents,
           frequency,
-          startOn: lpStartOn,
-          trial: !!meta.trial,
-        });
-
-        const nextPaymentOn = lpSub.data.nextPaymentOn
-          ? new Date(lpSub.data.nextPaymentOn)
-          : addOneFrequency(new Date(lpStartOn), frequency);
-
-        await prisma.subscription.create({
-          data: {
-            clinicId: resolvedClinicId,
-            customerId: customer.id,
-            paymentMethodId: pm.id,
-            paymentLinkId: sess.id,
-            lunarpaySubscriptionId: lpSub.data.id,
-            amountCents: subBillingTotal,
-            frequency,
-            status: lpSub.data.status,
-            startOn: lpSub.data.startOn ? new Date(lpSub.data.startOn) : new Date(lpStartOn),
-            nextPaymentOn,
-            description: sess.description ?? null,
-          },
+          firstChargeOn,
+          description: sess.description ?? null,
         });
       }
     }
 
-    // 6) Reusable link — DO NOT mark the session completed. The link stays
-    //    active so other customers can pay through the same URL.
     await logAudit({
       actorId: null,
       actorRole: "CUSTOMER",
@@ -865,62 +714,74 @@ export async function POST(
       metadata: {
         amountCents: sess.amountCents,
         customerId: customer.id,
+        invoice: !!meta.invoice,
       },
     });
 
+    await closeIfSingleUse();
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
-    const baseMsg = e instanceof Error ? e.message : "Payment failed";
-    const details = e instanceof LunarPayError ? e.details : undefined;
+    const status = e instanceof PaymentError ? e.status : 500;
+    const displayMsg = e instanceof Error ? e.message : "Payment failed";
+    const paidSoFar = charged as { amountCents: number } | null;
 
-    // If LP returned a structured `errors` object, surface the first concrete
-    // field-level message so the page shows something more useful than just
-    // "Validation error".
-    let displayMsg = baseMsg;
-    if (details && typeof details === "object") {
-      const d = details as { errors?: Record<string, unknown>; message?: string };
-      if (d.errors && typeof d.errors === "object") {
-        const firstField = Object.entries(d.errors)[0];
-        if (firstField) {
-          const [field, msg] = firstField;
-          const msgStr = Array.isArray(msg) ? msg[0] : msg;
-          displayMsg = `${baseMsg}: ${field} — ${String(msgStr)}`;
-        }
-      } else if (d.message && d.message !== baseMsg) {
-        displayMsg = `${baseMsg}: ${d.message}`;
-      }
+    if (e instanceof BadInput) {
+      await finishLock("released");
+      return NextResponse.json({ error: e.message }, { status: 400 });
     }
+
+    // The card may have been charged: keep the lock, never say "try again".
+    if (e instanceof PaymentError && e.kind === "unknown") {
+      await finishLock("unconfirmed");
+      await logAudit({
+        actorId: null,
+        actorRole: "CUSTOMER",
+        clinicId: resolvedClinicId,
+        action: "payment_link.unconfirmed",
+        targetType: "CheckoutSession",
+        targetId: sess.id,
+        metadata: { stage, reference: e.reference ?? null, fortisTransactionId: e.transactionId ?? null, chargedBefore: paidSoFar?.amountCents ?? 0 },
+      });
+      return NextResponse.json(
+        {
+          error: "We couldn't confirm your payment. Please don't pay again: the clinic will confirm it and reach out.",
+          charged: true,
+          stage,
+          unconfirmed: true,
+          detail: UNCONFIRMED_MESSAGE,
+        },
+        { status: 502 },
+      );
+    }
+    await finishLock(paidSoFar ? "charged" : "released");
 
     console.error(
       `[payment-link/public] FAILED at stage="${stage}" token=${token}`,
-      { error: displayMsg, details, sessMode: sess.mode, sessAmountCents: sess.amountCents },
+      { error: displayMsg, sessMode: sess.mode, sessAmountCents: sess.amountCents },
     );
 
-    if (charged) {
-      // The card WAS charged; a later step (recording it, the second-payment
-      // schedule, the subscription) failed. Say so plainly — a generic error
-      // here is what made staff retry and charge patients two and three
-      // times. The audit row carries what the payer chose so an admin can
-      // finish the setup by hand.
+    const paid = charged as { amountCents: number; customerId: string; fortisTransactionId: string } | null;
+    if (paid) {
+      // Money moved but the rest didn't save: tell the payer not to retry, and
+      // leave a trail so the team can finish the setup by hand.
       await logAudit({
         actorId: null,
         actorRole: "CUSTOMER",
         clinicId: resolvedClinicId,
         action: "payment_link.incomplete",
         targetType: "Customer",
-        targetId: charged.customerId,
+        targetId: paid.customerId,
         metadata: {
           stage,
           paymentLinkId: sess.id,
-          chargedCents: charged.amountCents,
-          lunarpayChargeId: charged.lunarpayChargeId,
+          chargedCents: paid.amountCents,
+          fortisTransactionId: paid.fortisTransactionId,
           master: masterCfg,
         },
       });
       return NextResponse.json(
         {
-          error: `Your payment of ${formatMoneyCents(charged.amountCents)} went through, but the rest of your plan couldn't be set up. Please don't pay again — let the clinic know so they can finish it. (stage: ${stage})`,
+          error: `Your payment of ${formatMoneyCents(paid.amountCents)} went through, but the rest of your plan couldn't be set up. Please don't pay again — let the clinic know so they can finish it. (stage: ${stage})`,
           charged: true,
           stage,
         },
@@ -929,68 +790,21 @@ export async function POST(
     }
 
     return NextResponse.json(
-      { error: `${displayMsg} (stage: ${stage})`, stage, details },
+      { error: `${displayMsg} (stage: ${stage})`, stage },
       { status },
     );
   }
 }
 
-function todayIso(): string {
-  // LunarPay expects full ISO timestamps with Z (e.g. "2026-06-06T00:00:00Z").
-  const d = new Date();
-  return new Date(
-    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0),
-  )
-    .toISOString()
-    .replace(".000Z", "Z");
+/** Today in UTC, "YYYY-MM-DD". */
+function todayDay(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
-function subtractOneFrequency(isoDate: string, frequency: Frequency): string {
-  // Accepts "YYYY-MM-DD" or full ISO; returns full ISO with Z (LP format).
-  const d = new Date(
-    isoDate.length === 10 ? `${isoDate}T00:00:00Z` : isoDate,
-  );
-  switch (frequency) {
-    case "weekly":
-      d.setUTCDate(d.getUTCDate() - 7);
-      break;
-    case "quarterly":
-      d.setUTCMonth(d.getUTCMonth() - 3);
-      break;
-    case "yearly":
-      d.setUTCFullYear(d.getUTCFullYear() - 1);
-      break;
-    default:
-      d.setUTCMonth(d.getUTCMonth() - 1);
-  }
-  return d.toISOString().replace(".000Z", "Z");
-}
-
-function addOneFrequency(d: Date, frequency: Frequency): Date {
-  const out = new Date(d);
-  switch (frequency) {
-    case "weekly":
-      out.setDate(out.getDate() + 7);
-      break;
-    case "quarterly":
-      out.setMonth(out.getMonth() + 3);
-      break;
-    case "yearly":
-      out.setFullYear(out.getFullYear() + 1);
-      break;
-    default:
-      out.setMonth(out.getMonth() + 1);
-  }
-  return out;
-}
-
-function addDaysIso(isoDate: string, days: number): string {
-  // Adds N days to a UTC ISO timestamp, preserving the LP "...Z" format.
-  const d = new Date(
-    isoDate.length === 10 ? `${isoDate}T00:00:00Z` : isoDate,
-  );
+function addDaysDay(day: string, days: number): string {
+  const d = parseDay(day);
   d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().replace(".000Z", "Z");
+  return d.toISOString().slice(0, 10);
 }
 
 /**
@@ -1006,10 +820,8 @@ function resolveStartAfterDays(meta: {
   if (typeof meta.startAfterDays === "number") return Math.max(0, meta.startAfterDays);
   if (meta.startsToday) return 0;
   if (meta.startOn) {
-    const target = new Date(
-      meta.startOn.length === 10 ? `${meta.startOn}T00:00:00Z` : meta.startOn,
-    );
-    const today = new Date(todayIso());
+    const target = parseDay(meta.startOn);
+    const today = parseDay(todayDay());
     const days = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
     return Math.max(0, days);
   }

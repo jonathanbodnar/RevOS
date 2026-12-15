@@ -1,0 +1,31 @@
+# Daily billing: charges the subscription periods and installments that are
+# due, through Fortis (src/lib/billing.ts). Railway doesn't run crons, so this
+# workflow is the scheduler. CRON_SECRET is the repository secret that matches
+# the Railway env var.
+name: Billing
+
+on:
+  schedule:
+    - cron: "0 15 * * *" # 15:00 UTC = 9 AM Central (10 AM in summer)
+  workflow_dispatch: {}
+
+# Never two billing runs at once (the ledger would stop a double charge
+# anyway; this keeps runs readable).
+concurrency:
+  group: billing
+  cancel-in-progress: false
+
+jobs:
+  bill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Charge what's due
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS --max-time 300 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/billing")
+          echo "$resp"
+          # Fail the run (and email) when Fortis refused the run or an answer
+          # never came back for a charge.
+          echo "$resp" | grep -q '"ok":true'

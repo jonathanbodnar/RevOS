@@ -1,9 +1,9 @@
 /**
  * De-duplicating vaulted cards.
  *
- * LunarPay mints a NEW payment-method id every time a card is vaulted, even for
- * the identical card on the identical customer — it has no dedupe of its own,
- * and our `@unique` on lunarpayPaymentMethodId therefore never fires. So a
+ * Fortis mints a NEW account vault every time a card is tokenized, even for
+ * the identical card on the identical customer, so our `@unique` on
+ * fortisAccountVaultId never catches a re-add on its own. So a
  * patient who saves a card via the update-card link and then types the same
  * card again at checkout silently ends up with two rows for one piece of
  * plastic, and their "default" card and the card backing their subscription can
@@ -23,8 +23,7 @@ const VaultedCardInput = z.object({
   customerId: z.string().min(1),
   setDefault: z.boolean(),
   card: z.object({
-    lunarpayPaymentMethodId: z.number().int().positive(),
-    lunarpayCustomerId: z.number().int().positive().nullable(),
+    fortisAccountVaultId: z.string().min(1).max(64),
     sourceType: z.string().min(1),
     lastDigits: z.string().nullable(),
     nameHolder: z.string().nullable(),
@@ -34,8 +33,7 @@ const VaultedCardInput = z.object({
 });
 
 export type VaultedCard = {
-  lunarpayPaymentMethodId: number;
-  lunarpayCustomerId: number | null;
+  fortisAccountVaultId: string;
   sourceType: string;
   lastDigits: string | null;
   nameHolder: string | null;
@@ -56,16 +54,16 @@ export async function upsertVaultedCard(opts: {
 }): Promise<{ id: string; deduped: boolean }> {
   const { customerId, card, setDefault } = VaultedCardInput.parse(opts);
 
-  // Same LunarPay id => the very same vault entry (webhook replay, retry).
-  const byLpId = await prisma.paymentMethod.findUnique({
-    where: { lunarpayPaymentMethodId: card.lunarpayPaymentMethodId },
+  // Same vault => the very same card entry (a retry).
+  const byVault = await prisma.paymentMethod.findUnique({
+    where: { fortisAccountVaultId: card.fortisAccountVaultId },
   });
-  if (byLpId && byLpId.customerId !== customerId) {
+  if (byVault && byVault.customerId !== customerId) {
     throw new Error("Payment method belongs to a different customer.");
   }
 
   const existing =
-    byLpId ??
+    byVault ??
     (card.lastDigits
       ? await prisma.paymentMethod.findFirst({
           where: {
@@ -89,10 +87,9 @@ export async function upsertVaultedCard(opts: {
     const updated = await prisma.paymentMethod.update({
       where: { id: existing.id },
       data: {
-        // Point at the newest vault entry — the older one may be superseded at
-        // LunarPay, and charges must use the id that still works.
-        lunarpayPaymentMethodId: card.lunarpayPaymentMethodId,
-        lunarpayCustomerId: card.lunarpayCustomerId ?? existing.lunarpayCustomerId,
+        // Point at the newest vault: it's the one we know works (and it links
+        // a card saved before the move to Fortis).
+        fortisAccountVaultId: card.fortisAccountVaultId,
         nameHolder: card.nameHolder ?? existing.nameHolder,
         expMonth: card.expMonth ?? existing.expMonth,
         expYear: card.expYear ?? existing.expYear,
@@ -106,8 +103,7 @@ export async function upsertVaultedCard(opts: {
   const created = await prisma.paymentMethod.create({
     data: {
       customerId,
-      lunarpayPaymentMethodId: card.lunarpayPaymentMethodId,
-      lunarpayCustomerId: card.lunarpayCustomerId,
+      fortisAccountVaultId: card.fortisAccountVaultId,
       sourceType: card.sourceType,
       lastDigits: card.lastDigits,
       nameHolder: card.nameHolder,

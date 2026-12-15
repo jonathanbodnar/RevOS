@@ -12,8 +12,7 @@ const input = {
   customerId: "customer-1",
   setDefault: true,
   card: {
-    lunarpayPaymentMethodId: 42,
-    lunarpayCustomerId: 10,
+    fortisAccountVaultId: "31efa3732483237895c9a23d",
     sourceType: "cc",
     lastDigits: "1234",
     nameHolder: null,
@@ -28,7 +27,7 @@ test("invalid customer ids and card metadata fail before any database access", a
     await assert.rejects(upsertVaultedCard({ ...input, customerId } as never), { name: "ZodError" });
   }
   await assert.rejects(upsertVaultedCard({ ...input, card: { ...input.card, lastDigits: { not: null } } } as never), { name: "ZodError" });
-  await assert.rejects(upsertVaultedCard({ ...input, card: { ...input.card, lunarpayPaymentMethodId: { gt: 0 } } } as never), { name: "ZodError" });
+  await assert.rejects(upsertVaultedCard({ ...input, card: { ...input.card, fortisAccountVaultId: { not: null } } } as never), { name: "ZodError" });
   assert.equal(read.mock.callCount(), 0);
 });
 
@@ -41,17 +40,17 @@ test("a vault id belonging to another customer cannot change cards or defaults",
   assert.equal(update.mock.callCount(), 0);
 });
 
-test("re-adding the same card preserves its row and vault owner while renewing expiry", async () => {
+test("re-adding the same card keeps its row, points it at the new vault, and renews the expiry", async () => {
   mock.method(prisma.paymentMethod, "findUnique", async () => null);
-  const find = mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "existing-card", customerId: input.customerId, lunarpayCustomerId: 10, nameHolder: "Existing name" }));
+  const find = mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "existing-card", customerId: input.customerId, nameHolder: "Existing name" }));
   const defaults = mock.method(prisma.paymentMethod, "updateMany", async () => ({ count: 1 }));
   const update = mock.method(prisma.paymentMethod, "update", async () => ({ id: "existing-card" }));
-  assert.deepEqual(await upsertVaultedCard({ ...input, card: { ...input.card, lunarpayCustomerId: null } }), { id: "existing-card", deduped: true });
+  assert.deepEqual(await upsertVaultedCard(input), { id: "existing-card", deduped: true });
   assert.deepEqual(find.mock.calls[0].arguments[0]?.where, { customerId: { equals: "customer-1" }, lastDigits: "1234", sourceType: "cc", isActive: true });
   assert.deepEqual(defaults.mock.calls[0].arguments[0], { where: { customerId: { equals: "customer-1" }, isDefault: true }, data: { isDefault: false } });
   assert.deepEqual(update.mock.calls[0].arguments[0], {
     where: { id: "existing-card" },
-    data: { lunarpayPaymentMethodId: 42, lunarpayCustomerId: 10, nameHolder: "Existing name", expMonth: "12", expYear: "2030", isActive: true, isDefault: true },
+    data: { fortisAccountVaultId: "31efa3732483237895c9a23d", nameHolder: "Existing name", expMonth: "12", expYear: "2030", isActive: true, isDefault: true },
   });
 });
 

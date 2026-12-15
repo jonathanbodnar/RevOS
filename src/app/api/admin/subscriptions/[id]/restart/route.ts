@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireSuperAdminApi } from "@/lib/api-guard";
 import { requireStringParams } from "@/lib/route-params";
 import { prisma } from "@/lib/prisma";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { createSubscriptionRecord } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
 import { calcFee, baseCentsFromTotal } from "@/lib/fees";
 
@@ -17,47 +17,11 @@ const Body = z.object({
   startOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 
-function addOneFrequency(d: Date, frequency: string): Date {
-  const out = new Date(d);
-  switch (frequency) {
-    case "weekly":
-      out.setUTCDate(out.getUTCDate() + 7);
-      break;
-    case "quarterly":
-      out.setUTCMonth(out.getUTCMonth() + 3);
-      break;
-    case "yearly":
-      out.setUTCFullYear(out.getUTCFullYear() + 1);
-      break;
-    default:
-      out.setUTCMonth(out.getUTCMonth() + 1);
-  }
-  return out;
-}
-
-function subtractOneFrequency(d: Date, frequency: string): Date {
-  const out = new Date(d);
-  switch (frequency) {
-    case "weekly":
-      out.setUTCDate(out.getUTCDate() - 7);
-      break;
-    case "quarterly":
-      out.setUTCMonth(out.getUTCMonth() - 3);
-      break;
-    case "yearly":
-      out.setUTCFullYear(out.getUTCFullYear() - 1);
-      break;
-    default:
-      out.setUTCMonth(out.getUTCMonth() - 1);
-  }
-  return out;
-}
-
 /**
  * Replace a subscription that stopped, on a card that works.
  *
- * LunarPay's cancel is a DELETE, so there is nothing to un-cancel — this always
- * creates a NEW subscription and links it back to the dead one.
+ * This always creates a NEW subscription and links it back to the dead one,
+ * so reporting reads it as recovered revenue.
  *
  * Deliberately never charges today. The saved-card create path bills the first
  * cycle immediately when startOn is today, and firing that from a list view
@@ -82,7 +46,6 @@ export async function POST(
 
   const old = await prisma.subscription.findUnique({
     where: { id },
-    include: { customer: { select: { id: true, lunarpayCustomerId: true } } },
   });
   if (!old) {
     return NextResponse.json({ error: "Subscription not found" }, { status: 404 });
@@ -123,6 +86,12 @@ export async function POST(
   if (!pm) {
     return NextResponse.json({ error: "Payment method not found" }, { status: 404 });
   }
+  if (!pm.fortisAccountVaultId) {
+    return NextResponse.json(
+      { error: "This card was saved before the move to Fortis and isn't linked yet. Add the card again." },
+      { status: 409 },
+    );
+  }
 
   // The stored amount already includes the processing fee. Re-running calcFee
   // over it would bill the fee twice, so recover the original base first.
@@ -147,26 +116,10 @@ export async function POST(
     );
   }
 
-  // LunarPay bills at startOn + one cycle, so send the chosen date minus a
-  // cycle to make the first charge land exactly on it (same as the create path).
-  const lpStartOn = subtractOneFrequency(startOnDate, old.frequency)
-    .toISOString()
-    .replace(".000Z", "Z");
-
-  const vaultOwnerId = pm.lunarpayCustomerId ?? old.customer.lunarpayCustomerId;
-  if (!vaultOwnerId) {
-    return NextResponse.json(
-      { error: "Customer is not synced to LunarPay" },
-      { status: 400 },
-    );
-  }
-
-  // Claim the restart BEFORE calling LunarPay. The unique index on
-  // restartedFromId makes this the actual concurrency guard: the reads above
-  // are check-then-act with a multi-second network call inside the window, so
-  // two overlapping requests would both pass them and both create a live
-  // subscription. Losing this race must cost nothing, so it happens before any
-  // billing exists.
+  // Claim the restart first. The unique index on restartedFromId is the
+  // actual concurrency guard: the reads above are check-then-act, so two
+  // overlapping requests would both pass them and both create a live
+  // subscription.
   try {
     await prisma.subscriptionRestartClaim.create({ data: { restartedFromId: old.id } });
   } catch {
@@ -177,87 +130,17 @@ export async function POST(
   }
 
   try {
-    const lpSub = await lunarpay.createSubscription({
-      customerId: vaultOwnerId,
-      paymentMethodId: pm.lunarpayPaymentMethodId,
-      amount: totalCents,
-      frequency: old.frequency as "weekly" | "monthly" | "quarterly" | "yearly",
-      startOn: lpStartOn,
-    });
-
-    // Record the live subscription id immediately. If the write below fails,
-    // this is the only trace that billing exists at the processor — without it
-    // the subscription is invisible to the webhook (which maps by
-    // lunarpaySubscriptionId), to the reconciler (which iterates our rows), and
-    // to every screen that could cancel it.
-    await logAudit({
-      actorId: guard.session.user.id ?? null,
-      actorRole: guard.session.user.originalRole,
+    // The billing cron charges it first on the chosen date.
+    const created = await createSubscriptionRecord({
       clinicId: old.clinicId,
-      action: "subscription.restart.lunarpay_created",
-      targetType: "Subscription",
-      targetId: old.id,
-      metadata: { lunarpaySubscriptionId: lpSub.data.id, totalCents },
-    }).catch(() => null);
-
-    let nextPaymentOn = lpSub.data.nextPaymentOn
-      ? new Date(lpSub.data.nextPaymentOn)
-      : addOneFrequency(new Date(lpStartOn), old.frequency);
-
-    // Month-end round-trip can miss by a few days (Mar 31 → Feb has no 31st).
-    // Repointing the date does not charge anything.
-    if (nextPaymentOn.toISOString().slice(0, 10) !== parsed.data.startOn) {
-      try {
-        const fixed = await lunarpay.updateSubscription(lpSub.data.id, {
-          nextPaymentOn: startOnDate.toISOString().replace(".000Z", "Z"),
-        });
-        if (fixed.data.nextPaymentOn) nextPaymentOn = new Date(fixed.data.nextPaymentOn);
-      } catch {
-        // Non-fatal — the clinic can reschedule.
-      }
-    }
-
-    let created;
-    try {
-      created = await prisma.subscription.create({
-        data: {
-          clinicId: old.clinicId,
-          customerId: old.customerId,
-          paymentMethodId: pm.id,
-          lunarpaySubscriptionId: lpSub.data.id,
-          amountCents: totalCents,
-          frequency: old.frequency,
-          status: lpSub.data.status,
-          startOn: lpSub.data.startOn ? new Date(lpSub.data.startOn) : startOnDate,
-          nextPaymentOn,
-          description: old.description,
-          restartedFromId: old.id,
-        },
-      });
-    } catch (dbErr) {
-      // The subscription is live at LunarPay but unrecorded here. Undo it
-      // rather than leave a billing subscription nothing in RevOS can see or
-      // stop — an orphan would charge the patient every cycle forever.
-      try {
-        await lunarpay.cancelSubscription(lpSub.data.id);
-        return NextResponse.json(
-          { error: "Could not save the restart, so it was rolled back. Nothing was billed. Try again." },
-          { status: 500 },
-        );
-      } catch {
-        return NextResponse.json(
-          {
-            error:
-              `Saved the subscription at the processor (id ${lpSub.data.id}) but could not record it here, ` +
-              `and rolling it back also failed. Cancel ${lpSub.data.id} in LunarPay before retrying.`,
-          },
-          { status: 500 },
-        );
-      } finally {
-        // eslint-disable-next-line no-console
-        console.error("[subscription.restart] db write failed after LunarPay create", dbErr);
-      }
-    }
+      customerId: old.customerId,
+      paymentMethodId: pm.id,
+      amountCents: totalCents,
+      frequency: old.frequency,
+      firstChargeOn: startOnDate,
+      description: old.description,
+      restartedFromId: old.id,
+    });
 
     await logAudit({
       actorId: guard.session.user.id ?? null,
@@ -268,7 +151,6 @@ export async function POST(
       targetId: created.id,
       metadata: {
         restartedFrom: old.id,
-        previousLunarpaySubscriptionId: old.lunarpaySubscriptionId,
         baseCents,
         totalCents,
         frequency: old.frequency,
@@ -279,13 +161,12 @@ export async function POST(
 
     return NextResponse.json({ ok: true, data: { id: created.id } }, { status: 201 });
   } catch (e) {
-    // Nothing was created (or it was rolled back), so drop the claim —
-    // otherwise a transient LunarPay error would block this patient's restart
-    // forever with no way to clear it from the UI.
+    // Nothing was created, so drop the claim — otherwise a transient error
+    // would block this patient's restart forever with no way to clear it.
     await prisma.subscriptionRestartClaim
       .deleteMany({ where: { restartedFromId: { equals: id } } })
       .catch(() => null);
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = 500;
     const msg = e instanceof Error ? e.message : "Restart failed.";
     return NextResponse.json({ error: msg }, { status });
   }

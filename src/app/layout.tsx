@@ -4,7 +4,7 @@ import { Providers } from "./providers";
 
 export const metadata: Metadata = {
   title: "RevOS",
-  description: "Multi-tenant clinic management with LunarPay billing.",
+  description: "Multi-tenant clinic management and billing.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

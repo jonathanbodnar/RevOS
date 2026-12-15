@@ -1,5 +1,5 @@
 /**
- * Phone-number normalization for matching across systems (InBody, LunarPay,
+ * Phone-number normalization for matching across systems (InBody, Fortis,
  * manual entry). We reduce any input to its significant digits and key on the
  * last 10 (US national number) so that formats like "+1 (555) 123-4567",
  * "5551234567", and "1-555-123-4567" all collapse to the same value.

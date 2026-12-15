@@ -14,7 +14,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
 4. [`api-reference.md`](./api-reference.md) — every page + API route with method,
    auth guard, and purpose.
 5. Subsystem deep dives:
-   - [`payments.md`](./payments.md) — LunarPay + Fortis, all payment concepts.
+   - [`fortis.md`](./fortis.md) — payments since Dec 2026: Fortis direct, RevOS billing, the LunarPay move.
+   - [`payments.md`](./payments.md) — the LunarPay setup before that.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
    - [`inbody.md`](./inbody.md) — InBody ingestion + phone auto-pairing.
    - [`call-center.md`](./call-center.md) — the call desk, call rules, Telnyx dialer.

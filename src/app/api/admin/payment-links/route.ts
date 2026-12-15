@@ -76,13 +76,11 @@ export async function POST(req: Request) {
     const token = randomBytes(24).toString("hex");
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
     const url = `${appUrl}/pay/${token}`;
-    const negId = -Math.floor(Math.random() * 1_000_000_000);
 
     const checkoutSession = await prisma.checkoutSession.create({
       data: {
         clinicId: null,
         customerId: null,
-        lunarpaySessionId: negId,
         token,
         url,
         amountCents,
@@ -235,13 +233,11 @@ export async function POST(req: Request) {
   const token = randomBytes(24).toString("hex");
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const url = `${appUrl}/pay/${token}`;
-  const negId = -Math.floor(Math.random() * 1_000_000_000);
 
   const checkoutSession = await prisma.checkoutSession.create({
     data: {
       clinicId: null,
       customerId: null,
-      lunarpaySessionId: negId,
       token,
       url,
       amountCents,

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { NextRequest } from "next/server";
 import { prisma } from "./prisma";
-import { lunarpay, LunarPayError } from "./lunarpay";
 import { isolatePrisma } from "./test-helpers/prisma";
 import { POST as followUp } from "../app/api/admin/charges/[id]/follow-up/route";
 import { POST as moveClinic } from "../app/api/admin/customers/[id]/move-clinic/route";
@@ -105,13 +104,13 @@ test("device assignment fills only unattributed scans from that serial and can b
 });
 
 test("a failed subscription restart releases only that subscription's claim", async () => {
-  mock.method(prisma.subscription, "findUnique", async () => ({ id: "subscription", status: "cancelled", customerId: "customer", amountCents: 26014, frequency: "monthly", customer: { id: "customer", lunarpayCustomerId: 10 } }));
+  mock.method(prisma.subscription, "findUnique", async () => ({ id: "subscription", status: "cancelled", customerId: "customer", amountCents: 26014, frequency: "monthly" }));
   mock.method(prisma.subscription, "findFirst", async () => null);
-  mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "card", lunarpayPaymentMethodId: 42, lunarpayCustomerId: 10 }));
+  mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "card", fortisAccountVaultId: "31efa3732483237895c9a23d" }));
   mock.method(prisma.subscriptionRestartClaim, "create", async () => ({}));
   const cleanup = mock.method(prisma.subscriptionRestartClaim, "deleteMany", async () => ({ count: 1 }));
-  mock.method(lunarpay, "createSubscription", async () => { throw new LunarPayError("Processor unavailable", 503); });
+  mock.method(prisma.subscription, "create", async () => { throw new Error("connection reset"); });
   const result = await restart(request({ paymentMethodId: "card", startOn: "2099-01-01" }), context("subscription"));
-  assert.equal(result?.status, 503);
+  assert.equal(result?.status, 500);
   assert.deepEqual(cleanup.mock.calls[0].arguments[0], { where: { restartedFromId: { equals: "subscription" } } });
 });

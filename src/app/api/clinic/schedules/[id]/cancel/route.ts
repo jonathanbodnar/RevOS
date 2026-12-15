@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireSuperAdminClinicApi } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
 import { logAudit } from "@/lib/audit";
+import { cancelAtLunarPay } from "@/lib/fortis-migration";
 
 /**
  * Cancel a customer's installment schedule.
@@ -37,13 +37,17 @@ export async function POST(
   if (schedule.status === "cancelled") {
     return NextResponse.json({ ok: true, alreadyCancelled: true });
   }
-
   try {
-    await lunarpay.cancelSchedule(schedule.lunarpayScheduleId);
-    await prisma.paymentSchedule.update({
-      where: { id: schedule.id },
-      data: { status: "cancelled" },
-    });
+    if (schedule.processor === "fortis") {
+      // RevOS charges the items, so cancelling stops the billing cron for them.
+      await prisma.paymentSchedule.update({
+        where: { id: schedule.id },
+        data: { status: "cancelled" },
+      });
+    } else {
+      // Still at LunarPay (or mid-move): cancel it there and confirm.
+      await cancelAtLunarPay("schedule", schedule.id);
+    }
     await logAudit({
       actorId: session.user.id,
       actorRole: session.user.originalRole,
@@ -52,14 +56,13 @@ export async function POST(
       targetType: "PaymentSchedule",
       targetId: schedule.id,
       metadata: {
-        lunarpayScheduleId: schedule.lunarpayScheduleId,
         totalAmountCents: schedule.totalAmountCents,
         paidAmountCents: schedule.paidAmountCents,
       },
     });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = 500;
     const msg = e instanceof Error ? e.message : "Cancel failed.";
     return NextResponse.json({ error: msg }, { status });
   }

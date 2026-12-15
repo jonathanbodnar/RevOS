@@ -9,12 +9,8 @@ import { logAudit } from "@/lib/audit";
  * Reassign a saved card from one patient profile to another within the same
  * clinic.
  *
- * A vaulted card physically lives under ONE LunarPay customer, and LunarPay has
- * no "move card" endpoint (re-vaulting needs the raw card again). So we move the
- * card locally and PRESERVE its real vault owner in PaymentMethod.lunarpayCustomerId.
- * Every charge path reads `pm.lunarpayCustomerId ?? customer.lunarpayCustomerId`,
- * so the reassigned card keeps charging the correct underlying card — the
- * revenue is just now attributed to the target patient in RevOS.
+ * The card's Fortis vault moves with the row, so it keeps charging the same
+ * card; the revenue is just attributed to the target patient in RevOS.
  */
 const Body = z.object({
   targetCustomerId: z.string().min(1),
@@ -66,9 +62,6 @@ export async function POST(
     return NextResponse.json({ error: "Payment method not found" }, { status: 404 });
   }
 
-  // Preserve the real vault owner so charges keep working after the move.
-  const owner = pm.lunarpayCustomerId ?? source.lunarpayCustomerId;
-
   const targetHasDefault = await prisma.paymentMethod.count({
     where: { customerId: target.id, isActive: true, isDefault: true },
   });
@@ -78,7 +71,6 @@ export async function POST(
       where: { id: pm.id },
       data: {
         customerId: target.id,
-        lunarpayCustomerId: owner,
         // Only auto-default on the target if it has none yet.
         isDefault: targetHasDefault === 0,
       },
@@ -109,7 +101,6 @@ export async function POST(
     metadata: {
       fromCustomerId: source.id,
       toCustomerId: target.id,
-      lunarpayCustomerOwner: owner,
     },
   });
 

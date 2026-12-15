@@ -11,8 +11,9 @@ export const FAILED_PAYMENT_ALERT_ACTION = "alert.payment_failed.send";
  * Persist a FAILED payment attempt as a Charge row so declines show up in the
  * clinic dashboard, super-admin overview and reports.
  *
- * A declined attempt has no LunarPay charge id (the API call threw), so we mint
- * a synthetic `failed:<uuid>` id to satisfy the unique constraint. The decline
+ * A declined attempt is keyed by a synthetic `failed:<uuid>` id in
+ * lunarpayChargeId (the column kept its pre-Fortis name), so a retried
+ * webhook or billing run can't record the same decline twice. The decline
  * reason is stored in the description. Revenue aggregates everywhere scope to
  * status in (paid, pending, refunded), so these rows never inflate revenue.
  *

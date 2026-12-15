@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
-import { lunarpay, LunarPayError } from "@/lib/lunarpay";
+import { payments, PaymentError, fortisTransactionOf } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
 import { recordFailedCharge } from "@/lib/failed-charge";
@@ -57,7 +57,7 @@ export async function POST(
   }
 
   try {
-    await lunarpay.captureCharge(charge.lunarpayChargeId, captureCents);
+    await payments.capture(fortisTransactionOf(charge), captureCents);
 
     const updated = await prisma.charge.update({
       where: { id: holdId },
@@ -79,8 +79,11 @@ export async function POST(
 
     return NextResponse.json({ id: updated.id, status: updated.status });
   } catch (e) {
-    const status = e instanceof LunarPayError ? e.status : 500;
+    const status = e instanceof PaymentError ? e.status : 500;
     const msg = e instanceof Error ? e.message : "Capture failed";
+    if (!(e instanceof PaymentError && e.kind === "declined")) {
+      return NextResponse.json({ error: msg }, { status });
+    }
     // Capturing a hold moves real money — a decline here is a denied payment,
     // so record it and fire the failed-payment webhook.
     await recordFailedCharge({

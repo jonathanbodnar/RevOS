@@ -13,19 +13,11 @@ import { trackPublic, type MasterToggle, type PayFailReason, type PayMode } from
 /**
  * Public payment-link page client.
  *
- * Two flows depending on the intention type returned by the server:
- *
- * "transaction" (one-time payment, mode === "payment"):
- *   Fortis charges the card in the iframe. On `done`, we POST
- *   { transactionId } to our backend, which records the charge.
- *
- * "tokenization" (everything else: sub / combined / installments, trial
- * or not):
- *   Fortis vaults the card — NO $0.01 verification charge. On
- *   `tokenize_success`, we POST { tokenizeId, lastFour, expMonth, expYear }
- *   so the backend can save the payment method, run the day-of charge
- *   (if any) via createCharge, then create the LunarPay subscription /
- *   schedule against the vault id.
+ * The server always returns a tokenization intention: Fortis saves the card
+ * with NO charge, and on `done` we POST { tokenizeId, ... } so the backend
+ * reads the card back from Fortis, charges what's due today, and saves any
+ * subscription / plan for RevOS's billing to run. (The "transaction" branch
+ * below is only for an old intention type the server no longer sends.)
  */
 
 type Status = "loading" | "ready" | "submitting" | "done" | "error" | "sdk-missing";
@@ -183,7 +175,6 @@ export function PayClient({
           const d = (await res.json().catch(() => ({}))) as {
             error?: string;
             sentBody?: unknown;
-            lunarPayResponse?: unknown;
           };
           // eslint-disable-next-line no-console
           console.error("[intention] init failed", d);
@@ -427,7 +418,7 @@ export function PayClient({
               (process.env.NEXT_PUBLIC_FORTIS_ENVIRONMENT as
                 | "sandbox"
                 | "production") || "production",
-            // Per LunarPay playbook: Fortis IGNORES elements.submit() when
+            // Fortis IGNORES elements.submit() when
             // showSubmitButton is false, so we MUST let Fortis render its
             // own button — calling submit() from a custom button is a no-op.
             showSubmitButton: true,

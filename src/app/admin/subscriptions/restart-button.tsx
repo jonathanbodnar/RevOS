@@ -8,7 +8,7 @@ type Card = { id: string; label: string; isDefault: boolean; expired: boolean };
 /**
  * Restart a subscription that stopped on a dead card.
  *
- * LunarPay cannot un-cancel, so this creates a replacement. It never charges
+ * This creates a replacement subscription. It never charges
  * today — the operator picks the date billing resumes, and the dialog says so,
  * because the underlying create path bills immediately for a same-day start.
  */

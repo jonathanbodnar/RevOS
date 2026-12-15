@@ -18,6 +18,13 @@
  *
  * Deliveries are fire-and-forget on the sender side, so we always return 200
  * for processing errors to avoid pointless retries, and log internally.
+ *
+ * Transitional (Dec 2026): RevOS now bills through Fortis. This route only
+ * matters for subscriptions and plans LunarPay still runs (processor
+ * "lunarpay"). A charge LunarPay reports is always recorded (money moved), but
+ * a row that's been moved to Fortis ("moving" / "fortis") is never changed by
+ * LunarPay again: its cancel is our own migration step, and its schedule is
+ * RevOS's now.
  */
 
 import { NextResponse } from "next/server";
@@ -483,7 +490,7 @@ async function handlePaymentSucceeded(event: string, payload: WebhookEnvelope) {
     }
 
     // Replace a nightly placeholder with the real LunarPay transaction id.
-    if (ctx.subscription) {
+    if (ctx.subscription?.lunarpaySubscriptionId) {
       await prisma.charge.deleteMany({
         where: {
           lunarpayChargeId: reconChargeId(
@@ -511,7 +518,7 @@ async function handlePaymentSucceeded(event: string, payload: WebhookEnvelope) {
   }
 
   // Duplicate deliveries must not advance subscription/schedule state twice.
-  if (ctx.subscription && newlySettled) {
+  if (ctx.subscription && newlySettled && ctx.subscription.processor === "lunarpay") {
     await prisma.subscription.update({
       where: { id: ctx.subscription.id },
       data: {
@@ -532,7 +539,7 @@ async function handlePaymentSucceeded(event: string, payload: WebhookEnvelope) {
   // equal-amount items must not lose each other's snapshot writes, and an
   // item the reconciler already mirrored (alreadyPaid) must not increment
   // paidAmountCents a second time.
-  if (ctx.schedule && newlySettled) {
+  if (ctx.schedule && newlySettled && ctx.schedule.processor === "lunarpay") {
     const scheduleId = ctx.schedule.id;
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "PaymentSchedule" WHERE id = ${scheduleId} FOR UPDATE`;
@@ -606,7 +613,7 @@ async function handlePaymentFailed(event: string, payload: WebhookEnvelope) {
   });
 
   // The sender auto-cancels a subscription after consecutive failures.
-  if (data.auto_cancelled && ctx.subscription) {
+  if (data.auto_cancelled && ctx.subscription && ctx.subscription.processor === "lunarpay") {
     await prisma.subscription.update({
       where: { id: ctx.subscription.id },
       data: { status: "cancelled" },
@@ -697,6 +704,8 @@ async function handleSubscriptionCancelled(payload: WebhookEnvelope) {
     where: { lunarpaySubscriptionId: Number(data.subscription_id) },
   });
   if (!sub || sub.status === "cancelled") return;
+  // Moved to Fortis: this cancel is the migration's own, and RevOS bills it now.
+  if (sub.processor !== "lunarpay") return;
 
   await prisma.subscription.update({
     where: { id: sub.id },

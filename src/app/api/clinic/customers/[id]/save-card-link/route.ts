@@ -35,11 +35,8 @@ export async function POST(
   const customer = await prisma.customer.findFirst({
     where: { id, ...customerScopeWhere(session.user, clinicId) },
   });
-  if (!customer || !customer.lunarpayCustomerId) {
-    return NextResponse.json(
-      { error: "Customer must be synced to LunarPay first." },
-      { status: 400 },
-    );
+  if (!customer) {
+    return NextResponse.json({ error: "Customer not found" }, { status: 404 });
   }
 
   // Reuse an existing open link if there is one — keeps the URL stable so
@@ -61,14 +58,10 @@ export async function POST(
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const url = `${appUrl}/pay/save-card/${token}`;
 
-  // Store the link using CheckoutSession; lunarpaySessionId must be unique,
-  // and we use negative ids to keep it out of the real LunarPay range.
-  const negId = -Math.floor(Math.random() * 1_000_000_000);
   const sess = await prisma.checkoutSession.create({
     data: {
       clinicId,
       customerId: customer.id,
-      lunarpaySessionId: negId,
       token,
       url,
       amountCents: 0,
