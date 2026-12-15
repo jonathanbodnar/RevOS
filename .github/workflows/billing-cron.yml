@@ -6,7 +6,11 @@ name: Billing
 
 on:
   schedule:
-    - cron: "0 15 * * *" # 15:00 UTC = 9 AM Central (10 AM in summer)
+    # 02:00 UTC = 8 PM Central: when LunarPay charged, so patients' charge
+    # times don't change. 15:00 UTC (9 AM Central) is a second pass that
+    # catches anything the first missed (a run never charges a period twice).
+    - cron: "0 2 * * *"
+    - cron: "0 15 * * *"
   workflow_dispatch: {}
 
 # Never two billing runs at once (the ledger would stop a double charge
