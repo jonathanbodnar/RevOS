@@ -4,10 +4,22 @@ import {
   resolvePeriod,
   downPaymentEconomics,
   recurringEconomics,
-  careCreditEconomics,
   netChargeAmountCents,
   type PeriodPreset,
 } from "@/lib/reporting";
+import {
+  automationsFeeDays,
+  automationsLine,
+  centralDay,
+  chargeLine,
+  clinicBalance,
+  dayToDate,
+  isOutsideMethod,
+  METHOD_LABEL,
+  outsideLine,
+  type PayoutLineDraft,
+} from "@/lib/payouts/rules";
+import { commissionOf } from "@/lib/payouts/ledger";
 import {
   parsePaymentsJson,
   formatDateOnly,
@@ -69,6 +81,7 @@ export default async function ReportsPage({
   };
   const costWhere = dateRange ? { incurredOn: dateRange } : {};
   const careCreditWhere = dateRange ? { collectedOn: dateRange } : {};
+  const outsideWhere = dateRange ? { collectedOn: dateRange } : {};
   const payoutWhere = dateRange ? { paidOn: dateRange } : {};
 
   // Filter options + lookups.
@@ -270,11 +283,17 @@ export default async function ReportsPage({
         { schedules: { some: { status: { in: ["active", "completed"] } } } },
         { advancedCosts: { some: costWhere } },
         { careCredits: { some: careCreditWhere } },
+        { outsidePayments: { some: outsideWhere } },
       ],
     },
     include: {
       clinic: { select: { id: true, name: true } },
       implementor: { select: { id: true, name: true, commissionCents: true } },
+      outsidePayments: {
+        where: outsideWhere,
+        orderBy: { collectedOn: "desc" },
+        include: { implementor: { select: { id: true, name: true, commissionCents: true } } },
+      },
       charges: { where: chargeWhere, orderBy: { createdAt: "asc" } },
       subscriptions: { where: { status: "active" } },
       schedules: {
@@ -310,19 +329,29 @@ export default async function ReportsPage({
     careCreditCount: 0,
     careCreditRevosShare: 0,
     careCreditClinicShare: 0,
+    // Cash, Cherry, PatientNow and other sales the clinic collected itself.
+    outsideTotal: 0,
+    outsideCount: 0,
+    outsideRevosShare: 0,
+    outsideClinicShare: 0,
+    // The RevOS Automations tier fee, taken from what's due to clinics.
+    automations: 0,
   };
 
-  // Per-clinic ledger for the balance RevOS owes each clinic:
+  // Per-clinic ledger for the balance RevOS owes each clinic: the same payout
+  // lines payout runs and clinic earnings use (src/lib/payouts/rules.ts):
   //   balance = clinic share of RevOS-collected money
-  //           − RevOS's share of care credits (clinic already holds that cash)
-  //           − payouts already remitted.
+  //           − implementor commissions (taken from the clinic's due)
+  //           − RevOS's share of money the clinic collected itself
+  //           − the Automations tier fee
+  //           − payouts already remitted + invoice payments received.
   const clinicLedger = new Map<
     string,
     {
       name: string;
-      clinicCollectedShare: number;
-      careCreditRevosTake: number;
+      lines: PayoutLineDraft[];
       payouts: number;
+      invoicePayments: number;
       // True down payments only (not installments/renewals) — for the
       // per-clinic average down payment.
       downGross: number;
@@ -335,9 +364,9 @@ export default async function ReportsPage({
     if (!row) {
       row = {
         name,
-        clinicCollectedShare: 0,
-        careCreditRevosTake: 0,
+        lines: [],
         payouts: 0,
+        invoicePayments: 0,
         downGross: 0,
         downCount: 0,
       };
@@ -368,6 +397,7 @@ export default async function ReportsPage({
       payments: { amount: number; date: string; status?: string }[];
     }[];
     careCredits: { amount: number; date: Date; note: string | null }[];
+    outsidePayments: { amount: number; date: Date; method: string }[];
     refunds: number;
     notes: string | null;
     // Weeks on program: week 1 starts at the first (non-recurring) charge.
@@ -405,6 +435,7 @@ export default async function ReportsPage({
         revosRecurringShareCents: 7500,
       };
     const commissionCents = cust.implementor ? cust.implementor.commissionCents : null;
+    const commission = commissionOf(cust.implementor);
 
     const ledger = ledgerFor(cust.clinicId, cust.clinic?.name ?? "—");
 
@@ -448,7 +479,7 @@ export default async function ReportsPage({
         custRefunds += ch.refundedCents;
         custRevos += eco.revosProfitCents;
         custClinic += eco.clinicProfitCents;
-        if (ledger) ledger.clinicCollectedShare += eco.clinicShareCents;
+        if (ledger) ledger.lines.push(chargeLine(ch, cfg, commission));
         continue;
       }
 
@@ -469,7 +500,7 @@ export default async function ReportsPage({
       custRefunds += ch.refundedCents;
       custRevos += eco.revosProfitCents;
       custClinic += eco.clinicProfitCents;
-      if (ledger) ledger.clinicCollectedShare += eco.clinicShareCents;
+      if (ledger) ledger.lines.push(chargeLine(ch, cfg, commission));
       if (netAmountCents > 0) {
         const kind = chargeKind(ch.description);
         if (ledger && kind === "down") {
@@ -512,20 +543,36 @@ export default async function ReportsPage({
       });
     }
 
-    // Care credits: split like a down payment (no fee). Counts in the share
-    // columns, but RevOS's share is OWED by the clinic, so it reduces the
-    // clinic balance rather than adding to it.
+    // Care credits and other sales the clinic collected itself: split like a
+    // down payment (no card, so no fee), with the sale's commission taken from
+    // the clinic's half. The clinic already holds the money, so RevOS's share
+    // and the commission are OWED by the clinic: they reduce its balance.
     const careCredits: { amount: number; date: Date; note: string | null }[] = [];
     for (const cc of cust.careCredits) {
-      const eco = careCreditEconomics(cc.amountCents, cfg);
+      const line = outsideLine({ id: cc.id, customerId: cust.id, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commission);
       t.careCreditTotal += cc.amountCents;
       t.careCreditCount += 1;
-      t.careCreditRevosShare += eco.revosShareCents;
-      t.careCreditClinicShare += eco.clinicShareCents;
-      custRevos += eco.revosShareCents;
-      custClinic += eco.clinicShareCents;
-      if (ledger) ledger.careCreditRevosTake += eco.revosShareCents;
+      t.careCreditRevosShare += line.revosShareCents;
+      t.careCreditClinicShare += line.clinicShareCents;
+      t.implementorCommission += line.implementorFeeCents;
+      custRevos += line.revosShareCents;
+      custClinic += line.clinicShareCents - line.implementorFeeCents;
+      if (ledger) ledger.lines.push(line);
       careCredits.push({ amount: cc.amountCents, date: cc.collectedOn, note: cc.note });
+    }
+    const outsidePayments: { amount: number; date: Date; method: string }[] = [];
+    for (const op of cust.outsidePayments) {
+      if (!isOutsideMethod(op.method)) continue;
+      const line = outsideLine({ id: op.id, customerId: cust.id, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commissionOf(op.implementor));
+      t.outsideTotal += op.amountCents;
+      t.outsideCount += 1;
+      t.outsideRevosShare += line.revosShareCents;
+      t.outsideClinicShare += line.clinicShareCents;
+      t.implementorCommission += line.implementorFeeCents;
+      custRevos += line.revosShareCents;
+      custClinic += line.clinicShareCents - line.implementorFeeCents;
+      if (ledger) ledger.lines.push(line);
+      outsidePayments.push({ amount: op.amountCents, date: op.collectedOn, method: METHOD_LABEL[op.method] });
     }
 
     // Advanced costs roll into the aggregate RevOS NET, not the per-patient
@@ -565,6 +612,7 @@ export default async function ReportsPage({
       subs,
       scheduled,
       careCredits,
+      outsidePayments,
       refunds: custRefunds,
       notes: decryptField(cust.paymentNotes),
       programWeeks,
@@ -625,36 +673,78 @@ export default async function ReportsPage({
     if (row) row.payouts += p.amountCents;
   }
 
+  // Payments clinics made on invoices (for money they collected themselves).
+  const invoicePayments = await prisma.clinicInvoicePayment.findMany({
+    where: {
+      invoice: { status: { not: "void" }, ...(clinicId ? { clinicId } : {}) },
+      ...(dateRange ? { paidOn: dateRange } : {}),
+    },
+    select: { amountCents: true, invoice: { select: { clinicId: true, clinic: { select: { name: true } } } } },
+  });
+  let invoicePaymentsTotal = 0;
+  for (const p of invoicePayments) {
+    invoicePaymentsTotal += p.amountCents;
+    const row = ledgerFor(p.invoice.clinicId, p.invoice.clinic.name);
+    if (row) row.invoicePayments += p.amountCents;
+  }
+
+  // The Automations tier fee for each month it was on in the period. It's a
+  // clinic deduction, not a patient's, so an implementor filter leaves it out.
+  if (!implementorId) {
+    const periods = await prisma.clinicAutomationsPeriod.findMany({
+      where: clinicId ? { clinicId } : {},
+      include: { clinic: { select: { name: true } } },
+    });
+    const through = centralDay(period.end && period.end < now ? period.end : now);
+    for (const p of periods) {
+      for (const day of automationsFeeDays(p, through)) {
+        const on = dayToDate(day);
+        if (period.start && on < period.start) continue;
+        const line = automationsLine(p, day);
+        t.automations += line.deductionCents;
+        ledgerFor(p.clinicId, p.clinic.name)?.lines.push(line);
+      }
+    }
+  }
+
   // Clinic balances (what RevOS still owes each clinic) within scope.
   const clinicBalances = Array.from(clinicLedger.entries())
-    .map(([id, v]) => ({
-      id,
-      name: v.name,
-      clinicCollectedShare: v.clinicCollectedShare,
-      careCreditRevosTake: v.careCreditRevosTake,
-      payouts: v.payouts,
-      downCount: v.downCount,
-      avgDownPaymentCents:
-        v.downCount > 0 ? Math.round(v.downGross / v.downCount) : null,
-      balanceDue: v.clinicCollectedShare - v.careCreditRevosTake - v.payouts,
-    }))
+    .map(([id, v]) => {
+      const b = clinicBalance(v.lines, v.payouts, v.invoicePayments);
+      return {
+        id,
+        name: v.name,
+        clinicCollectedShare: b.collectedShareCents,
+        implementorFees: b.implementorFeesCents,
+        outsideOwed: b.outsideOwedCents,
+        automations: b.automationsCents,
+        payouts: b.payoutsCents,
+        invoicePayments: b.invoicePaymentsCents,
+        downCount: v.downCount,
+        avgDownPaymentCents:
+          v.downCount > 0 ? Math.round(v.downGross / v.downCount) : null,
+        balanceDue: b.balanceCents,
+      };
+    })
     .sort((a, b) => b.balanceDue - a.balanceDue);
   const totalBalanceDue = clinicBalances.reduce((s, c) => s + c.balanceDue, 0);
 
-  // Headline split: post-fee base split (down + recurring) plus care credit.
+  // Headline split: post-fee base split (down + recurring) plus money the
+  // clinics collected themselves (Care Credit and the rest).
   const revosShareTotal =
-    t.revosDownShare + t.revosRecurringShare + t.careCreditRevosShare;
+    t.revosDownShare + t.revosRecurringShare + t.careCreditRevosShare + t.outsideRevosShare;
   const clinicProfit =
-    t.clinicDownShare + t.clinicRecurringShare + t.careCreditClinicShare;
-  // RevOS NET = its share + processing-fee residual − commissions − advanced costs.
-  // (Care-credit RevOS share is already in revosShareTotal; it carries no fees.)
+    t.clinicDownShare + t.clinicRecurringShare + t.careCreditClinicShare + t.outsideClinicShare;
+  // RevOS NET = its share + processing-fee residual + the Automations fee −
+  // advanced costs. Implementor commissions come out of the clinics' half, so
+  // they don't reduce it: base = clinic due + RevOS share + commission.
   const feeResidual =
     t.processingFeeRevenue +
     t.recurringProcessingFee -
     t.lunarpayCost -
     t.recurringLunarpayCost;
   const revosNet =
-    revosShareTotal + feeResidual - t.implementorCommission - t.advancedCosts;
+    revosShareTotal + feeResidual + t.automations - t.advancedCosts;
 
   const filtersJson = JSON.stringify({
     preset,
@@ -684,10 +774,11 @@ export default async function ReportsPage({
       "Monthly sub",
       "Scheduled payments",
       "Care credit",
+      "Paid at clinic (other)",
       "Refunds",
       "Notes",
       "RevOS share",
-      "Clinic share",
+      "Clinic share (after commission)",
     ].join(","),
   );
   for (const r of rows) {
@@ -727,6 +818,9 @@ export default async function ReportsPage({
       })
       .join("; ");
     const ccTotal = r.careCredits.reduce((s, c) => s + c.amount, 0);
+    const outsideStr = r.outsidePayments
+      .map((o) => `${o.method} ${money(o.amount)} ${formatDate(o.date)}`)
+      .join("; ");
     csvLines.push(
       [
         csvEsc(r.name),
@@ -739,6 +833,7 @@ export default async function ReportsPage({
         csvEsc(subStr),
         csvEsc(schedStr),
         ccTotal > 0 ? money(ccTotal) : "",
+        csvEsc(outsideStr),
         money(r.refunds),
         csvEsc(r.notes ?? ""),
         money(r.revosProfit),
@@ -779,24 +874,31 @@ export default async function ReportsPage({
   csvLines.push(`Recurring collected gross,${money(t.recurringMonthlyGross)}`);
   csvLines.push(`Care credit collected,${money(t.careCreditTotal)}`);
   csvLines.push(`Care credit RevOS take (owed by clinic),${money(t.careCreditRevosShare)}`);
+  csvLines.push(`Paid at clinic (cash / Cherry / PatientNow / other),${money(t.outsideTotal)}`);
+  csvLines.push(`Paid at clinic RevOS take (owed by clinic),${money(t.outsideRevosShare)}`);
   csvLines.push(`Refunds,${money(t.refunds)}`);
   csvLines.push(`Failed payments (count),${failedCount}`);
   csvLines.push(`Failed payments (amount attempted),${money(failedAmountCents)}`);
-  csvLines.push(`Implementor commissions,${money(t.implementorCommission)}`);
+  csvLines.push(`Implementor commissions (from clinic share),${money(t.implementorCommission)}`);
+  csvLines.push(`Automations tier fees (from clinic share),${money(t.automations)}`);
   csvLines.push(`Advanced costs,${money(t.advancedCosts)}`);
   csvLines.push(`Payouts to clinics,${money(payoutsTotal)}`);
+  csvLines.push(`Invoice payments from clinics,${money(invoicePaymentsTotal)}`);
   csvLines.push(`Balance still owed to clinics,${money(totalBalanceDue)}`);
   csvLines.push("");
   csvLines.push(
-    "Clinic,Clinic share collected,Care credit RevOS take,Payouts,Balance due,Down payments,Avg down payment",
+    "Clinic,Clinic share collected,Implementor commissions,Paid at clinic (RevOS share owed),Automations tier,Payouts,Invoice payments,Balance due,Down payments,Avg down payment",
   );
   for (const c of clinicBalances) {
     csvLines.push(
       [
         csvEsc(c.name),
         money(c.clinicCollectedShare),
-        money(c.careCreditRevosTake),
+        money(c.implementorFees),
+        money(c.outsideOwed),
+        money(c.automations),
         money(c.payouts),
+        money(c.invoicePayments),
         money(c.balanceDue),
         String(c.downCount),
         c.avgDownPaymentCents != null ? money(c.avgDownPaymentCents) : "",
@@ -814,11 +916,15 @@ export default async function ReportsPage({
     alert?: boolean;
   }[] = [
     { label: "RevOS share", value: formatMoneyCents(revosShareTotal), accent: true },
-    { label: "Clinic share", value: formatMoneyCents(clinicProfit) },
+    {
+      label: "Clinic share",
+      value: formatMoneyCents(clinicProfit),
+      sub: `${formatMoneyCents(t.implementorCommission)} of it to implementors`,
+    },
     {
       label: "RevOS net",
       value: formatMoneyCents(revosNet),
-      sub: "after fees, commissions & costs",
+      sub: "after fees & costs, with the Automations tier",
     },
     {
       label: "Active patients",
@@ -855,6 +961,16 @@ export default async function ReportsPage({
       label: "Care credit",
       value: formatMoneyCents(t.careCreditTotal),
       sub: `${t.careCreditCount} logged · RevOS take ${formatMoneyCents(t.careCreditRevosShare)}`,
+    },
+    {
+      label: "Paid at clinic",
+      value: formatMoneyCents(t.outsideTotal),
+      sub: `${t.outsideCount} cash / Cherry / PatientNow · RevOS take ${formatMoneyCents(t.outsideRevosShare)}`,
+    },
+    {
+      label: "Automations tier",
+      value: formatMoneyCents(t.automations),
+      sub: "taken from what's due to clinics",
     },
     {
       label: "Balance owed to clinics",
@@ -950,7 +1066,7 @@ export default async function ReportsPage({
             <BreakdownRow label="Clinic share (50%)" value={t.clinicDownShare} />
             <BreakdownRow label="Processing fees (RevOS revenue)" value={t.processingFeeRevenue} />
             <BreakdownRow label="LunarPay fees (cost)" value={-t.lunarpayCost} negative />
-            <BreakdownRow label="Implementor commissions (cost)" value={-t.implementorCommission} negative />
+            <BreakdownRow label="Implementor commissions (from the clinic share)" value={-t.implementorCommission} negative />
           </div>
 
           <div className="card-pad space-y-2">
@@ -1035,7 +1151,7 @@ export default async function ReportsPage({
                   <th>Down payment(s)</th>
                   <th>Monthly sub</th>
                   <th>Scheduled payments</th>
-                  <th>Care credit</th>
+                  <th>Paid at clinic</th>
                   <th>Refunds</th>
                   <th>Notes</th>
                   <th className="text-right">RevOS</th>
@@ -1170,7 +1286,7 @@ export default async function ReportsPage({
                       )}
                     </td>
                     <td>
-                      {r.careCredits.length === 0 ? (
+                      {r.careCredits.length === 0 && r.outsidePayments.length === 0 ? (
                         <span className="text-slate-400">—</span>
                       ) : (
                         <div className="space-y-0.5">
@@ -1178,6 +1294,13 @@ export default async function ReportsPage({
                             <div key={i} className="text-xs">
                               {formatMoneyCents(c.amount)}
                               <span className="text-slate-400"> · {formatDate(c.date)}</span>
+                            </div>
+                          ))}
+                          {r.outsidePayments.map((o, i) => (
+                            <div key={`o${i}`} className="text-xs">
+                              {formatMoneyCents(o.amount)}
+                              <span className="badge-slate ml-1 text-[10px]">{o.method}</span>
+                              <span className="text-slate-400"> · {formatDate(o.date)}</span>
                             </div>
                           ))}
                         </div>
@@ -1210,11 +1333,17 @@ export default async function ReportsPage({
                 Clinic balances &amp; payouts
               </h3>
               <p className="text-xs text-slate-500">
-                Balance due = clinic share of collected revenue − RevOS&apos;s
-                care-credit share − payouts already made. Total still owed:{" "}
+                Balance due = clinic share of collected revenue − implementor
+                commissions − RevOS&apos;s share of what clinics collected
+                themselves − the Automations tier − payouts + invoice payments.
+                Total still owed:{" "}
                 <span className="font-medium text-slate-700">
                   {formatMoneyCents(totalBalanceDue)}
                 </span>
+                {" · "}
+                <a href="/admin/payouts" className="text-brand-600 hover:underline print-hidden">
+                  Payout runs
+                </a>
               </p>
             </div>
             <ClinicPayoutForm
@@ -1229,15 +1358,18 @@ export default async function ReportsPage({
                   <th>Clinic</th>
                   <th className="text-right">Clinic share collected</th>
                   <th className="text-right">Avg down payment</th>
-                  <th className="text-right">Care credit (RevOS take)</th>
+                  <th className="text-right">Implementor commissions</th>
+                  <th className="text-right">Paid at clinic (RevOS take)</th>
+                  <th className="text-right">Automations tier</th>
                   <th className="text-right">Payouts</th>
+                  <th className="text-right">Invoice payments</th>
                   <th className="text-right">Balance due</th>
                 </tr>
               </thead>
               <tbody>
                 {clinicBalances.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="text-center text-slate-500 py-6">
+                    <td colSpan={9} className="text-center text-slate-500 py-6">
                       No clinic activity in this period.
                     </td>
                   </tr>
@@ -1262,12 +1394,19 @@ export default async function ReportsPage({
                       )}
                     </td>
                     <td className="text-right text-slate-600">
-                      {c.careCreditRevosTake > 0
-                        ? `−${formatMoneyCents(c.careCreditRevosTake)}`
-                        : "—"}
+                      {c.implementorFees > 0 ? `−${formatMoneyCents(c.implementorFees)}` : "—"}
+                    </td>
+                    <td className="text-right text-slate-600">
+                      {c.outsideOwed > 0 ? `−${formatMoneyCents(c.outsideOwed)}` : "—"}
+                    </td>
+                    <td className="text-right text-slate-600">
+                      {c.automations > 0 ? `−${formatMoneyCents(c.automations)}` : "—"}
                     </td>
                     <td className="text-right text-slate-600">
                       {c.payouts > 0 ? `−${formatMoneyCents(c.payouts)}` : "—"}
+                    </td>
+                    <td className="text-right text-slate-600">
+                      {c.invoicePayments > 0 ? `+${formatMoneyCents(c.invoicePayments)}` : "—"}
                     </td>
                     <td className="text-right font-semibold text-slate-900">
                       {formatMoneyCents(c.balanceDue)}

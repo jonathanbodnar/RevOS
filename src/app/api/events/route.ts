@@ -29,6 +29,24 @@ const ACTIONS = [
   // Admin → Fortis move: each button (detail = action, ":dry" for a dry run) and its errors.
   "ui.admin_fortis_move.run",
   "ui.admin_fortis_move.error",
+  // Payout runs, invoices and payroll (admin) and clinic earnings: dialogs
+  // opened or cancelled (detail = which), CSV downloads (detail = which),
+  // and errors shown. The actions themselves are logged by their routes.
+  "ui.payouts.open",
+  "ui.payouts.cancel",
+  "ui.payouts.csv",
+  "ui.payouts.error",
+  // Admin → Payouts → Import: the workbook picked (detail = tabs found) and errors.
+  "ui.payout_import.file",
+  "ui.payout_import.error",
+  // Clinic edit → Automations tier, and patient → Paid at clinic: errors shown.
+  "ui.automations.error",
+  "ui.outside_payment.error",
+  // Clinic → API: a new key copied, and errors shown.
+  "ui.clinic_api_key.copy",
+  "ui.clinic_api.error",
+  // Admin → open a patient from a link (anomaly queue): errors.
+  "ui.open_patient.error",
 ] as const;
 
 const Body = z.object({

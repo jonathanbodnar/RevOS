@@ -20,6 +20,8 @@ export default async function AdminLayout({
     ? [
         { href: "/admin", label: "Overview", icon: "home" },
         { href: "/admin/reports", label: "Reports", icon: "receipt" },
+        { href: "/admin/payouts", label: "Payouts", icon: "receipt" },
+        { href: "/admin/payroll", label: "Payroll", icon: "users" },
         { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
       ]
     : [
@@ -28,6 +30,8 @@ export default async function AdminLayout({
         { href: "/admin/transactions", label: "Transactions", icon: "receipt" },
         { href: "/admin/subscriptions", label: "Recurring revenue", icon: "refresh" },
         { href: "/admin/reports", label: "Reports", icon: "receipt" },
+        { href: "/admin/payouts", label: "Payouts", icon: "receipt" },
+        { href: "/admin/payroll", label: "Payroll", icon: "users" },
         { href: "/admin/flash-reports", label: "Flash reports", icon: "clipboard" },
         { href: "/admin/kpis", label: "KPIs", icon: "target" },
         { href: "/call-center", label: "Call center", icon: "phone" },

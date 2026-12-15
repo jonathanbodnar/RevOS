@@ -17,7 +17,18 @@ export type AppEvent =
   | "ui.swap_card.cancel"
   | "ui.swap_card.error"
   | "ui.admin_fortis_move.run"
-  | "ui.admin_fortis_move.error";
+  | "ui.admin_fortis_move.error"
+  | "ui.payouts.open"
+  | "ui.payouts.cancel"
+  | "ui.payouts.csv"
+  | "ui.payouts.error"
+  | "ui.payout_import.file"
+  | "ui.payout_import.error"
+  | "ui.automations.error"
+  | "ui.outside_payment.error"
+  | "ui.clinic_api_key.copy"
+  | "ui.clinic_api.error"
+  | "ui.open_patient.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

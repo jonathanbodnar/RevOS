@@ -11,8 +11,10 @@
  *  - Recurring: RevOS takes the clinic's flat per-cycle recurring share field
  *    (e.g. $75 of a $250 subscription); the clinic keeps the remainder.
  *  - Each down payment with an assigned implementor pays a flat commission,
- *    which (along with the processing-fee residual and advanced costs) reduces
- *    RevOS's NET take — but does NOT change the share split columns.
+ *    taken out of what's due to the clinic (JB, Dec 15 2026): a $1,500 sale is
+ *    $750 / $750, and the clinic is due $750 − $140 = $610. The base always
+ *    splits into clinic due + RevOS share + commission, so the commission
+ *    doesn't reduce RevOS NET. Payout lines: src/lib/payouts/rules.ts.
  *  - Advanced costs (supplements, booklets) are subtracted from RevOS net.
  *
  * NOTE: recurring subscription cron charges ARE stored as individual Charge
@@ -121,7 +123,8 @@ export type DownPaymentEconomics = {
   lunarpayCostCents: number; // fee LunarPay charged RevOS (cost)
   revosShareCents: number; // RevOS cut of the base
   clinicShareCents: number; // clinic cut of the base
-  implementorCommissionCents: number; // paid to implementor (cost), 0 if none
+  implementorCommissionCents: number; // paid to implementor from the clinic's cut, 0 if none
+  clinicDueCents: number; // clinic cut − commission: what RevOS owes the clinic
   revosProfitCents: number;
   clinicProfitCents: number;
 };
@@ -145,10 +148,11 @@ export function downPaymentEconomics(
     revosShareCents: revosShare,
     clinicShareCents: clinicShare,
     implementorCommissionCents: commission,
-    // Headline split is a clean 50/50 of the post-fee base. Commissions,
-    // fee residual and advanced costs are accounted for in RevOS NET only.
+    clinicDueCents: clinicShare - commission,
+    // The split is a clean 50/50 of the post-fee base; the commission comes
+    // out of the clinic's half, so base = clinic due + RevOS share + commission.
     revosProfitCents: revosShare,
-    clinicProfitCents: clinicShare,
+    clinicProfitCents: clinicShare - commission,
   };
 }
 

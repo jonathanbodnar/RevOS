@@ -64,18 +64,26 @@ across `webhooks/lunarpay`, `subscription-reconcile.ts`, and `reports/page.tsx`.
 
 ## The clinic-balance formula (key deliverable)
 
-Per clinic, within the selected period, the reporting page accumulates:
+Per clinic, within the selected period, the reporting page builds the same
+payout lines payout runs, clinic earnings and the clinic API use
+(`src/lib/payouts/rules.ts`, see [`payouts.md`](./payouts.md)):
 
 ```
 balanceDue =
     Σ clinicShare(down-payment charges)     // base − round(base × pct/100)
   + Σ clinicShare(recurring charges)         // base − min(base, revosRecurringShareCents)
-  − Σ revosShare(care credits)               // round(amount × pct/100)  (clinic owes this)
+  − Σ implementor commissions                // per sale, taken from the clinic's due
+  − Σ revosShare(care credits + cash, Cherry, PatientNow, other)  // clinic owes this
+  − Σ Automations tier fees                  // $300/month while it's on
   − Σ ClinicPayout.amountCents               // already remitted
+  + Σ ClinicInvoicePayment.amountCents       // the clinic paid RevOS back
 ```
 
-Implementor commissions, processing-fee residual, and advanced costs do **not**
-enter the clinic balance — they only affect RevOS NET.
+JB, Dec 15 2026: the implementor commission comes out of what's due to the
+clinic. A $1,500 sale is $750 / $750 and the clinic is due $610. So the base
+splits into clinic due + RevOS share + commission, and the commission is no
+longer subtracted from RevOS NET. Processing-fee residual and advanced costs
+still only affect RevOS NET; the Automations fee adds to it.
 
 ```mermaid
 flowchart TD
@@ -91,10 +99,10 @@ flowchart TD
 ## Aggregate RevOS NET (for contrast)
 
 ```
-revosShareTotal = revosDownShare + revosRecurringShare + careCreditRevosShare
+revosShareTotal = revosDownShare + revosRecurringShare + careCreditRevosShare + outsideRevosShare
 feeResidual     = processingFeeRevenue + recurringProcessingFee
                   − lunarpayCost − recurringLunarpayCost
-revosNet        = revosShareTotal + feeResidual − implementorCommission − advancedCosts
+revosNet        = revosShareTotal + feeResidual + automationsFees − advancedCosts
 ```
 
 Failed charges (`status:"failed"`) are surfaced as a **risk metric only** and are

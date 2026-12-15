@@ -2,6 +2,9 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { trackEvent } from "@/components/track";
+import type { AutomationsState } from "@/lib/payouts/automations";
 
 type Provider = { id: string; name: string | null; email: string };
 
@@ -9,9 +12,13 @@ export function EditClinicClient({
   clinic,
   providers,
   defaultProvider,
+  automations,
+  today,
 }: {
   providers: Provider[];
   defaultProvider: { providerId: string | null; unassignedCount: number; patientCount: number };
+  automations: AutomationsState;
+  today: string;
   clinic: {
     id: string;
     name: string;
@@ -190,7 +197,7 @@ export function EditClinicClient({
               value={implFee}
               onChange={(e) => setImplFee(e.target.value)}
             />
-            <p className="text-xs text-slate-400 mt-1">Paid per down payment.</p>
+            <p className="text-xs text-slate-400 mt-1">Paid per down payment, from the clinic&apos;s share.</p>
           </div>
           <div>
             <label className="label">RevOS recurring share ($)</label>
@@ -209,6 +216,8 @@ export function EditClinicClient({
           </button>
         </div>
       </div>
+
+      <AutomationsCard clinicId={clinic.id} initial={automations} today={today} onMessage={setMsg} />
 
       <DefaultProviderCard
         clinicId={clinic.id}
@@ -300,6 +309,112 @@ export function EditClinicClient({
 
 function providerLabel(p: Provider): string {
   return p.name ? `${p.name} (${p.email})` : p.email;
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * The RevOS Automations tier: on/off, the monthly fee and the start date. The
+ * fee comes out of what RevOS owes the clinic each month it's on (payout runs,
+ * the reports balance, clinic earnings and the API all show it as its own line).
+ */
+function AutomationsCard({
+  clinicId,
+  initial,
+  today,
+  onMessage,
+}: {
+  clinicId: string;
+  initial: AutomationsState;
+  today: string;
+  onMessage: (m: { type: "ok" | "err"; text: string } | null) => void;
+}) {
+  const router = useRouter();
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [monthly, setMonthly] = useState((initial.monthlyCents / 100).toFixed(2));
+  const [startOn, setStartOn] = useState(initial.startOn ?? today);
+  const [busy, setBusy] = useState(false);
+  const changed =
+    enabled !== initial.enabled ||
+    (enabled && (Math.round(parseFloat(monthly) * 100) !== initial.monthlyCents || (!initial.started && startOn !== (initial.startOn ?? today))));
+
+  async function save() {
+    onMessage(null);
+    setBusy(true);
+    const res = await fetch(`/api/admin/clinics/${clinicId}/automations`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled, monthly, startOn: initial.started ? undefined : startOn }),
+    }).catch(() => null);
+    setBusy(false);
+    const d = (await res?.json().catch(() => ({}))) as { data?: { action: string; from?: string }; error?: string } | undefined;
+    if (!res?.ok || !d?.data) {
+      const text = d?.error || "Failed to save the Automations tier.";
+      onMessage({ type: "err", text });
+      trackEvent("ui.automations.error", { target: clinicId, detail: text });
+      return;
+    }
+    const a = d.data.action;
+    onMessage({
+      type: "ok",
+      text:
+        a === "started"
+          ? `Automations tier on: ${dollars(Math.round(parseFloat(monthly) * 100))} a month from ${startOn}.`
+          : a === "stopped" || a === "cancelled"
+            ? "Automations tier off. No more monthly fees."
+            : a === "fee_changed"
+              ? `The new fee starts ${d.data.from}.`
+              : a === "updated"
+                ? "Automations tier updated."
+                : "Nothing changed.",
+    });
+    router.refresh();
+  }
+
+  return (
+    <div className="card-pad space-y-4">
+      <div>
+        <label className="label">RevOS Automations tier</label>
+        <p className="text-xs text-slate-500 mt-0.5">
+          While it&apos;s on, the monthly fee is taken out of what RevOS owes this clinic, once a month on the start day.
+          It isn&apos;t charged to a card and doesn&apos;t turn any feature on or off.
+        </p>
+      </div>
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} disabled={busy} />
+        On
+      </label>
+      {enabled && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="label">Monthly fee ($)</label>
+            <input className="input" inputMode="decimal" value={monthly} onChange={(e) => setMonthly(e.target.value)} disabled={busy} />
+            {initial.started && <p className="text-xs text-slate-400 mt-1">A new fee starts at the next monthly date.</p>}
+          </div>
+          <div>
+            <label className="label">Start date</label>
+            <input type="date" className="input" value={startOn} onChange={(e) => setStartOn(e.target.value)} disabled={busy || initial.started} />
+            {initial.started && <p className="text-xs text-slate-400 mt-1">Fixed once the first fee was taken.</p>}
+          </div>
+        </div>
+      )}
+      {initial.periods.length > 0 && (
+        <ul className="text-xs text-slate-500 space-y-0.5">
+          {initial.periods.map((p) => (
+            <li key={p.id}>
+              {dollars(p.monthlyCents)}/month from {p.startOn}
+              {p.endOn ? ` until ${p.endOn}` : " (on)"}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex justify-end">
+        <button className="btn-primary" onClick={save} disabled={busy || !changed}>
+          {busy ? "Saving…" : "Save Automations tier"}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**

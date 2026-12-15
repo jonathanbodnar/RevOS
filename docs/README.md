@@ -17,6 +17,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    - [`fortis.md`](./fortis.md) — payments since Dec 2026: Fortis direct, RevOS billing, the LunarPay move.
    - [`payments.md`](./payments.md) — the LunarPay setup before that.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
+   - [`payouts.md`](./payouts.md) — payout runs, invoices to clinics, implementor payroll,
+     the Automations tier, clinic earnings, the clinic API and the revenue workbook import.
    - [`inbody.md`](./inbody.md) — InBody ingestion + phone auto-pairing.
    - [`call-center.md`](./call-center.md) — the call desk, call rules, Telnyx dialer.
    - [`call-center-import.md`](./call-center-import.md) — lead import, clinic connect link, CRM connectors.
