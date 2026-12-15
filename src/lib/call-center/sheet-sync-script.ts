@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 2;
+export const SCRIPT_VERSION = 3;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -66,6 +66,12 @@ var ALIASES = {
   appointment: ["appointment", "appt"], callback: ["call back", "callback"],
   revosId: ["revos id"], edited: ["revos edited"]
 };
+
+// When no header matches exactly: any header with these words (first one wins).
+var LOOSE_PHONE = /mobile|cell|phone|telephone|^tel\b|contact number/;
+var LOOSE_STATUS = /status|disposition|outcome/;
+// How far down a tab the header row may be (title or totals rows above it).
+var HEADER_ROWS = 30;
 
 // Status colors by group (Set up status column).
 var COLORS = { booked: "#d9ead3", trying: "#fff2cc", callback: "#d9d2e9", lost: "#e8e8e8", out: "#f4cccc", cancelled: "#fce5cd" };
@@ -125,6 +131,7 @@ function revosConnect(setup) {
     else ui.alert("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\").\n\nNext: RevOS > Set up status column, then RevOS > Turn on automatic sync.");
     return true;
   } catch (e) {
+    track_("error", errorCode_(e));
     if (oldKey) p.setProperty(P_KEY, oldKey); else p.deleteProperty(P_KEY);
     ui.alert(e.message);
     return false;
@@ -453,19 +460,48 @@ function writeRuns_(sh, firstRow, col, values, touched) {
 
 // ---- The contacts tab ----------------------------------------------------------
 
-/** The first tab with a phone column and a Status column in its top rows (not Status / Protocol). */
+/**
+ * The first tab with a phone column and a Status column in its top rows (not
+ * the Status / Protocol tabs). If there's none, the error says what each tab's
+ * top looks like, so the sheet can be fixed (or the script) without guessing.
+ */
 function findTab_() {
-  var sheets = SpreadsheetApp.getActive().getSheets();
+  var sheets = SpreadsheetApp.getActive().getSheets(), seen = [];
   for (var s = 0; s < sheets.length; s++) {
-    var sh = sheets[s], name = norm_(sh.getName()), width = sh.getLastColumn();
-    if (name === "status" || name === "protocol" || !width || !sh.getLastRow()) continue;
-    var top = sh.getRange(1, 1, Math.min(5, sh.getLastRow()), width).getValues();
+    var sh = sheets[s], label = "\"" + sh.getName() + "\"", name = norm_(sh.getName());
+    var width = sh.getLastColumn(), last = sh.getLastRow();
+    if (name === "status" || name === "protocol") { seen.push(label + ": skipped (status words / protocol)"); continue; }
+    if (!width || !last) { seen.push(label + ": empty"); continue; }
+    var top = sh.getRange(1, 1, Math.min(HEADER_ROWS, last), width).getValues();
     for (var r = 0; r < top.length; r++) {
       var cols = mapColumns_(top[r]);
       if ((cols.mobile || cols.home || cols.work) && cols.status) return { sheet: sh, headerRow: r + 1, cols: cols, width: width };
     }
+    seen.push(label + ": " + describeTop_(top));
   }
-  throw new Error("RevOS couldn't find the contacts tab. It needs a header row with a phone column and a Status column.");
+  throw new Error("RevOS couldn't find the contacts tab. It needs a header row with a phone column and a Status column, in the top " +
+    HEADER_ROWS + " rows of a tab. What it found:\n\n" + (seen.length ? seen.join("\n") : "no tabs") +
+    "\n\nSend this to RevOS support, or rename the headers to Mobile phone and Status.");
+}
+
+/**
+ * A tab's first header-like row, for the error above. A row that looks like a
+ * person's details (an @ or a long number) is never shown.
+ */
+function describeTop_(top) {
+  for (var r = 0; r < top.length; r++) {
+    var cells = top[r].map(function (v) { return cellText_(v).replace(/\s+/g, " ").trim(); }).filter(function (t) { return t; });
+    if (cells.length < 2) continue;
+    if (cells.some(function (t) { return t.indexOf("@") >= 0 || t.replace(/\D/g, "").length >= 7; })) {
+      return "row " + (r + 1) + " looks like contact details, with no header row above it";
+    }
+    var shown = cells.slice(0, 14).map(function (t) { return t.length > 24 ? t.slice(0, 23) + "…" : t; });
+    var cols = mapColumns_(top[r]), missing = [];
+    if (!(cols.mobile || cols.home || cols.work)) missing.push("no phone column");
+    if (!cols.status) missing.push("no Status column");
+    return "row " + (r + 1) + " has " + shown.join(" | ") + (cells.length > 14 ? " | …" : "") + " (" + missing.join(", ") + ")";
+  }
+  return "no header row in the top " + top.length + " rows";
 }
 
 function mapColumns_(header) {
@@ -476,6 +512,14 @@ function mapColumns_(header) {
       if (at >= 0) { cols[field] = at + 1; return; }
     }
   });
+  // Headers like "Phone #", "Cell Number" or "Lead Status".
+  var loose = function (re, skip) {
+    for (var i = 0; i < names.length; i++) if (names[i] && re.test(names[i]) && skip.indexOf(i + 1) < 0) return i + 1;
+    return 0;
+  };
+  var taken = Object.keys(cols).map(function (k) { return cols[k]; });
+  if (!cols.mobile && !cols.home && !cols.work) { var ph = loose(LOOSE_PHONE, taken); if (ph) { cols.mobile = ph; taken.push(ph); } }
+  if (!cols.status) { var st = loose(LOOSE_STATUS, taken); if (st) cols.status = st; }
   return cols;
 }
 
