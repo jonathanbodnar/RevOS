@@ -15,6 +15,7 @@ import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { nextInvoiceNumber } from "./invoices";
 import { commissionOf, shareConfigFor, SHARE_SELECT } from "./ledger";
+import { saleAnchorsFor } from "./anchors";
 import {
   automationsFeeDays,
   automationsLine,
@@ -22,10 +23,12 @@ import {
   chargeLine,
   dayOf,
   dayToDate,
+  isAnchor,
   isOutsideMethod,
   outsideLine,
   periodBounds,
   refundLine,
+  sumAmounts,
   sumLines,
   type PayoutLineDraft,
 } from "./rules";
@@ -35,88 +38,153 @@ export { PayoutError };
 export const SETTLED = ["paid", "invoiced", "closed"] as const;
 
 const IMPLEMENTOR = { select: { id: true, name: true, commissionCents: true } } as const;
+const CHUNK = 1000;
+const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / CHUNK) }, (_, i) => xs.slice(i * CHUNK, (i + 1) * CHUNK));
+
+const LINE_SELECT = {
+  runId: true,
+  lineKey: true,
+  kind: true,
+  chargeId: true,
+  careCreditId: true,
+  outsidePaymentId: true,
+  implementorId: true,
+  refundedCentsSnapshot: true,
+  grossCents: true,
+  baseCents: true,
+  clinicShareCents: true,
+  revosShareCents: true,
+  implementorFeeCents: true,
+  netCents: true,
+  run: { select: { clinicId: true, status: true } },
+} as const;
+type SavedLine = Prisma.PayoutLineGetPayload<{ select: typeof LINE_SELECT }>;
 
 /**
- * The lines a run for this clinic and period should hold right now: the
- * period's payments that no other run has, plus refunds on charges other runs
- * already paid.
+ * The first day this clinic's runs take money from: its first run's start
+ * (`first` for its first run), and never a day the revenue workbook already
+ * paid out (Clinic.payoutsPaidThrough). Nothing before it is ever paid by a run.
+ */
+export async function clinicFloor(clinicId: string, first: Day): Promise<Day> {
+  const [firstRun, clinic] = await Promise.all([
+    prisma.payoutRun.findFirst({ where: { clinicId }, orderBy: { periodStart: "asc" }, select: { periodStart: true } }),
+    prisma.clinic.findUnique({ where: { id: clinicId }, select: { payoutsPaidThrough: true } }),
+  ]);
+  let floor = firstRun ? dayOf(firstRun.periodStart) : first;
+  const paidThrough = clinic?.payoutsPaidThrough ? dayOf(clinic.payoutsPaidThrough) : null;
+  if (paidThrough && floor <= paidThrough) floor = addDays(paidThrough, 1);
+  return floor;
+}
+
+const savedCommission = (l: SavedLine | undefined) =>
+  l && l.implementorFeeCents > 0 && l.implementorId ? { implementorId: l.implementorId, cents: l.implementorFeeCents } : null;
+
+/**
+ * The lines a run for this clinic should hold right now. It takes every
+ * payment no run has claimed yet (any clinic's run) that was paid on or
+ * before the period's last day and on or after the clinic's floor, so a hold
+ * captured later, an ACH payment that cleared later or a charge the
+ * reconciler backdated is paid by the next run. Refunds are followed by
+ * charge: a refund is taken back by the clinic whose run paid the sale, even
+ * if the patient moved since. A run that was reopened keeps its sales as it
+ * had them when later runs already took refunds on them.
  */
 export async function computeRunLines(clinicId: string, first: Day, last: Day, excludeRunId: string | null, now: Date = new Date()): Promise<PayoutLineDraft[]> {
   const cfg = await shareConfigFor(clinicId);
-  const { from, to } = periodBounds(first, last);
-  const otherRuns = { run: { clinicId, ...(excludeRunId ? { id: { not: excludeRunId } } : {}) } };
+  const floor = await clinicFloor(clinicId, first);
+  const { from } = periodBounds(floor, floor);
+  const { to } = periodBounds(first, last);
+  const chargeSelect = { id: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { implementor: IMPLEMENTOR } } } as const;
 
-  const [charges, careCredits, outside, periods, taken] = await Promise.all([
-    prisma.charge.findMany({
-      where: { clinicId, status: { in: ["paid", "refunded"] }, createdAt: { gte: from, lt: to } },
-      select: { id: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { implementor: IMPLEMENTOR } } },
-    }),
+  const [charges, refunded, careCredits, outside, periods] = await Promise.all([
+    prisma.charge.findMany({ where: { clinicId, status: { in: ["paid", "refunded"] }, createdAt: { gte: from, lt: to } }, select: chargeSelect }),
+    // Refunds on charges some run already paid (any clinic's: patients move).
+    prisma.charge.findMany({ where: { refundedCents: { gt: 0 }, status: { in: ["paid", "refunded"] } }, select: chargeSelect }),
+    // Rows from a workbook import were settled in the workbook (its checks and invoices).
     prisma.careCredit.findMany({
-      where: { clinicId, collectedOn: { gte: from, lt: to } },
+      where: { clinicId, importBatchId: null, collectedOn: { gte: from, lt: to } },
       select: { id: true, customerId: true, amountCents: true, collectedOn: true, customer: { select: { implementor: IMPLEMENTOR } } },
     }),
     prisma.outsidePayment.findMany({
-      where: { clinicId, collectedOn: { gte: from, lt: to } },
+      where: { clinicId, importBatchId: null, collectedOn: { gte: from, lt: to } },
       select: { id: true, customerId: true, amountCents: true, collectedOn: true, method: true, implementor: IMPLEMENTOR },
     }),
     prisma.clinicAutomationsPeriod.findMany({ where: { clinicId } }),
-    // What other runs of this clinic already hold.
-    prisma.payoutLine.findMany({
-      where: otherRuns,
-      select: { lineKey: true, chargeId: true, careCreditId: true, outsidePaymentId: true, refundedCentsSnapshot: true, run: { select: { status: true } } },
-    }),
   ]);
 
-  const takenKeys = new Set(taken.map((t) => t.lineKey));
-  const takenCharges = new Set(taken.flatMap((t) => (t.chargeId ? [t.chargeId] : [])));
-  // Refunds since a charge was paid out count from what a SETTLED run paid; a
-  // charge still on another draft picks its refunds up when that draft is recomputed.
-  const inOtherDraft = new Set(taken.flatMap((t) => (t.chargeId && t.run.status === "draft" ? [t.chargeId] : [])));
-  const chargeBaseline = new Map<string, number>(); // charge id → refunds already accounted for
-  for (const t of taken) {
-    if (!t.chargeId || t.run.status === "draft" || inOtherDraft.has(t.chargeId)) continue;
-    chargeBaseline.set(t.chargeId, Math.max(chargeBaseline.get(t.chargeId) ?? 0, t.refundedCentsSnapshot));
+  // Lines any run already holds for these payments (only these: never all earlier lines).
+  const byId = new Map([...refunded, ...charges].map((c) => [c.id, c]));
+  const saved: SavedLine[] = [];
+  for (const part of chunks([...byId.keys()])) saved.push(...(await prisma.payoutLine.findMany({ where: { chargeId: { in: part } }, select: LINE_SELECT })));
+  for (const part of chunks(careCredits.map((c) => c.id))) saved.push(...(await prisma.payoutLine.findMany({ where: { careCreditId: { in: part } }, select: LINE_SELECT })));
+  for (const part of chunks(outside.map((o) => o.id))) saved.push(...(await prisma.payoutLine.findMany({ where: { outsidePaymentId: { in: part } }, select: LINE_SELECT })));
+  if (periods.length) saved.push(...(await prisma.payoutLine.findMany({ where: { automationsPeriodId: { in: periods.map((p) => p.id) } }, select: LINE_SELECT })));
+  const others = saved.filter((l) => l.runId !== excludeRunId);
+  const takenKeys = new Set(others.map((l) => l.lineKey));
+  const linesOf = new Map<string, { mine: SavedLine[]; others: SavedLine[] }>();
+  for (const l of saved) {
+    if (!l.chargeId) continue;
+    const e = linesOf.get(l.chargeId) ?? { mine: [], others: [] };
+    (l.runId === excludeRunId ? e.mine : e.others).push(l);
+    linesOf.set(l.chargeId, e);
   }
-  const takenCareCredits = new Set(taken.flatMap((t) => (t.careCreditId ? [t.careCreditId] : [])));
-  const takenOutside = new Set(taken.flatMap((t) => (t.outsidePaymentId ? [t.outsidePaymentId] : [])));
+  const takenCareCredits = new Set(others.flatMap((l) => (l.careCreditId ? [l.careCreditId] : [])));
+  const takenOutside = new Set(others.flatMap((l) => (l.outsidePaymentId ? [l.outsidePaymentId] : [])));
+
+  const anchors = await saleAnchorsFor([...charges.map((c) => c.customerId), ...careCredits.map((c) => c.customerId), ...outside.map((o) => o.customerId)]);
+  const candidates = new Set(charges.map((c) => c.id));
+  const refundDay = now < to ? now : new Date(to.getTime() - 1);
+  const isSale = (l: SavedLine) => l.kind === "sale" || l.kind === "renewal";
+  const maxSnap = (ls: SavedLine[]) => ls.reduce((m, l) => Math.max(m, l.refundedCentsSnapshot), 0);
 
   const lines: PayoutLineDraft[] = [];
-  for (const ch of charges) {
-    if (takenCharges.has(ch.id)) continue; // on another run; refunds since are handled below
-    const line = chargeLine(ch, cfg, commissionOf(ch.customer.implementor));
-    if (line.grossCents === 0 && line.netCents === 0) continue;
-    lines.push(line);
-  }
-
-  // Refunds since another run paid a charge (any period: the next run picks them up).
-  if (chargeBaseline.size > 0) {
-    const refunded = await prisma.charge.findMany({
-      where: { clinicId, refundedCents: { gt: 0 } },
-      select: { id: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { implementor: IMPLEMENTOR } } },
-    });
-    const refundDay = now < to ? now : new Date(to.getTime() - 1);
-    for (const ch of refunded) {
-      const baseline = chargeBaseline.get(ch.id);
-      if (baseline === undefined || ch.refundedCents <= baseline) continue;
-      const line = refundLine(ch, cfg, commissionOf(ch.customer.implementor), baseline, refundDay);
+  for (const ch of byId.values()) {
+    const { mine, others: elsewhere } = linesOf.get(ch.id) ?? { mine: [], others: [] };
+    const paidBy = elsewhere.find(isSale);
+    if (paidBy) {
+      // Another run paid the sale: refunds since go to the clinic it paid. A
+      // charge still on another draft gets its refunds when that draft is recomputed.
+      if (elsewhere.some((l) => l.run.status === "draft")) continue;
+      if (paidBy.run.clinicId !== clinicId || ch.refundedCents <= maxSnap(elsewhere)) continue;
+      const line = refundLine(ch, cfg, savedCommission(paidBy), sumAmounts(elsewhere), refundDay);
       if (line && !takenKeys.has(line.lineKey)) lines.push(line);
+      continue;
     }
+    if (!candidates.has(ch.id)) continue;
+    const laterRefunds = elsewhere.filter((l) => l.kind === "refund");
+    if (laterRefunds.length) {
+      // Reopened: later runs took refunds on this sale. Keep it as this run had it.
+      const mySale = mine.find(isSale);
+      const sale = chargeLine(ch, cfg, savedCommission(mySale), mySale?.refundedCentsSnapshot ?? 0);
+      lines.push(sale);
+      if (ch.refundedCents > maxSnap(laterRefunds)) {
+        const line = refundLine(ch, cfg, savedCommission(mySale), sumAmounts([sale, ...laterRefunds]), refundDay);
+        if (line && !takenKeys.has(line.lineKey)) lines.push(line);
+      }
+      continue;
+    }
+    const commission = isAnchor(anchors, ch.customerId, "charge", ch.id) ? commissionOf(ch.customer.implementor) : null;
+    const line = chargeLine(ch, cfg, commission);
+    if (line.grossCents === 0 && line.netCents === 0) continue; // fully refunded before any run
+    lines.push(line);
   }
 
   for (const cc of careCredits) {
     if (takenCareCredits.has(cc.id)) continue;
-    lines.push(outsideLine({ id: cc.id, customerId: cc.customerId, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commissionOf(cc.customer.implementor)));
+    const commission = isAnchor(anchors, cc.customerId, "carecredit", cc.id) ? commissionOf(cc.customer.implementor) : null;
+    lines.push(outsideLine({ id: cc.id, customerId: cc.customerId, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commission));
   }
   for (const op of outside) {
     if (takenOutside.has(op.id) || !isOutsideMethod(op.method)) continue;
-    lines.push(outsideLine({ id: op.id, customerId: op.customerId, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commissionOf(op.implementor)));
+    const commission = isAnchor(anchors, op.customerId, "outside", op.id) ? commissionOf(op.implementor) : null;
+    lines.push(outsideLine({ id: op.id, customerId: op.customerId, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commission));
   }
 
   const today = centralDay(now);
   const through = last < today ? last : today;
   for (const p of periods) {
     for (const day of automationsFeeDays(p, through)) {
-      if (day < first) continue;
+      if (day < floor) continue;
       const line = automationsLine(p, day);
       if (!takenKeys.has(line.lineKey)) lines.push(line);
     }
@@ -136,8 +204,16 @@ export async function createRun(input: { clinicId: string; first: Day; last: Day
   const now = input.now ?? new Date();
   if (input.last < input.first) throw new PayoutError("The period ends before it starts.");
   if (input.last >= centralDay(now)) throw new PayoutError("A payout run can only cover days that are over. End it yesterday or earlier.");
-  const clinic = await prisma.clinic.findUnique({ where: { id: input.clinicId }, select: { id: true, ...SHARE_SELECT } });
+  const clinic = await prisma.clinic.findUnique({ where: { id: input.clinicId }, select: { id: true, payoutsPaidThrough: true, ...SHARE_SELECT } });
   if (!clinic) throw new PayoutError("Clinic not found.", 404);
+  // No gaps: each run starts the day after the clinic's last one.
+  const lastRun = await prisma.payoutRun.findFirst({ where: { clinicId: input.clinicId }, orderBy: { periodEnd: "desc" }, select: { periodEnd: true } });
+  if (lastRun) {
+    const next = addDays(dayOf(lastRun.periodEnd), 1);
+    if (input.first !== next) throw new PayoutError(`This clinic's last run ended ${dayOf(lastRun.periodEnd)}, so the next one starts ${next}.`, 409);
+  } else if (clinic.payoutsPaidThrough && input.first <= dayOf(clinic.payoutsPaidThrough)) {
+    throw new PayoutError(`The revenue workbook already paid this clinic through ${dayOf(clinic.payoutsPaidThrough)}. Start on ${addDays(dayOf(clinic.payoutsPaidThrough), 1)} or later.`, 409);
+  }
   const overlap = await prisma.payoutRun.findFirst({
     where: { clinicId: input.clinicId, periodStart: { lte: dayToDate(input.last) }, periodEnd: { gte: dayToDate(input.first) } },
     select: { periodStart: true, periodEnd: true },
@@ -283,14 +359,19 @@ export async function reopenRun(runId: string) {
   });
 }
 
-/** Drafts only: settled runs are history. */
+/** Drafts only (settled runs are history), and only the clinic's latest run, so no gap opens. */
 export async function deleteRun(runId: string) {
+  const run = await prisma.payoutRun.findUnique({ where: { id: runId }, select: { clinicId: true, periodEnd: true } });
+  if (!run) throw new PayoutError("Payout run not found.", 404);
+  const later = await prisma.payoutRun.count({ where: { clinicId: run.clinicId, periodEnd: { gt: run.periodEnd } } });
+  if (later > 0) throw new PayoutError("Only the clinic's latest run can be deleted; later runs start after it.", 409);
   const gone = await prisma.payoutRun.deleteMany({ where: { id: runId, status: "draft" } });
   if (gone.count !== 1) throw new PayoutError("Only a draft run can be deleted.", 409);
 }
 
-/** The first day a new run for this clinic should start: the day after its last run. */
-export async function suggestedRunStart(clinicId: string): Promise<Day | null> {
-  const last = await prisma.payoutRun.findFirst({ where: { clinicId }, orderBy: { periodEnd: "desc" }, select: { periodEnd: true } });
-  return last ? addDays(dayOf(last.periodEnd), 1) : null;
+/** The first day a new run for this clinic should start: the day after its last run (or after the workbook's paid-through day). */
+export function nextRunStart(lastRunEnd: Date | null, paidThrough: Date | null, fallback: Day): Day {
+  if (lastRunEnd) return addDays(dayOf(lastRunEnd), 1);
+  if (paidThrough) return addDays(dayOf(paidThrough), 1);
+  return fallback;
 }

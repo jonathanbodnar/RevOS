@@ -4,8 +4,9 @@
 --
 -- Run once on each database BEFORE deploying the code that uses it (Prisma
 -- reads every column, so without it Care Credit and payout queries fail).
--- Additive only: two nullable columns on existing tables (CareCredit,
--- ClinicPayout), new tables, their indexes and foreign keys. No data changes.
+-- Additive only: nullable columns on existing tables (Clinic.payoutsPaidThrough,
+-- CareCredit.importBatchId/importKey, ClinicPayout.importBatchId), new tables,
+-- their indexes and foreign keys. No data changes.
 -- One transaction: if any statement fails, nothing is applied.
 --
 -- Made with `prisma migrate diff` from main's schema to this branch's; after
@@ -13,6 +14,9 @@
 -- prisma/schema.prisma` shows no difference.
 
 BEGIN;
+
+-- AlterTable
+ALTER TABLE "Clinic" ADD COLUMN     "payoutsPaidThrough" TIMESTAMP(3);
 
 -- AlterTable
 ALTER TABLE "CareCredit" ADD COLUMN     "importBatchId" TEXT,

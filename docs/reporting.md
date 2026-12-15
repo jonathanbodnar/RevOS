@@ -79,7 +79,9 @@ balanceDue =
   + Σ ClinicInvoicePayment.amountCents       // the clinic paid RevOS back
 ```
 
-JB, Dec 15 2026: the implementor commission comes out of what's due to the
+There's exactly one commission per sale, on the patient's first payment that
+isn't a renewal (Care Credit and sales paid at the clinic included), never one
+per installment. JB, Dec 15 2026: the implementor commission comes out of what's due to the
 clinic. A $1,500 sale is $750 / $750 and the clinic is due $610. So the base
 splits into clinic due + RevOS share + commission, and the commission is no
 longer subtracted from RevOS NET. Processing-fee residual and advanced costs

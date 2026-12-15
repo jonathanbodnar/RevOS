@@ -9,10 +9,11 @@
  * started, its start day is fixed (fees already taken are keyed by day); a new
  * fee starts at the next monthly fee day.
  */
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import type { Day } from "../call-center/time";
 import { PayoutError } from "./errors";
-import { addMonthsToDay, dayOf, dayToDate } from "./rules";
+import { addMonthsToDay, automationsFeeDays, dayOf, dayToDate } from "./rules";
 
 export const DEFAULT_AUTOMATIONS_CENTS = 30_000;
 
@@ -46,9 +47,41 @@ export function nextFeeDay(startOn: Day, today: Day): Day {
   return addMonthsToDay(startOn, 600);
 }
 
+/**
+ * Where a new period may start, so no month's fee is taken twice: never
+ * before the last period ended, never on a day a settled payout run already
+ * covers, and when the last period already took this month's fee, from its
+ * next monthly date (turned off Dec 15 after the Dec 10 fee and on again
+ * Dec 20 → Jan 10).
+ */
+async function allowedStart(tx: Prisma.TransactionClient, clinicId: string, requested: Day, exceptPeriodId: string | null): Promise<Day> {
+  const [last, settled] = await Promise.all([
+    tx.clinicAutomationsPeriod.findFirst({
+      where: { clinicId, ...(exceptPeriodId ? { id: { not: exceptPeriodId } } : {}) },
+      orderBy: { startOn: "desc" },
+    }),
+    tx.payoutRun.findFirst({ where: { clinicId, status: { in: ["paid", "invoiced", "closed"] } }, orderBy: { periodEnd: "desc" }, select: { periodEnd: true } }),
+  ]);
+  if (last?.endOn && requested < dayOf(last.endOn)) {
+    throw new PayoutError(`The last Automations period ran until ${dayOf(last.endOn)}. Start on or after that day.`);
+  }
+  if (settled && requested <= dayOf(settled.periodEnd)) {
+    throw new PayoutError(`A settled payout run already covers through ${dayOf(settled.periodEnd)}. Start after that day.`);
+  }
+  if (last) {
+    const fees = automationsFeeDays(last, last.endOn ? dayOf(last.endOn) : requested);
+    const lastFee = fees[fees.length - 1];
+    if (lastFee) {
+      const next = addMonthsToDay(lastFee, 1);
+      if (requested < next) return next;
+    }
+  }
+  return requested;
+}
+
 export type AutomationsChange =
-  | { action: "started"; periodId: string }
-  | { action: "updated"; periodId: string }
+  | { action: "started"; periodId: string; startOn: Day }
+  | { action: "updated"; periodId: string; startOn: Day }
   | { action: "fee_changed"; periodId: string; from: Day }
   | { action: "stopped"; periodId: string; endOn: Day }
   | { action: "cancelled"; periodId: string }
@@ -75,19 +108,21 @@ export async function setAutomations(input: {
       await tx.clinicAutomationsPeriod.update({ where: { id: open.id }, data: { endOn: dayToDate(input.today), endedById: input.actorId } });
       return { action: "stopped", periodId: open.id, endOn: input.today } as const;
     }
-    const startOn = input.startOn ?? input.today;
+    const requested = input.startOn ?? input.today;
     if (!open) {
+      const startOn = await allowedStart(tx, input.clinicId, requested, null);
       const p = await tx.clinicAutomationsPeriod.create({
         data: { clinicId: input.clinicId, startOn: dayToDate(startOn), monthlyCents: input.monthlyCents, createdById: input.actorId },
       });
-      return { action: "started", periodId: p.id } as const;
+      return { action: "started", periodId: p.id, startOn } as const;
     }
     const openStart = dayOf(open.startOn);
     if (openStart > input.today) {
-      // Not started: change it freely.
+      // Not started: change it, within the same rules as a new start.
+      const startOn = await allowedStart(tx, input.clinicId, requested, open.id);
       if (openStart === startOn && open.monthlyCents === input.monthlyCents) return { action: "unchanged" } as const;
       await tx.clinicAutomationsPeriod.update({ where: { id: open.id }, data: { startOn: dayToDate(startOn), monthlyCents: input.monthlyCents } });
-      return { action: "updated", periodId: open.id } as const;
+      return { action: "updated", periodId: open.id, startOn } as const;
     }
     if (open.monthlyCents === input.monthlyCents) return { action: "unchanged" } as const;
     // Started: the new fee applies from the next monthly fee day.

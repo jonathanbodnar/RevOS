@@ -25,7 +25,7 @@ export function ImportClient({ clinics }: { clinics: { id: string; name: string 
   const [fileName, setFileName] = useState<string | null>(null);
   const [sheets, setSheets] = useState<{ name: string; rows: unknown[][] }[] | null>(null);
   const [pastChecks, setPastChecks] = useState(false);
-  const [preview, setPreview] = useState<{ summary: Summary; report: ReportRow[] } | null>(null);
+  const [preview, setPreview] = useState<{ summary: Summary; report: ReportRow[]; paidThrough: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [onlyProblems, setOnlyProblems] = useState(true);
@@ -62,7 +62,7 @@ export function ImportClient({ clinics }: { clinics: { id: string; name: string 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clinicId, fileName, sheets, pastChecks, apply }),
     }).catch(() => null);
-    const d = (await res?.json().catch(() => ({}))) as { data?: { summary: Summary; report?: ReportRow[]; batchId?: string }; error?: string } | undefined;
+    const d = (await res?.json().catch(() => ({}))) as { data?: { summary: Summary; report?: ReportRow[]; batchId?: string; paidThrough?: string | null }; error?: string } | undefined;
     setBusy(null);
     if (!res?.ok || !d?.data) {
       const msg = d?.error || "The import didn't work. Try again.";
@@ -74,7 +74,7 @@ export function ImportClient({ clinics }: { clinics: { id: string; name: string 
       router.push(`/admin/payouts/import/${d.data.batchId}`);
       return;
     }
-    setPreview({ summary: d.data.summary, report: d.data.report ?? [] });
+    setPreview({ summary: d.data.summary, report: d.data.report ?? [], paidThrough: d.data.paidThrough ?? null });
   }
 
   const shown = preview ? (onlyProblems ? preview.report.filter((r) => r.status !== "matched") : preview.report) : [];
@@ -138,6 +138,7 @@ export function ImportClient({ clinics }: { clinics: { id: string; name: string 
               {preview.summary.sales} sales read from {preview.summary.tabs.join(", ") || "no tabs"}: {preview.summary.created} to create, {preview.summary.merged} to merge,{" "}
               {preview.summary.matched} matched, {preview.summary.skipped} skipped,{" "}
               <span className={preview.summary.unmatched ? "text-red-600 font-medium" : ""}>{preview.summary.unmatched} don&apos;t line up</span>.
+              {preview.paidThrough && ` The workbook paid this clinic through ${preview.paidThrough}: payout runs will start after it.`}
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-600">
               <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} />

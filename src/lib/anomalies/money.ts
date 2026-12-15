@@ -28,16 +28,25 @@ const outsideNotInvoiced: AnomalyCheck = {
   async run(now) {
     const before = new Date(now.getTime() - OUTSIDE_GRACE_DAYS * DAY_MS);
     const lookback = new Date(now.getTime() - OUTSIDE_LOOKBACK_DAYS * DAY_MS);
-    const firstRuns = await prisma.payoutRun.groupBy({ by: ["clinicId"], _min: { periodStart: true } });
+    const [firstRuns, paidThrough] = await Promise.all([
+      prisma.payoutRun.groupBy({ by: ["clinicId"], _min: { periodStart: true } }),
+      prisma.clinic.findMany({ where: { payoutsPaidThrough: { not: null } }, select: { id: true, payoutsPaidThrough: true } }),
+    ]);
     const since = new Map(firstRuns.map((r) => [r.clinicId, r._min.periodStart ?? lookback]));
+    // Days the revenue workbook already paid out are settled there.
+    for (const c of paidThrough) {
+      const after = new Date(c.payoutsPaidThrough!.getTime() + DAY_MS);
+      if (after > (since.get(c.id) ?? lookback)) since.set(c.id, after);
+    }
     const settled = { run: { status: { in: ["paid", "invoiced", "closed"] } } };
     const [outside, careCredits, onRuns] = await Promise.all([
+      // Rows a workbook import created were invoiced or paid in the workbook.
       prisma.outsidePayment.findMany({
-        where: { collectedOn: { lt: before, gte: lookback } },
+        where: { collectedOn: { lt: before, gte: lookback }, importBatchId: null },
         select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, method: true },
       }),
       prisma.careCredit.findMany({
-        where: { collectedOn: { lt: before, gte: lookback }, clinicId: { not: null } },
+        where: { collectedOn: { lt: before, gte: lookback }, clinicId: { not: null }, importBatchId: null },
         select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true },
       }),
       prisma.payoutLine.findMany({

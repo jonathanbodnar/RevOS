@@ -12,10 +12,14 @@
  * PatientNow) is a negative line: the clinic owes RevOS its share plus the
  * commission ($1,500 cash sale → the clinic owes $890).
  *
- * Which payments carry a commission: every sale (any RevOS charge that isn't
- * a subscription renewal, as the reports always counted, plus Care Credit and
- * outside payments) when the patient has an implementor, at that
- * implementor's commissionCents. Renewals never do.
+ * Which payment carries the commission: exactly one per sale, never per
+ * payment. It goes on the sale's first payment (pickSaleAnchors): the
+ * patient's earliest payment that isn't a renewal and still has money
+ * collected, whether a RevOS charge (the down payment, or the first
+ * installment), Care Credit or a sale paid at the clinic. Installments 2..n,
+ * add-on charges and renewals carry none, and a sale paid partly by Care
+ * Credit and partly by card is docked once. At the patient's implementor's
+ * commissionCents (an outside payment's own implementor when it has one).
  */
 
 import {
@@ -161,38 +165,90 @@ export function chargeLine(
   });
 }
 
+type Amounts = Pick<PayoutLineDraft, "grossCents" | "baseCents" | "clinicShareCents" | "revosShareCents" | "implementorFeeCents" | "netCents">;
+
 /**
- * A refund after the charge was already on a payout run: the change between
- * the charge as it was (`fromRefundedCents`) and as it is now. Null when
- * nothing changed. A full refund of a $1,500 sale takes back the $610.
+ * A refund: the change from the charge as it was (`before`: the sum of the
+ * lines already saved for it, or the charge at its earlier refunds) to the
+ * charge as it is now. The commission is the one the sale line carried
+ * (`commission`, from the saved line, never recalculated); it's taken back
+ * only when nothing is left collected. Null when nothing changed. A full
+ * refund of a $1,500 sale takes back the $610.
  */
 export function refundLine(
   ch: ChargeIn,
   cfg: ClinicShareConfig,
   commission: Commission,
-  fromRefundedCents: number,
+  before: Amounts,
   occurredOn: Date,
+  refundedCents: number = ch.refundedCents,
 ): PayoutLineDraft | null {
-  if (ch.refundedCents <= fromRefundedCents) return null;
-  const before = chargeLine(ch, cfg, commission, fromRefundedCents);
-  const after = chargeLine(ch, cfg, commission, ch.refundedCents);
-  return blank({
-    lineKey: after.lineKey,
-    kind: "refund",
-    chargeId: ch.id,
-    customerId: ch.customerId,
-    implementorId: before.implementorId,
-    occurredOn,
-    method: "revos",
+  const after = chargeLine(ch, cfg, commission, refundedCents);
+  const d = {
     grossCents: after.grossCents - before.grossCents,
     baseCents: after.baseCents - before.baseCents,
     clinicShareCents: after.clinicShareCents - before.clinicShareCents,
     revosShareCents: after.revosShareCents - before.revosShareCents,
     implementorFeeCents: after.implementorFeeCents - before.implementorFeeCents,
     netCents: after.netCents - before.netCents,
-    refundedCentsSnapshot: ch.refundedCents,
+  };
+  if (Object.values(d).every((v) => v === 0)) return null;
+  return blank({
+    ...d,
+    lineKey: after.lineKey,
+    kind: "refund",
+    chargeId: ch.id,
+    customerId: ch.customerId,
+    implementorId: commission?.implementorId ?? null,
+    occurredOn,
+    method: "revos",
+    refundedCentsSnapshot: Math.max(0, refundedCents),
   });
 }
+
+/** The amounts of several lines added up (a charge's saved lines). */
+export function sumAmounts(lines: Amounts[]): Amounts {
+  const t = { grossCents: 0, baseCents: 0, clinicShareCents: 0, revosShareCents: 0, implementorFeeCents: 0, netCents: 0 };
+  for (const l of lines) {
+    t.grossCents += l.grossCents;
+    t.baseCents += l.baseCents;
+    t.clinicShareCents += l.clinicShareCents;
+    t.revosShareCents += l.revosShareCents;
+    t.implementorFeeCents += l.implementorFeeCents;
+    t.netCents += l.netCents;
+  }
+  return t;
+}
+
+/** A sale payment a patient made: a RevOS charge (not a renewal), Care Credit or paid at the clinic. */
+export type SalePayment = {
+  customerId: string;
+  source: "charge" | "carecredit" | "outside";
+  id: string;
+  at: Date;
+  /** Money still collected (a fully refunded charge isn't the sale). */
+  collected: boolean;
+};
+
+/**
+ * Which payment carries each patient's one commission: their earliest sale
+ * payment that still has money collected (main's firstSaleByCustomer notion).
+ * Ties go to the lower id, so it's stable.
+ */
+export function pickSaleAnchors(payments: SalePayment[]): Map<string, SalePayment> {
+  const out = new Map<string, SalePayment>();
+  for (const p of payments) {
+    if (!p.collected) continue;
+    const cur = out.get(p.customerId);
+    if (!cur || p.at < cur.at || (p.at.getTime() === cur.at.getTime() && p.id < cur.id)) out.set(p.customerId, p);
+  }
+  return out;
+}
+
+export const isAnchor = (anchors: Map<string, SalePayment>, customerId: string, source: SalePayment["source"], id: string) => {
+  const a = anchors.get(customerId);
+  return !!a && a.source === source && a.id === id;
+};
 
 export type OutsideIn = {
   id: string;
@@ -241,9 +297,13 @@ export type AutomationsPeriodIn = {
   monthlyCents: number;
 };
 
-/** A stored date-only value (UTC midnight) as a calendar day. */
+/**
+ * Date-only values are stored at noon UTC, as the existing routes do
+ * (care credits, clinic payouts), so they fall on the same calendar day in
+ * Central time: midnight UTC on Dec 1 is still Nov 30 in Central.
+ */
 export const dayOf = (d: Date): Day => d.toISOString().slice(0, 10);
-export const dayToDate = (day: Day): Date => new Date(`${day}T00:00:00.000Z`);
+export const dayToDate = (day: Day): Date => new Date(`${day}T12:00:00.000Z`);
 
 /** `day` plus n months, clamped to the month's end (Jan 31 + 1 → Feb 28). */
 export function addMonthsToDay(day: Day, n: number): Day {

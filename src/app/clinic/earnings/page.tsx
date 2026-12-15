@@ -3,21 +3,15 @@ import { prisma } from "@/lib/prisma";
 import { requireClinicAdminContext } from "@/lib/session";
 import { logPageView } from "@/lib/page-view";
 import { formatMoneyCents } from "@/lib/format";
-import { csvEsc, csvMoney } from "@/lib/csv";
-import { addDays } from "@/lib/call-center/time";
 import { centralDay, dayOf, KIND_LABEL, METHOD_LABEL } from "@/lib/payouts/rules";
 import { clinicLedger } from "@/lib/payouts/ledger";
-import { dayRange, earningsJson } from "@/lib/clinic-api/shape";
-import { TrackedCsvButton } from "@/components/tracked-csv-button";
+import { EARNINGS_PRESETS as PRESETS, earningsJson, earningsRange, isEarningsPreset } from "@/lib/clinic-api/shape";
+import { TrackedDownloadLink } from "@/components/tracked-download-link";
 
 export const dynamic = "force-dynamic";
 
-const PRESETS = [
-  { key: "mtd", label: "This month" },
-  { key: "last_month", label: "Last month" },
-  { key: "ytd", label: "This year" },
-  { key: "all", label: "All time" },
-] as const;
+/** The page lists at most this many lines (the newest); the CSV has them all. */
+const MAX_LINES = 500;
 
 const money = (c: number) => (c === 0 ? "—" : formatMoneyCents(c));
 const minus = (c: number) => (c === 0 ? "—" : `−${formatMoneyCents(c)}`);
@@ -30,33 +24,17 @@ const minus = (c: number) => (c === 0 ? "—" : `−${formatMoneyCents(c)}`);
 export default async function ClinicEarningsPage({ searchParams }: { searchParams: Promise<{ p?: string }> }) {
   const { session, clinicId } = await requireClinicAdminContext();
   const sp = await searchParams;
-  const preset = PRESETS.some((p) => p.key === sp.p) ? (sp.p as (typeof PRESETS)[number]["key"]) : "mtd";
-  const today = centralDay(new Date());
-  const firstOfMonth = `${today.slice(0, 8)}01`;
-  const lastMonthEnd = addDays(firstOfMonth, -1);
-  const range =
-    preset === "last_month"
-      ? dayRange(`${lastMonthEnd.slice(0, 8)}01`, lastMonthEnd)
-      : preset === "ytd"
-        ? dayRange(`${today.slice(0, 4)}-01-01`, today)
-        : preset === "all"
-          ? { first: "", last: today, window: { from: null, to: null } }
-          : dayRange(firstOfMonth, today);
-  const window = range?.window ?? { from: null, to: null };
+  const preset = isEarningsPreset(sp.p) ? sp.p : "mtd";
+  const range = earningsRange(preset);
+  const window = range.window;
 
   const [ledger, invoices] = await Promise.all([
     clinicLedger(clinicId, window),
     prisma.clinicInvoice.findMany({ where: { clinicId, status: { not: "void" } }, orderBy: { issuedOn: "desc" }, take: 20 }),
   ]);
-  const e = earningsJson({ first: range?.first ?? "", last: range?.last ?? today, window }, ledger.lines, ledger.balance);
-  await logPageView(session, "ui.clinic_earnings.view", { targetType: "Clinic", targetId: clinicId, clinicId }, { preset, lines: ledger.lines.length });
-
-  const csv = [
-    "Date,Patient,Kind,Method,Collected,Price,Clinic share,Implementor fee,Paid at clinic,Deduction,Net to clinic",
-    ...ledger.lines.map((l) =>
-      [centralDay(l.occurredOn), csvEsc(l.customerName ?? ""), KIND_LABEL[l.kind], METHOD_LABEL[l.method], csvMoney(l.grossCents), csvMoney(l.baseCents), csvMoney(l.clinicShareCents), csvMoney(l.implementorFeeCents), csvMoney(l.collectedByClinicCents), csvMoney(l.deductionCents), csvMoney(l.netCents)].join(","),
-    ),
-  ].join("\n");
+  const e = earningsJson(range, ledger.lines, ledger.balance);
+  const shownLines = ledger.lines.length > MAX_LINES ? ledger.lines.slice(-MAX_LINES).reverse() : [...ledger.lines].reverse();
+  await logPageView(session, "ui.clinic_earnings.view", { targetType: "Clinic", targetId: clinicId, clinicId }, { preset, lines: ledger.lines.length, capped: ledger.lines.length > MAX_LINES });
 
   const cards = [
     { label: "Collected through RevOS", value: formatMoneyCents(e.collectedByRevosCents), sub: "card payments, after refunds" },
@@ -78,7 +56,7 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
             share to pay back.
           </p>
         </div>
-        <TrackedCsvButton csv={csv} filename={`earnings-${preset}-${today}.csv`} what="clinic_earnings" />
+        <TrackedDownloadLink href={`/api/clinic/earnings/csv?p=${preset}`} what="clinic_earnings" />
       </div>
 
       <div className="flex gap-2 flex-wrap">
@@ -107,6 +85,10 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
       <div className="card overflow-hidden">
         <div className="px-5 py-3 border-b border-line">
           <h3 className="text-sm font-semibold text-slate-900">Every line · {ledger.lines.length}</h3>
+          <p className="text-xs text-slate-500">
+            Newest first. A refund shows in the month it was made.
+            {ledger.lines.length > MAX_LINES ? ` Showing the latest ${MAX_LINES}; the CSV has them all.` : ""}
+          </p>
         </div>
         <div className="overflow-x-auto">
           <table className="table">
@@ -131,7 +113,7 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
                   </td>
                 </tr>
               )}
-              {ledger.lines.map((l) => (
+              {shownLines.map((l) => (
                 <tr key={l.lineKey}>
                   <td className="text-slate-600 whitespace-nowrap">{centralDay(l.occurredOn)}</td>
                   <td>

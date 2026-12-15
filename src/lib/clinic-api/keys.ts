@@ -2,8 +2,9 @@
  * Keys for the read-only clinic API (/api/v1/clinic/*). A key belongs to one
  * clinic and only reads that clinic's money: earnings, payments, plan status,
  * payouts and invoices. Only its SHA-256 hash is stored; the key itself is
- * shown once, when it's made. Every request is rate-limited and audit-logged
- * (clinic_api.request) with the key's id, never the key.
+ * shown once, when it's made. Every request is rate-limited; use is
+ * audit-logged (clinic_api.request) once per key, endpoint and minute with
+ * the call count, by the key's id, never the key.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -58,16 +59,36 @@ export async function authenticateClinicApi(req: Request, endpoint: string): Pro
   if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > 60_000) {
     await prisma.clinicApiKey.update({ where: { id: row.id }, data: { lastUsedAt: now } }).catch(() => {});
   }
+  await auditUse(row.id, row.clinicId, endpoint, now.getTime());
+  return { keyId: row.id, clinicId: row.clinicId };
+}
+
+/** Calls per key and endpoint in its current minute (per server instance). */
+const usage = new Map<string, { since: number; calls: number }>();
+
+/**
+ * At most one clinic_api.request row per key, endpoint and minute: the first
+ * call of a minute writes it, carrying how many calls the previous logged
+ * minute had (`previousCalls`, from `previousSince`).
+ */
+export async function auditUse(keyId: string, clinicId: string, endpoint: string, now: number = Date.now()) {
+  const k = `${keyId}:${endpoint}`;
+  const u = usage.get(k);
+  if (u && now - u.since < 60_000) {
+    u.calls += 1;
+    return;
+  }
+  if (usage.size > 10_000) for (const [key, v] of usage) if (now - v.since >= 60_000) usage.delete(key);
+  usage.set(k, { since: now, calls: 1 });
   await logAudit({
     actorId: null,
     actorRole: "API_KEY",
-    clinicId: row.clinicId,
+    clinicId,
     action: "clinic_api.request",
     targetType: "ClinicApiKey",
-    targetId: row.id,
-    metadata: { endpoint },
+    targetId: keyId,
+    metadata: { endpoint, previousCalls: u?.calls ?? 0, previousSince: u ? new Date(u.since).toISOString() : null },
   });
-  return { keyId: row.id, clinicId: row.clinicId };
 }
 
 /** `?limit` (1–200, default 50) and an opaque `?cursor`. */

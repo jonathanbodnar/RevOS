@@ -123,6 +123,9 @@ model Clinic {
   implementorFeeCents      Int @default(14000)
   // RevOS revenue share per recurring subscription payment, in cents ($75).
   revosRecurringShareCents Int @default(7500)
+  // The last day the clinic's revenue workbook already paid out (its imported
+  // past checks). Payout runs only take money after it (src/lib/payouts/runs.ts).
+  payoutsPaidThrough       DateTime?
 
   // The PROVIDER every new patient at this clinic is assigned to, so they can
   // see the patient without anyone ticking a box (src/lib/default-provider.ts).

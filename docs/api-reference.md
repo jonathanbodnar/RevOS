@@ -123,7 +123,11 @@ Guard legend:
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | POST | `/api/clinic/customers` | `requireClinicApi` | Create a customer. |
-| PATCH / DELETE | `/api/clinic/customers/[id]` | `requireSuperAdminClinicApi` | Edit / delete a customer. |
+| PATCH / DELETE | `/api/clinic/customers/[id]` | `requireSuperAdminClinicApi` | Edit / delete a customer (delete refused while settled payouts or paid payroll include them). |
+| POST / DELETE | `/api/clinic/customers/[id]/outside-payments[/opId]` | `requireSuperAdminClinicApi` | Log / remove a sale paid at the clinic (cash, Cherry, PatientNow, other). |
+| POST / DELETE | `/api/clinic/api-keys[/id]` | `requireClinicAdminApi` | Make (key shown once) / revoke a clinic API key. |
+| GET | `/api/clinic/earnings/csv?p=` | `requireClinicAdminApi` | The clinic's earnings lines as CSV. |
+| GET | `/api/v1/clinic/earnings\|payments\|subscriptions\|payouts\|invoices` | Clinic API key (`Bearer`) | The read-only clinic API ([`payouts.md`](./payouts.md)). |
 | POST | `/api/clinic/customers/[id]/merge` | `requireSuperAdminClinicApi` | Merge two customer records. |
 | POST | `/api/clinic/customers/[id]/intention` | `requireClinicApi` | Mint a Fortis tokenization intention (in-admin add card). |
 | POST | `/api/clinic/customers/[id]/payment-methods` | `requireClinicApi` | Save a tokenized payment method. |

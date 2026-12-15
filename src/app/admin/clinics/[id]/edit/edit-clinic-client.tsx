@@ -347,7 +347,7 @@ function AutomationsCard({
       body: JSON.stringify({ enabled, monthly, startOn: initial.started ? undefined : startOn }),
     }).catch(() => null);
     setBusy(false);
-    const d = (await res?.json().catch(() => ({}))) as { data?: { action: string; from?: string }; error?: string } | undefined;
+    const d = (await res?.json().catch(() => ({}))) as { data?: { action: string; from?: string; startOn?: string }; error?: string } | undefined;
     if (!res?.ok || !d?.data) {
       const text = d?.error || "Failed to save the Automations tier.";
       onMessage({ type: "err", text });
@@ -359,13 +359,13 @@ function AutomationsCard({
       type: "ok",
       text:
         a === "started"
-          ? `Automations tier on: ${dollars(Math.round(parseFloat(monthly) * 100))} a month from ${startOn}.`
+          ? `Automations tier on: ${dollars(Math.round(parseFloat(monthly) * 100))} a month from ${d.data.startOn ?? startOn}${d.data.startOn && d.data.startOn !== startOn ? " (this month's fee was already taken)" : ""}.`
           : a === "stopped" || a === "cancelled"
             ? "Automations tier off. No more monthly fees."
             : a === "fee_changed"
               ? `The new fee starts ${d.data.from}.`
               : a === "updated"
-                ? "Automations tier updated."
+                ? `Automations tier updated: it starts ${d.data.startOn ?? startOn}.`
                 : "Nothing changed.",
     });
     router.refresh();

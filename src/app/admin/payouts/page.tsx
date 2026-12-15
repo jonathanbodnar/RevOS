@@ -4,8 +4,9 @@ import { requireAdmin } from "@/lib/session";
 import { logPageView } from "@/lib/page-view";
 import { formatMoneyCents } from "@/lib/format";
 import { addDays } from "@/lib/call-center/time";
-import { centralDay, dayOf } from "@/lib/payouts/rules";
+import { addMonthsToDay, centralDay, dayOf, periodBounds } from "@/lib/payouts/rules";
 import { clinicLedger } from "@/lib/payouts/ledger";
+import { nextRunStart } from "@/lib/payouts/runs";
 import { NewInvoiceForm, NewRunForm } from "./payouts-client";
 
 export const dynamic = "force-dynamic";
@@ -23,49 +24,80 @@ const STATUS_BADGE: Record<string, string> = {
  * Payouts: what RevOS owes each clinic right now, the payout runs that
  * reproduce Lisa's checks, and invoices for what clinics owe RevOS.
  */
-export default async function PayoutsPage({ searchParams }: { searchParams: Promise<{ clinicId?: string }> }) {
+const PAGE = 25;
+const pageOf = (v: string | undefined) => Math.max(1, Math.min(1000, Number.parseInt(v ?? "1", 10) || 1));
+
+export default async function PayoutsPage({ searchParams }: { searchParams: Promise<{ clinicId?: string; runs?: string; invoices?: string }> }) {
   const session = await requireAdmin();
   const sp = await searchParams;
   const clinicFilter = typeof sp.clinicId === "string" && sp.clinicId ? sp.clinicId : null;
+  const runsPage = pageOf(sp.runs);
+  const invoicesPage = pageOf(sp.invoices);
   const now = new Date();
   const today = centralDay(now);
   const yesterday = addDays(today, -1);
+  // Balances cover the last 12 months, so the page stays quick as history grows.
+  const since = addMonthsToDay(today, -12);
+  const window = { from: periodBounds(since, since).from, to: null };
 
-  const clinics = await prisma.clinic.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+  const clinics = await prisma.clinic.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, payoutsPaidThrough: true } });
   const shown = clinicFilter ? clinics.filter((c) => c.id === clinicFilter) : clinics;
-  const [balances, runs, invoices, lastRuns] = await Promise.all([
-    Promise.all(shown.map(async (c) => ({ clinic: c, ledger: await clinicLedger(c.id, { from: null, to: null }, now) }))),
+  const where = clinicFilter ? { clinicId: clinicFilter } : {};
+  const [balances, runs, runCount, invoices, invoiceCount, lastRuns, openInvoices] = await Promise.all([
+    Promise.all(shown.map(async (c) => ({ clinic: c, ledger: await clinicLedger(c.id, window, now) }))),
     prisma.payoutRun.findMany({
-      where: clinicFilter ? { clinicId: clinicFilter } : {},
+      where,
       orderBy: [{ periodEnd: "desc" }, { createdAt: "desc" }],
-      take: 50,
+      skip: (runsPage - 1) * PAGE,
+      take: PAGE,
       include: { clinic: { select: { name: true } }, _count: { select: { lines: true } } },
     }),
+    prisma.payoutRun.count({ where }),
     prisma.clinicInvoice.findMany({
-      where: clinicFilter ? { clinicId: clinicFilter } : {},
+      where,
       orderBy: [{ issuedOn: "desc" }],
-      take: 50,
+      skip: (invoicesPage - 1) * PAGE,
+      take: PAGE,
       include: { clinic: { select: { name: true } } },
     }),
+    prisma.clinicInvoice.count({ where }),
     prisma.payoutRun.groupBy({ by: ["clinicId"], _max: { periodEnd: true } }),
+    prisma.clinicInvoice.count({ where: { ...where, status: "open" } }),
   ]);
   const lastEnd = new Map(lastRuns.map((r) => [r.clinicId, r._max.periodEnd]));
-  // A new run starts the day after the clinic's last one (or the 1st of last month) and ends yesterday.
+  // A new run starts the day after the clinic's last one (or after what the
+  // workbook paid, or the 1st of last month) and ends yesterday.
   const firstOfLastMonth = `${addDays(`${today.slice(0, 8)}01`, -1).slice(0, 8)}01`;
   const defaults = Object.fromEntries(
-    clinics.map((c) => {
-      const end = lastEnd.get(c.id);
-      return [c.id, { first: end ? addDays(dayOf(end), 1) : firstOfLastMonth, last: yesterday }];
-    }),
+    clinics.map((c) => [c.id, { first: nextRunStart(lastEnd.get(c.id) ?? null, c.payoutsPaidThrough, firstOfLastMonth), last: yesterday }]),
   );
-  const openInvoices = invoices.filter((i) => i.status === "open");
-
+  const link = (over: Record<string, string | number | null>) => {
+    const q = new URLSearchParams();
+    const all = { clinicId: clinicFilter, runs: runsPage > 1 ? runsPage : null, invoices: invoicesPage > 1 ? invoicesPage : null, ...over };
+    for (const [k, v] of Object.entries(all)) if (v !== null && v !== 1) q.set(k, String(v));
+    const s = q.toString();
+    return s ? `/admin/payouts?${s}` : "/admin/payouts";
+  };
   await logPageView(session, "ui.admin_payouts.view", clinicFilter ? { targetType: "Clinic", targetId: clinicFilter, clinicId: clinicFilter } : null, {
     clinics: shown.length,
-    runs: runs.length,
+    runs: runCount,
+    runsPage,
+    invoicesPage,
     drafts: runs.filter((r) => r.status === "draft").length,
-    openInvoices: openInvoices.length,
+    openInvoices,
   });
+  const pager = (key: "runs" | "invoices", page: number, total: number) =>
+    total > PAGE ? (
+      <div className="px-5 py-2 border-t border-line flex items-center justify-between text-xs text-slate-500">
+        <span>
+          Page {page} of {Math.ceil(total / PAGE)}
+        </span>
+        <span className="flex gap-3">
+          {page > 1 && <Link href={link({ [key]: page - 1 })} className="text-brand-600 hover:underline">Newer</Link>}
+          {page * PAGE < total && <Link href={link({ [key]: page + 1 })} className="text-brand-600 hover:underline">Older</Link>}
+        </span>
+      </div>
+    ) : null;
 
   return (
     <div className="space-y-6">
@@ -97,8 +129,8 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
 
       <div className="card overflow-hidden">
         <div className="px-5 py-3 border-b border-line">
-          <h3 className="text-sm font-semibold text-slate-900">Balances (all time)</h3>
-          <p className="text-xs text-slate-500">Negative: the clinic owes RevOS.</p>
+          <h3 className="text-sm font-semibold text-slate-900">Balances (last 12 months, since {since})</h3>
+          <p className="text-xs text-slate-500">Negative: the clinic owes RevOS. The full history is in Reports (All time).</p>
         </div>
         <div className="overflow-x-auto">
           <table className="table">
@@ -190,6 +222,7 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
             </tbody>
           </table>
         </div>
+        {pager("runs", runsPage, runCount)}
       </div>
 
       <div className="card overflow-hidden">
@@ -244,6 +277,7 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
             </tbody>
           </table>
         </div>
+        {pager("invoices", invoicesPage, invoiceCount)}
       </div>
     </div>
   );

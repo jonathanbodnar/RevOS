@@ -22,6 +22,11 @@ import { GET as apiPayments } from "../../app/api/v1/clinic/payments/route";
 import { GET as apiSubscriptions } from "../../app/api/v1/clinic/subscriptions/route";
 import { GET as apiPayouts } from "../../app/api/v1/clinic/payouts/route";
 import { GET as apiInvoices } from "../../app/api/v1/clinic/invoices/route";
+import { DELETE as deletePayout } from "../../app/api/admin/clinic-payouts/[id]/route";
+import { DELETE as deleteClinic } from "../../app/api/admin/clinics/[id]/route";
+import { DELETE as deletePatient } from "../../app/api/clinic/customers/[id]/route";
+import { GET as earningsCsv } from "../../app/api/clinic/earnings/csv/route";
+import { auditUse } from "../clinic-api/keys";
 
 // Who may use each new money route. The real handlers and guards run; the
 // session and the database are mocked (made-up ids only).
@@ -167,4 +172,58 @@ test("the clinic API reads only the key's clinic, logs each use, and never retur
   assert.ok(logged.some((d) => d.action === "clinic_api.request" && d.targetId === "k-2" && d.clinicId === "clinic-9"));
   assert.equal((await apiSubscriptions(get("/api/v1/clinic/subscriptions?status=everything", key)))?.status, 400);
   assert.equal((await apiEarnings(get("/api/v1/clinic/earnings?from=2026-12-31&to=2026-12-01", key)))?.status, 400, "from after to");
+});
+
+test("API use is audited once per key, endpoint and minute, with the previous minute's count", async () => {
+  const audit = mock.method(prisma.auditLog, "create", async () => ({}));
+  const t0 = Date.UTC(2026, 11, 15, 15, 0, 0);
+  for (let i = 0; i < 5; i++) await auditUse("k-9", "clinic-1", "payments", t0 + i * 1_000);
+  await auditUse("k-9", "clinic-1", "earnings", t0 + 2_000);
+  await auditUse("k-9", "clinic-1", "payments", t0 + 61_000);
+  const rows = audit.mock.calls.map((c) => (c.arguments[0] as { data: { metadata: string } }).data);
+  assert.equal(rows.length, 3, "payments, earnings, then payments in the next minute");
+  assert.equal(JSON.parse(rows[2].metadata).previousCalls, 5);
+});
+
+test("a payout run's payout can't be deleted from Reports; reopen the run instead", async () => {
+  signedIn(as("BILLING_DEPT", null));
+  mock.method(prisma.clinicPayout, "findUnique", async () => ({ id: "po-1", payoutRun: { id: "run-1" } }));
+  const del = mock.method(prisma.clinicPayout, "delete", async () => ({}));
+  assert.equal((await deletePayout(req(), ctx({ id: "po-1" })))?.status, 409);
+  assert.equal(del.mock.callCount(), 0);
+  mock.restoreAll();
+  mock.method(prisma.auditLog, "create", async () => ({}));
+  signedIn(as("SUPER_ADMIN", null));
+  mock.method(prisma.clinicPayout, "findUnique", async () => ({ id: "po-2", payoutRun: null }));
+  mock.method(prisma.clinicPayout, "delete", async () => ({}));
+  assert.equal((await deletePayout(req(), ctx({ id: "po-2" })))?.status, 200, "a payout logged by hand still can be");
+});
+
+test("a clinic or patient with settled payouts can't be deleted (the history would cascade away)", async () => {
+  signedIn(as("SUPER_ADMIN", "clinic-1"));
+  mock.method(prisma.clinic, "findUnique", async () => ({ id: "clinic-1", name: "C", slug: "c" }));
+  mock.method(prisma.payoutRun, "count", async () => 1);
+  mock.method(prisma.clinicInvoice, "count", async () => 0);
+  const delClinic = mock.method(prisma.clinic, "delete", async () => ({}));
+  assert.equal((await deleteClinic(req(), { params: Promise.resolve({ id: "clinic-1" }) }))?.status, 409);
+  assert.equal(delClinic.mock.callCount(), 0);
+  mock.method(prisma.customer, "findFirst", async () => ({ id: "cust-1", email: null, firstName: "P", lastName: "X" }));
+  mock.method(prisma.payoutLine, "count", async () => 2);
+  mock.method(prisma.payrollLine, "count", async () => 0);
+  const delPatient = mock.method(prisma.customer, "delete", async () => ({}));
+  assert.equal((await deletePatient(req(), ctx({ id: "cust-1" })))?.status, 409);
+  assert.equal(delPatient.mock.callCount(), 0);
+});
+
+test("the workbook import refuses a request over 8 MB before reading it", async () => {
+  signedIn(as("SUPER_ADMIN", null));
+  const big = new Request("http://localhost/api/test", { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(9 * 1024 * 1024) }, body: "{}" });
+  assert.equal((await importWorkbook(big))?.status, 413);
+});
+
+test("the earnings CSV is clinic admins only", async () => {
+  signedIn(as("PROVIDER"));
+  assert.equal((await earningsCsv(get("/api/clinic/earnings/csv?p=all")))?.status, 403);
+  signedIn(null);
+  assert.equal((await earningsCsv(get("/api/clinic/earnings/csv?p=all")))?.status, 401);
 });

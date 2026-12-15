@@ -12,6 +12,13 @@ export async function DELETE(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   const { id } = await ctx.params;
+  if (typeof id !== "string" || !id) return NextResponse.json({ error: "Invalid path parameter: id" }, { status: 400 });
+  const payout = await prisma.clinicPayout.findUnique({ where: { id }, select: { id: true, payoutRun: { select: { id: true } } } });
+  if (!payout) return NextResponse.json({ error: "Payout not found" }, { status: 404 });
+  // A payout run's payout is undone by reopening the run (super admins).
+  if (payout.payoutRun) {
+    return NextResponse.json({ error: "This payout belongs to a payout run. Reopen the run instead." }, { status: 409 });
+  }
   await prisma.clinicPayout.delete({ where: { id } });
 
   await logAudit({

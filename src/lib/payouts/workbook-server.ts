@@ -38,6 +38,11 @@ export type ImportPlan = {
   invoices: { key: string; number: string; amountCents: number; paidCents: number; issuedOn: Day | null; kind: string | null; note: string | null; row: ReportRow }[];
   invoicePayments: { invoiceId: string; amountCents: number; paidOn: Day; row: ReportRow }[];
   payouts: { amountCents: number; paidOn: Day; note: string; row: ReportRow }[];
+  /**
+   * The last day the workbook's past checks paid out. Becomes the clinic's
+   * payoutsPaidThrough, so payout runs never pay those days again.
+   */
+  paidThrough: Day | null;
   report: ReportRow[];
   summary: { sales: number; matched: number; created: number; merged: number; skipped: number; unmatched: number; tabs: string[] };
 };
@@ -61,6 +66,7 @@ export async function planImport(clinicId: string, sheets: WorkbookSheet[], opts
     prisma.clinicInvoice.findMany({ where: { clinicId }, select: { id: true, number: true, amountCents: true, paidCents: true, status: true } }),
     prisma.clinicPayout.findMany({ where: { clinicId }, select: { amountCents: true, paidOn: true } }),
   ]);
+  const runs = await prisma.payoutRun.findMany({ where: { clinicId }, select: { periodStart: true, periodEnd: true } });
   const importKeys = new Set([...outside, ...careCredits].flatMap((r) => (r.importKey ? [r.importKey] : [])));
   const implementorOf = new Map(patients.map((p) => [p.id, p.implementorId]));
   const plan: ImportPlan = {
@@ -69,6 +75,7 @@ export async function planImport(clinicId: string, sheets: WorkbookSheet[], opts
     invoices: [],
     invoicePayments: [],
     payouts: [],
+    paidThrough: null,
     report: [],
     summary: { sales: parsed.sales.length, matched: 0, created: 0, merged: 0, skipped: 0, unmatched: 0, tabs: parsed.tabs },
   };
@@ -181,12 +188,19 @@ export async function planImport(clinicId: string, sheets: WorkbookSheet[], opts
       continue;
     }
     const last = check.last;
+    const firstDay = check.first ?? last;
+    if (runs.some((r) => dayOf(r.periodStart) <= last && dayOf(r.periodEnd) >= firstDay)) {
+      report({ ...base, status: "unmatched", what, detail: "RevOS payout runs already cover some of these days, so this check isn't recorded." });
+      continue;
+    }
+    // Paid by the workbook: payout runs never pay these days again.
+    if (!plan.paidThrough || last > plan.paidThrough) plan.paidThrough = last;
     const dupe = payouts.find((p) => Math.abs(p.amountCents - check.totalCents) <= 100 && near(dayOf(p.paidOn), last, 10));
     if (dupe) {
       report({ ...base, status: "skipped", what, detail: `A payout of ${money(dupe.amountCents)} on ${dayOf(dupe.paidOn)} is already recorded.` });
       continue;
     }
-    const row = report({ ...base, status: "created", what, detail: `Recorded as a payout on ${last}.` });
+    const row = report({ ...base, status: "created", what, detail: `Recorded as a payout on ${last}; payout runs start after ${last}.` });
     plan.payouts.push({ amountCents: check.totalCents, paidOn: last, note: `Workbook: ${check.section}`, row });
   }
   return { parsed, plan };
@@ -202,6 +216,8 @@ function chargeMatches(c: { amountCents: number; description: string | null; cre
 export type ImportChanges = {
   implementorCredits: { customerId: string; implementorId: string }[];
   invoicePaymentIds: string[];
+  /** The clinic's payoutsPaidThrough before and after this import (null: not changed). */
+  paidThrough?: { before: Day | null; after: Day } | null;
 };
 
 /** Apply a plan (recomputed now, so it's exactly what the data says). */
@@ -269,6 +285,14 @@ export async function applyImport(input: { clinicId: string; sheets: WorkbookShe
         for (const p of plan.payouts) {
           await tx.clinicPayout.create({ data: { clinicId: input.clinicId, amountCents: p.amountCents, paidOn: dayToDate(p.paidOn), note: p.note.slice(0, 300), createdById: input.actorId, importBatchId: batch.id } });
         }
+        if (plan.paidThrough) {
+          const clinic = await tx.clinic.findUniqueOrThrow({ where: { id: input.clinicId }, select: { payoutsPaidThrough: true } });
+          const before = clinic.payoutsPaidThrough ? dayOf(clinic.payoutsPaidThrough) : null;
+          if (!before || plan.paidThrough > before) {
+            await tx.clinic.update({ where: { id: input.clinicId }, data: { payoutsPaidThrough: dayToDate(plan.paidThrough) } });
+            changes.paidThrough = { before, after: plan.paidThrough };
+          }
+        }
         await tx.paymentImport.update({ where: { id: batch.id }, data: { changesJson: JSON.stringify(changes) } });
         return { batchId: batch.id, summary: plan.summary };
       },
@@ -307,6 +331,21 @@ export async function undoImport(batchId: string, actorId: string) {
     });
     if (invoicesPaidSince > 0) throw new PayoutError("Payments were recorded on an imported invoice since. Undo those first.", 409);
     const changes = JSON.parse(batch.changesJson || "{}") as Partial<ImportChanges>;
+    // Commission already paid on these sales (or for the patients this import credited) can't be unpaid.
+    const credited = (changes.implementorCredits ?? []).map((c) => c.customerId);
+    const paidCommission = await tx.payrollLine.count({
+      where: {
+        kind: "commission",
+        run: { status: "paid" },
+        OR: [{ outsidePaymentId: { in: ops.map((o) => o.id) } }, { careCreditId: { in: ccs.map((c) => c.id) } }, { customerId: { in: credited } }],
+      },
+    });
+    if (paidCommission > 0) throw new PayoutError("A paid payroll run already paid commission on sales from this import. Reopen that payroll run first.", 409);
+    // Runs settled after this import relied on its paid-through day.
+    if (changes.paidThrough) {
+      const settledAfter = await tx.payoutRun.count({ where: { clinicId: batch.clinicId, status: { not: "draft" }, createdAt: { gt: batch.createdAt } } });
+      if (settledAfter > 0) throw new PayoutError("Payout runs were settled after this import (they start after its past checks). Reopen them first.", 409);
+    }
     await tx.outsidePayment.deleteMany({ where: { importBatchId: batch.id } });
     await tx.careCredit.deleteMany({ where: { importBatchId: batch.id } });
     await tx.clinicInvoice.deleteMany({ where: { importBatchId: batch.id } });
@@ -321,6 +360,13 @@ export async function undoImport(batchId: string, actorId: string) {
       const paidCents = Math.max(0, pay.invoice.paidCents - pay.amountCents);
       await tx.clinicInvoice.update({ where: { id: pay.invoiceId }, data: { paidCents, status: pay.invoice.status === "void" ? "void" : paidCents >= pay.invoice.amountCents ? "paid" : "open" } });
       await tx.clinicInvoicePayment.delete({ where: { id } });
+    }
+    if (changes.paidThrough) {
+      // Only where it's still the day this import set.
+      await tx.clinic.updateMany({
+        where: { id: batch.clinicId, payoutsPaidThrough: dayToDate(changes.paidThrough.after) },
+        data: { payoutsPaidThrough: changes.paidThrough.before ? dayToDate(changes.paidThrough.before) : null },
+      });
     }
     await tx.paymentImport.update({ where: { id: batch.id }, data: { status: "undone", undoneAt: new Date(), undoneById: actorId } });
     return { clinicId: batch.clinicId };

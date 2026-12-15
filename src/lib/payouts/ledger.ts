@@ -7,14 +7,17 @@
  */
 import { prisma } from "../prisma";
 import type { ClinicShareConfig } from "../reporting";
+import { saleAnchorsFor } from "./anchors";
 import {
   automationsFeeDays,
   automationsLine,
   centralDay,
   chargeLine,
   clinicBalance,
+  isAnchor,
   isOutsideMethod,
   outsideLine,
+  refundLine,
   type ClinicBalance,
   type Commission,
   type PayoutLineDraft,
@@ -60,18 +63,45 @@ const CUSTOMER_SELECT = {
   implementor: { select: { id: true, name: true, commissionCents: true } },
 } as const;
 
+/** A charge's refunds as steps (from → to cents refunded, when): one per refund logged by RevOS. */
+export type RefundStep = { from: number; to: number; at: Date };
+
 /**
- * Every line for a clinic in the window, each charge at its current refunds.
- * `now` caps the Automations fee (a month is taken on its day, not before).
+ * Refund steps from the `charge.refund` audit rows (each carries the new
+ * total). Refunds RevOS didn't log itself (seen by a webhook or the
+ * reconciler) are dated at the charge, the only date there is.
+ */
+export function refundSteps(charge: { refundedCents: number; createdAt: Date }, logged: { at: Date; totalRefundedCents: number | null; refundedAmount: number | null }[]): RefundStep[] {
+  const steps: RefundStep[] = [];
+  let prev = 0;
+  for (const e of [...logged].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    const total = Math.min(charge.refundedCents, e.totalRefundedCents ?? prev + (e.refundedAmount ?? 0));
+    if (total > prev) {
+      steps.push({ from: prev, to: total, at: e.at });
+      prev = total;
+    }
+  }
+  if (charge.refundedCents > prev) steps.push({ from: prev, to: charge.refundedCents, at: charge.createdAt });
+  return steps;
+}
+
+/**
+ * Every line for a clinic in the window. A charge counts in full in its own
+ * month and each refund in the refund's month (as payout runs do: a refund
+ * after a run paid comes back on a later run). The commission is on each
+ * patient's sale anchor only. `now` caps the Automations fee (a month is
+ * taken on its day, not before).
  */
 export async function clinicLines(clinicId: string, window: LedgerWindow, now: Date = new Date()): Promise<{ cfg: ClinicShareConfig; lines: LedgerLine[] }> {
   const cfg = await shareConfigFor(clinicId);
-  const [charges, careCredits, outside, periods] = await Promise.all([
+  const chargeSelect = { id: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: CUSTOMER_SELECT } } as const;
+  const [charges, refunded, careCredits, outside, periods] = await Promise.all([
     prisma.charge.findMany({
       where: { clinicId, status: { in: ["paid", "refunded"] }, ...range("createdAt", window) },
-      select: { id: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: CUSTOMER_SELECT } },
+      select: chargeSelect,
       orderBy: { createdAt: "asc" },
     }),
+    prisma.charge.findMany({ where: { clinicId, status: { in: ["paid", "refunded"] }, refundedCents: { gt: 0 } }, select: chargeSelect }),
     prisma.careCredit.findMany({
       where: { clinicId, ...range("collectedOn", window) },
       select: { id: true, customerId: true, amountCents: true, collectedOn: true, note: true, customer: { select: CUSTOMER_SELECT } },
@@ -89,22 +119,48 @@ export async function clinicLines(clinicId: string, window: LedgerWindow, now: D
     prisma.clinicAutomationsPeriod.findMany({ where: { clinicId }, orderBy: { startOn: "asc" } }),
   ]);
 
+  const anchors = await saleAnchorsFor([...charges, ...refunded, ...careCredits, ...outside].map((x) => x.customerId));
+  const commissionFor = (customerId: string, source: "charge" | "carecredit" | "outside", id: string, imp: Parameters<typeof commissionOf>[0]) =>
+    isAnchor(anchors, customerId, source, id) ? commissionOf(imp) : null;
+  const inWindow = (d: Date) => (!window.from || d >= window.from) && (!window.to || d < window.to);
+  const logged = refunded.length
+    ? await prisma.auditLog.findMany({
+        where: { action: "charge.refund", targetType: "Charge", targetId: { in: refunded.map((c) => c.id) } },
+        select: { targetId: true, createdAt: true, metadata: true },
+      })
+    : [];
+  const loggedBy = new Map<string, { at: Date; totalRefundedCents: number | null; refundedAmount: number | null }[]>();
+  for (const a of logged) {
+    if (!a.targetId) continue;
+    const m = (() => { try { return JSON.parse(a.metadata ?? "{}") as Record<string, unknown>; } catch { return {}; } })();
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    loggedBy.set(a.targetId, [...(loggedBy.get(a.targetId) ?? []), { at: a.createdAt, totalRefundedCents: num(m.totalRefundedCents), refundedAmount: num(m.refundedAmount) }]);
+  }
+
   const lines: LedgerLine[] = [];
   for (const ch of charges) {
     const imp = ch.customer.implementor;
-    const line = chargeLine(ch, cfg, commissionOf(imp));
-    if (line.grossCents === 0 && line.netCents === 0) continue; // fully refunded: nothing left
+    const line = chargeLine(ch, cfg, commissionFor(ch.customerId, "charge", ch.id, imp), 0);
     lines.push({ ...line, customerName: personName(ch.customer), implementorName: line.implementorId ? imp?.name ?? null : null, description: ch.description });
+  }
+  for (const ch of refunded) {
+    const imp = ch.customer.implementor;
+    const commission = commissionFor(ch.customerId, "charge", ch.id, imp);
+    for (const s of refundSteps(ch, loggedBy.get(ch.id) ?? [])) {
+      if (!inWindow(s.at)) continue;
+      const line = refundLine(ch, cfg, commission, chargeLine(ch, cfg, commission, s.from), s.at, s.to);
+      if (line) lines.push({ ...line, customerName: personName(ch.customer), implementorName: line.implementorId ? imp?.name ?? null : null, description: "Refund" });
+    }
   }
   for (const cc of careCredits) {
     const imp = cc.customer.implementor;
-    const line = outsideLine({ id: cc.id, customerId: cc.customerId, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commissionOf(imp));
+    const line = outsideLine({ id: cc.id, customerId: cc.customerId, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commissionFor(cc.customerId, "carecredit", cc.id, imp));
     lines.push({ ...line, customerName: personName(cc.customer), implementorName: line.implementorId ? imp?.name ?? null : null, description: cc.note });
   }
   for (const op of outside) {
     if (!isOutsideMethod(op.method)) continue;
     const imp = op.implementor;
-    const line = outsideLine({ id: op.id, customerId: op.customerId, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commissionOf(imp));
+    const line = outsideLine({ id: op.id, customerId: op.customerId, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commissionFor(op.customerId, "outside", op.id, imp));
     lines.push({ ...line, customerName: personName(op.customer), implementorName: line.implementorId ? imp?.name ?? null : null, description: op.note });
   }
   // The Automations fee for each month it was on, inside the window.

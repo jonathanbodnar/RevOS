@@ -14,12 +14,14 @@ import {
   chargeLine,
   clinicBalance,
   dayToDate,
+  isAnchor,
   isOutsideMethod,
   METHOD_LABEL,
   outsideLine,
   type PayoutLineDraft,
 } from "@/lib/payouts/rules";
 import { commissionOf } from "@/lib/payouts/ledger";
+import { saleAnchorsFor } from "@/lib/payouts/anchors";
 import {
   parsePaymentsJson,
   formatDateOnly,
@@ -427,6 +429,12 @@ export default async function ReportsPage({
     return "down";
   }
 
+  // One implementor commission per sale (never per payment): it goes on each
+  // patient's sale anchor, their first payment that isn't a renewal
+  // (src/lib/payouts/rules.ts pickSaleAnchors). Installments 2..n, add-ons
+  // and a Care Credit part of a sale already docked carry none.
+  const anchors = await saleAnchorsFor(customers.map((c) => c.id));
+
   for (const cust of customers) {
     const cfg =
       (cust.clinicId && clinicCfg.get(cust.clinicId)) || {
@@ -436,6 +444,8 @@ export default async function ReportsPage({
       };
     const commissionCents = cust.implementor ? cust.implementor.commissionCents : null;
     const commission = commissionOf(cust.implementor);
+    const anchorCommission = (source: "charge" | "carecredit" | "outside", id: string, c = commission) =>
+      isAnchor(anchors, cust.id, source, id) ? c : null;
 
     const ledger = ledgerFor(cust.clinicId, cust.clinic?.name ?? "—");
 
@@ -479,14 +489,15 @@ export default async function ReportsPage({
         custRefunds += ch.refundedCents;
         custRevos += eco.revosProfitCents;
         custClinic += eco.clinicProfitCents;
-        if (ledger) ledger.lines.push(chargeLine(ch, cfg, commission));
+        if (ledger) ledger.lines.push(chargeLine(ch, cfg, null));
         continue;
       }
 
+      const isSaleAnchor = isAnchor(anchors, cust.id, "charge", ch.id);
       const eco = downPaymentEconomics(
         netAmountCents,
         cfg,
-        netAmountCents > 0 ? commissionCents : null,
+        netAmountCents > 0 && isSaleAnchor ? commissionCents : null,
       );
       t.downCount += 1;
       t.downGross += eco.grossCents;
@@ -500,7 +511,7 @@ export default async function ReportsPage({
       custRefunds += ch.refundedCents;
       custRevos += eco.revosProfitCents;
       custClinic += eco.clinicProfitCents;
-      if (ledger) ledger.lines.push(chargeLine(ch, cfg, commission));
+      if (ledger) ledger.lines.push(chargeLine(ch, cfg, anchorCommission("charge", ch.id)));
       if (netAmountCents > 0) {
         const kind = chargeKind(ch.description);
         if (ledger && kind === "down") {
@@ -549,7 +560,7 @@ export default async function ReportsPage({
     // and the commission are OWED by the clinic: they reduce its balance.
     const careCredits: { amount: number; date: Date; note: string | null }[] = [];
     for (const cc of cust.careCredits) {
-      const line = outsideLine({ id: cc.id, customerId: cust.id, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, commission);
+      const line = outsideLine({ id: cc.id, customerId: cust.id, amountCents: cc.amountCents, collectedOn: cc.collectedOn, method: "care_credit" }, cfg, anchorCommission("carecredit", cc.id));
       t.careCreditTotal += cc.amountCents;
       t.careCreditCount += 1;
       t.careCreditRevosShare += line.revosShareCents;
@@ -563,7 +574,7 @@ export default async function ReportsPage({
     const outsidePayments: { amount: number; date: Date; method: string }[] = [];
     for (const op of cust.outsidePayments) {
       if (!isOutsideMethod(op.method)) continue;
-      const line = outsideLine({ id: op.id, customerId: cust.id, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, commissionOf(op.implementor));
+      const line = outsideLine({ id: op.id, customerId: cust.id, amountCents: op.amountCents, collectedOn: op.collectedOn, method: op.method }, cfg, anchorCommission("outside", op.id, commissionOf(op.implementor)));
       t.outsideTotal += op.amountCents;
       t.outsideCount += 1;
       t.outsideRevosShare += line.revosShareCents;

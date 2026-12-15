@@ -1,16 +1,22 @@
 /**
  * Implementor payroll, paid on the 1st and 15th: each implementor's
- * commission on the sales in the pay period (the same sales whose commission
- * comes out of the clinic's due, rules.ts), plus bonuses a person adds. A
- * sale's commission is on one run only (PayrollLine.lineKey is unique).
- * Marking a run paid records it; nothing is sent to anyone.
+ * commission, once per sale, plus bonuses a person adds. The sale is the
+ * patient's sale anchor (rules.ts pickSaleAnchors), the same payment whose
+ * commission comes out of the clinic's due, so payroll and payouts agree.
+ * Its line is keyed by patient (`commission:sale:<customerId>`, unique), so a
+ * sale is paid once even when it was paid in installments or partly by Care
+ * Credit. A run takes every sale not paid yet up to its last day (a hold
+ * captured later is paid by the next run), never before the first payroll
+ * run's start, and runs follow each other with no gaps. Sales from a
+ * workbook import were paid in the workbook. Marking a run paid records it;
+ * nothing is sent to anyone.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
-import type { Day } from "../call-center/time";
+import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
-import { centralDay, dayToDate, periodBounds, RENEWAL_RE } from "./rules";
-import { netChargeAmountCents } from "../reporting";
+import { NOT_RENEWAL, saleAnchorsFor } from "./anchors";
+import { centralDay, dayOf, dayToDate, periodBounds } from "./rules";
 
 export type CommissionDraft = {
   lineKey: string;
@@ -27,46 +33,59 @@ export type CommissionDraft = {
 
 const IMPLEMENTOR = { select: { id: true, name: true, commissionCents: true } } as const;
 
-/** Commissions earned on sales in [first, last] (Central days) that no run has paid yet. */
+export const saleKey = (customerId: string) => `commission:sale:${customerId}`;
+
+/** The first day payroll pays sales from: the first payroll run's start (`first` for the first run). */
+async function payrollFloor(first: Day): Promise<Day> {
+  const firstRun = await prisma.payrollRun.findFirst({ orderBy: { periodStart: "asc" }, select: { periodStart: true } });
+  return firstRun ? dayOf(firstRun.periodStart) : first;
+}
+
+/** Commissions on sales up to `last` (Central days, from the payroll floor) that no other run has paid. */
 export async function commissionLines(first: Day, last: Day, excludeRunId: string | null = null): Promise<CommissionDraft[]> {
-  const { from, to } = periodBounds(first, last);
-  const [charges, careCredits, outside, taken] = await Promise.all([
-    prisma.charge.findMany({
-      where: { status: { in: ["paid", "refunded"] }, createdAt: { gte: from, lt: to }, customer: { implementorId: { not: null } } },
-      select: { id: true, clinicId: true, customerId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { implementor: IMPLEMENTOR } } },
-    }),
-    prisma.careCredit.findMany({
-      where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 }, customer: { implementorId: { not: null } } },
-      select: { id: true, clinicId: true, customerId: true, collectedOn: true, customer: { select: { implementor: IMPLEMENTOR } } },
-    }),
-    prisma.outsidePayment.findMany({
-      where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 }, implementorId: { not: null } },
-      select: { id: true, clinicId: true, customerId: true, collectedOn: true, implementor: IMPLEMENTOR },
-    }),
+  const floor = await payrollFloor(first);
+  const { from } = periodBounds(floor, floor);
+  const { to } = periodBounds(first, last);
+  const inRange = (d: Date) => d >= from && d < to;
+  // Patients with a sale payment in range (the anchor itself may be earlier: then it's not this period's).
+  const [charged, credited, outsidePaid] = await Promise.all([
+    prisma.charge.findMany({ where: { status: { in: ["paid", "refunded"] }, createdAt: { gte: from, lt: to }, ...NOT_RENEWAL }, select: { customerId: true }, distinct: ["customerId"] }),
+    prisma.careCredit.findMany({ where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 } }, select: { customerId: true }, distinct: ["customerId"] }),
+    prisma.outsidePayment.findMany({ where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 } }, select: { customerId: true }, distinct: ["customerId"] }),
+  ]);
+  const anchors = await saleAnchorsFor([...charged, ...credited, ...outsidePaid].map((x) => x.customerId));
+  const due = [...anchors.values()].filter((a) => inRange(a.at) && !a.imported);
+  if (!due.length) return [];
+  const [customers, outside, taken] = await Promise.all([
+    prisma.customer.findMany({ where: { id: { in: due.map((a) => a.customerId) } }, select: { id: true, clinicId: true, implementor: IMPLEMENTOR } }),
+    prisma.outsidePayment.findMany({ where: { id: { in: due.filter((a) => a.source === "outside").map((a) => a.id) } }, select: { id: true, clinicId: true, implementor: IMPLEMENTOR } }),
     prisma.payrollLine.findMany({
-      where: { lineKey: { not: null }, ...(excludeRunId ? { runId: { not: excludeRunId } } : {}) },
+      where: { lineKey: { in: due.map((a) => saleKey(a.customerId)) }, ...(excludeRunId ? { runId: { not: excludeRunId } } : {}) },
       select: { lineKey: true },
     }),
   ]);
   const takenKeys = new Set(taken.map((t) => t.lineKey));
+  const customerById = new Map(customers.map((c) => [c.id, c]));
+  const outsideById = new Map(outside.map((o) => [o.id, o]));
   const out: CommissionDraft[] = [];
-  const add = (d: CommissionDraft) => {
-    if (!takenKeys.has(d.lineKey) && d.amountCents > 0) out.push(d);
-  };
-  for (const ch of charges) {
-    const imp = ch.customer.implementor;
-    if (!imp || RENEWAL_RE.test(ch.description ?? "") || netChargeAmountCents(ch.amountCents, ch.refundedCents) <= 0) continue;
-    add({ lineKey: `commission:charge:${ch.id}`, implementorId: imp.id, implementorName: imp.name, chargeId: ch.id, outsidePaymentId: null, careCreditId: null, customerId: ch.customerId, clinicId: ch.clinicId, amountCents: imp.commissionCents, occurredOn: ch.createdAt });
-  }
-  for (const cc of careCredits) {
-    const imp = cc.customer.implementor;
-    if (!imp) continue;
-    add({ lineKey: `commission:carecredit:${cc.id}`, implementorId: imp.id, implementorName: imp.name, chargeId: null, outsidePaymentId: null, careCreditId: cc.id, customerId: cc.customerId, clinicId: cc.clinicId, amountCents: imp.commissionCents, occurredOn: cc.collectedOn });
-  }
-  for (const op of outside) {
-    const imp = op.implementor;
-    if (!imp) continue;
-    add({ lineKey: `commission:outside:${op.id}`, implementorId: imp.id, implementorName: imp.name, chargeId: null, outsidePaymentId: op.id, careCreditId: null, customerId: op.customerId, clinicId: op.clinicId, amountCents: imp.commissionCents, occurredOn: op.collectedOn });
+  for (const a of due) {
+    const key = saleKey(a.customerId);
+    const cust = customerById.get(a.customerId);
+    const op = a.source === "outside" ? outsideById.get(a.id) : null;
+    const imp = a.source === "outside" ? op?.implementor : cust?.implementor;
+    if (!imp || takenKeys.has(key) || imp.commissionCents <= 0) continue;
+    out.push({
+      lineKey: key,
+      implementorId: imp.id,
+      implementorName: imp.name,
+      chargeId: a.source === "charge" ? a.id : null,
+      careCreditId: a.source === "carecredit" ? a.id : null,
+      outsidePaymentId: a.source === "outside" ? a.id : null,
+      customerId: a.customerId,
+      clinicId: op?.clinicId ?? cust?.clinicId ?? null,
+      amountCents: imp.commissionCents,
+      occurredOn: a.at,
+    });
   }
   return out.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
 }
@@ -82,6 +101,11 @@ async function retotal(tx: Prisma.TransactionClient, runId: string) {
 export async function createPayrollRun(input: { first: Day; last: Day; payDate: Day; actorId: string; now?: Date }) {
   if (input.last < input.first) throw new PayoutError("The period ends before it starts.");
   if (input.last >= centralDay(input.now ?? new Date())) throw new PayoutError("A pay period can only cover days that are over.");
+  // No gaps: each run starts the day after the last one.
+  const lastRun = await prisma.payrollRun.findFirst({ orderBy: { periodEnd: "desc" }, select: { periodEnd: true } });
+  if (lastRun && input.first !== addDays(dayOf(lastRun.periodEnd), 1)) {
+    throw new PayoutError(`The last payroll run ended ${dayOf(lastRun.periodEnd)}, so the next one starts ${addDays(dayOf(lastRun.periodEnd), 1)}.`, 409);
+  }
   const overlap = await prisma.payrollRun.findFirst({
     where: { periodStart: { lte: dayToDate(input.last) }, periodEnd: { gte: dayToDate(input.first) } },
     select: { id: true },
@@ -180,6 +204,11 @@ export async function reopenPayrollRun(runId: string) {
 }
 
 export async function deletePayrollRun(runId: string) {
+  const run = await prisma.payrollRun.findUnique({ where: { id: runId }, select: { periodEnd: true } });
+  if (!run) throw new PayoutError("Payroll run not found.", 404);
+  if ((await prisma.payrollRun.count({ where: { periodEnd: { gt: run.periodEnd } } })) > 0) {
+    throw new PayoutError("Only the latest payroll run can be deleted; later runs start after it.", 409);
+  }
   const gone = await prisma.payrollRun.deleteMany({ where: { id: runId, status: "draft" } });
   if (gone.count !== 1) throw new PayoutError("Only a draft payroll run can be deleted.", 409);
 }
