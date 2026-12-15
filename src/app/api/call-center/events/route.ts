@@ -14,6 +14,8 @@ const ACTIONS = [
   "ui.call_desk.copy_number",
   "ui.call_desk.open_from_search",
   "ui.call_desk.cancel_prompt",
+  // The clinic's call script on the desk (Admin → Flows sets it); detail = open/close.
+  "ui.call_desk.script_toggle",
   "ui.call_center.error",
   "ui.sheet_sync.copy_script",
   "ui.sheet_sync.copy_key",

@@ -29,6 +29,21 @@ const ACTIONS = [
   // Admin → Fortis move: each button (detail = action, ":dry" for a dry run) and its errors.
   "ui.admin_fortis_move.run",
   "ui.admin_fortis_move.error",
+  // Admin → Flows: a flow paused or resumed at a clinic (detail = "<flow>:on|off"),
+  // a fee approved or waived (detail = the action), a section opened, and errors.
+  // The changes themselves are logged by their routes (flow.pause/resume, noshow_fee.*).
+  "ui.admin_flows.pause",
+  "ui.admin_flows.fee",
+  "ui.admin_flows.section",
+  "ui.admin_flows.error",
+  // Admin → Flows → a clinic's settings: save, a template reset to the default,
+  // the preview opened (detail = template key), and errors.
+  "ui.admin_flow_settings.save",
+  "ui.admin_flow_settings.reset",
+  "ui.admin_flow_settings.preview",
+  "ui.admin_flow_settings.error",
+  // Patient profile → the Texts card opened.
+  "ui.customer_texts.open",
 ] as const;
 
 const Body = z.object({

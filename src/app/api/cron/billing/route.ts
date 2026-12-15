@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { logAudit } from "@/lib/audit";
 import { runBilling } from "@/lib/billing";
+import { billingRunTexts } from "@/lib/flows/billing-texts";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -30,6 +31,9 @@ export async function GET(req: Request) {
   const dryRun = new URL(req.url).searchParams.get("dryRun") === "1";
 
   const summary = await runBilling({ dryRun });
+  // Receipts and card-declined texts (src/lib/flows/), after billing is done;
+  // they only read its results and never fail the run.
+  const texts = dryRun ? null : await billingRunTexts(summary.results);
 
   await logAudit({
     actorId: null,
@@ -43,11 +47,12 @@ export async function GET(req: Request) {
       counts: summary.counts,
       unknownAttempts: summary.unknownAttempts.length,
       stoppedForConfig: summary.stoppedForConfig ?? null,
+      texts,
     },
   });
 
   // Not ok when Fortis refused the run or a charge, or an answer never came
   // back, so the workflow run fails (and emails) and someone looks.
   const ok = !summary.stoppedForConfig && summary.unknownAttempts.length === 0 && summary.counts.rejected === 0;
-  return NextResponse.json({ ok, ...summary });
+  return NextResponse.json({ ok, ...summary, texts });
 }

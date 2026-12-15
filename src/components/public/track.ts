@@ -18,7 +18,9 @@ export type PublicLinkTarget =
   | "contact";
 
 export type PublicEvent =
-  | { action: "ui.text_reminders.consent_toggle"; box: "appointments" | "marketing"; checked: boolean }
+  | { action: "ui.text_reminders.consent_toggle"; box: "appointments" | "marketing" | "billing"; checked: boolean }
+  | { action: "ui.pay.texts_toggle"; session: string; mode: PayMode; checked: boolean }
+  | { action: "ui.save_card.texts_toggle"; session: string; checked: boolean }
   | {
       action: "ui.text_reminders.error";
       reason: "missing_name" | "invalid_phone" | "rate_limited" | "stale_page" | "server" | "network";

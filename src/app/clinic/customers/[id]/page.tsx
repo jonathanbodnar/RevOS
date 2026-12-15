@@ -38,6 +38,43 @@ import {
   weeksToShow,
   startOfUtcDay,
 } from "@/lib/program-week";
+import { usMobile } from "@/lib/phone";
+import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
+import { CustomerTexts } from "./customer-texts";
+
+/** The patient's texts (flow texts, and their leads' appointment texts), newest first. */
+async function loadCustomerTexts(customer: { id: string; phone: string | null }) {
+  const phone = customer.phone ? usMobile(customer.phone) : null;
+  const leads = await prisma.lead.findMany({ where: { customerId: customer.id }, select: { id: true } });
+  const [rows, consent] = await Promise.all([
+    prisma.smsMessage.findMany({
+      where: { OR: [{ customerId: customer.id }, ...(leads.length ? [{ leadId: { in: leads.map((l) => l.id) } }] : [])] },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    }),
+    phone ? prisma.smsConsent.findUnique({ where: { phone } }) : Promise.resolve(null),
+  ]);
+  const agreed = consent && !consent.optedOutAt
+    ? [consent.billing && "account texts", consent.appointments && "appointment texts", consent.marketing && "offers"].filter(Boolean).join(", ")
+    : "";
+  return {
+    consent: !phone
+      ? "No mobile number on file, so no texts."
+      : consent?.optedOutAt
+        ? "They replied STOP: no texts."
+        : agreed
+          ? `Agreed to: ${agreed}.`
+          : "They haven't agreed to texts yet (the box on the pay page or the save-card link).",
+    texts: rows.map((r) => ({
+      id: r.id,
+      at: r.createdAt.toISOString(),
+      direction: r.direction === "in" ? ("in" as const) : ("out" as const),
+      label: TEXT_KIND_LABEL[r.kind as TextKind] ?? r.kind,
+      status: r.status === "skipped" && r.skipReason ? `skipped: ${r.skipReason.replace(/_/g, " ")}` : r.status,
+      body: decryptField(r.body) ?? "",
+    })),
+  };
+}
 
 const TX_FILTERS = ["paid", "pending", "failed", "refunded"] as const;
 type TxFilter = (typeof TX_FILTERS)[number];
@@ -110,6 +147,8 @@ export default async function CustomerDetailPage({
     targetType: "Customer",
     targetId: customer.id,
   });
+  // Billing staff see the patient's texts; providers don't need them.
+  const customerTexts = isProviderRole ? null : await loadCustomerTexts(customer);
 
   // Providers available to assign (clinic admins / super admin only),
   // including providers whose home is another clinic but who also work here.
@@ -725,6 +764,9 @@ export default async function CustomerDetailPage({
               label: formatMethodLabel(m),
             }))}
           />
+          {customerTexts && (
+            <CustomerTexts customerId={customer.id} texts={customerTexts.texts} consent={customerTexts.consent} />
+          )}
         </div>
           </div>
         }

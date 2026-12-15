@@ -4,6 +4,7 @@ import { markLead } from "@/lib/call-center/desk-server";
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { MARKS, STAGES } from "@/lib/call-center/stages";
 import { textsAfterMark } from "@/lib/texting/appointments";
+import { feeAfterDesk } from "@/lib/flows/noshow";
 
 export const dynamic = "force-dynamic";
 
@@ -32,5 +33,19 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
   });
-  return NextResponse.json({ data: { message: res.message } });
+  // A no-show, or a cancel inside the late-cancel window: a fee waiting for a
+  // super admin's approval (src/lib/flows/noshow.ts). Never fails the request.
+  const mark = parsed.data.action === "mark" ? parsed.data.mark : null;
+  const fee =
+    mark === "noshow" || mark === "cancelled"
+      ? await feeAfterDesk({
+          clinicId: r.clinicId,
+          leadId: r.params.leadId,
+          userId: r.session.user.id,
+          action: mark === "noshow" ? "noshow" : "cancel",
+          apptBefore: res.apptBefore,
+          now: new Date(),
+        })
+      : null;
+  return NextResponse.json({ data: { message: [res.message, fee?.message].filter(Boolean).join(" ") } });
 }

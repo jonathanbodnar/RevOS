@@ -87,6 +87,8 @@ export type QueueInput = {
   purpose?: Purpose;
   clinicId?: string | null;
   leadId?: string | null;
+  /** The patient the text is about (flow texts), so it shows on their profile. */
+  customerId?: string | null;
   /** The appointment the text is about. */
   refAt?: Date | null;
   sentById?: string | null;
@@ -114,6 +116,7 @@ export async function queueText(input: QueueInput, ctx: Ctx = {}): Promise<SendR
       body: encryptField(plainText(input.body)) ?? "",
       clinicId: input.clinicId ?? null,
       leadId: input.leadId ?? null,
+      customerId: input.customerId ?? null,
       refAt: input.refAt ?? null,
       sentById: input.sentById ?? null,
       status: phone ? "queued" : "skipped",
@@ -264,7 +267,7 @@ function audit(row: SmsMessage, action: string, extra: Record<string, unknown>) 
     action,
     targetType: "Phone",
     targetId: row.phone,
-    metadata: { smsId: row.id, kind: row.kind, purpose: row.purpose, leadId: row.leadId, ...extra },
+    metadata: { smsId: row.id, kind: row.kind, purpose: row.purpose, leadId: row.leadId, ...(row.customerId ? { customerId: row.customerId } : {}), ...extra },
   });
 }
 

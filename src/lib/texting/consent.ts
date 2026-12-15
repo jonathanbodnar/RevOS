@@ -25,15 +25,66 @@ export const DESK_SOURCE = "desk:verbal";
  * exactly the boxes checked (a fresh yes also clears an old STOP), and any yes
  * gets the opt-in confirmation.
  */
-export async function recordWebConsent(input: { phone: string; appointments: boolean; marketing: boolean }): Promise<SendResult | null> {
-  const any = input.appointments || input.marketing;
+export async function recordWebConsent(input: { phone: string; appointments: boolean; marketing: boolean; billing?: boolean }): Promise<SendResult | null> {
+  const any = input.appointments || input.marketing || !!input.billing;
+  // The account box only when the page showed it; otherwise that flag stays.
+  const billing = input.billing !== undefined ? { billing: input.billing } : {};
   await prisma.smsConsent.upsert({
     where: { phone: input.phone },
-    create: { phone: input.phone, appointments: input.appointments, marketing: input.marketing, source: WEB_SOURCE },
-    update: { appointments: input.appointments, marketing: input.marketing, source: WEB_SOURCE, ...(any ? { optedOutAt: null } : {}) },
+    create: { phone: input.phone, appointments: input.appointments, marketing: input.marketing, ...billing, source: WEB_SOURCE },
+    update: { appointments: input.appointments, marketing: input.marketing, ...billing, source: WEB_SOURCE, ...(any ? { optedOutAt: null } : {}) },
   });
   if (!any) return null;
   return queueText({ phone: input.phone, kind: "optin_confirm", body: OPT_IN_CONFIRMATION });
+}
+
+/**
+ * The account-texts box on the pay page or the save-card page (checked).
+ * The AuditLog record (the proof: wording, version, where, IP) is written
+ * first and must save; then the state, and the opt-in confirmation when this
+ * turned account texts on. A yes clears an old STOP, like the web form.
+ */
+export async function recordAccountConsent(input: {
+  phone: string;
+  /** "web:/pay" or "web:/pay/save-card". */
+  source: string;
+  clinicId: string | null;
+  customerId: string;
+  disclosure: string;
+  disclosureVersion: string;
+  ip: string;
+  userAgent: string | null;
+}): Promise<{ changed: boolean; text: SendResult | null }> {
+  await prisma.auditLog.create({
+    data: {
+      actorRole: "PUBLIC",
+      clinicId: input.clinicId,
+      action: "sms_consent.opt_in",
+      targetType: "Phone",
+      targetId: input.phone,
+      metadata: JSON.stringify({
+        source: input.source,
+        appointments: false,
+        marketing: false,
+        billing: true,
+        customerId: input.customerId,
+        accountDisclosureVersion: input.disclosureVersion,
+        disclosures: { billing: input.disclosure },
+        ip: input.ip,
+        userAgent: input.userAgent?.slice(0, 300) ?? null,
+      }),
+    },
+  });
+  const existing = await prisma.smsConsent.findUnique({ where: { phone: input.phone } });
+  const changed = !existing || !existing.billing || !!existing.optedOutAt;
+  await prisma.smsConsent.upsert({
+    where: { phone: input.phone },
+    create: { phone: input.phone, appointments: false, marketing: false, billing: true, source: input.source },
+    update: { billing: true, optedOutAt: null, source: input.source },
+  });
+  if (!changed) return { changed, text: null };
+  const text = await queueText({ phone: input.phone, kind: "optin_confirm", body: OPT_IN_CONFIRMATION, clinicId: input.clinicId, customerId: input.customerId });
+  return { changed, text };
 }
 
 /**

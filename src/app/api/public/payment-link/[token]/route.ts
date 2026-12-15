@@ -19,6 +19,12 @@ import {
   MASTER_SUBSCRIPTION_FREQUENCY,
   MASTER_SUBSCRIPTION_DEFAULT_DAYS,
 } from "@/lib/master-link";
+import { usMobile } from "@/lib/phone";
+import { clientIp } from "@/lib/rate-limit";
+import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
+import { recordAccountConsent } from "@/lib/texting/consent";
+import { paymentTexts } from "@/lib/flows/billing-texts";
+import { safely } from "@/lib/flows/send";
 
 /**
  * Public submit endpoint for a hosted payment link (reusable links, the Master
@@ -78,6 +84,10 @@ const Body = z.object({
   clinicId: z.string().optional(),
   // Sales attribution from the ?implementor=<name> tag on the link URL.
   implementor: z.string().optional(),
+  // The optional "text me about my plan" box (ACCOUNT_DISCLOSURE) and the
+  // version of its wording the page showed.
+  accountTexts: z.boolean().optional(),
+  accountDisclosureVersion: z.string().max(20).optional(),
   // Master (configurable) link: amounts/schedule chosen by the payer at
   // checkout. Only used when sess.mode === "master".
   master: z
@@ -398,6 +408,33 @@ export async function POST(
 
     const closeIfSingleUse = () => finishLock("charged", customer.id);
 
+    // Account texts, once everything is saved: the page's box (its consent
+    // record comes first), then the welcome or a receipt. Never throws.
+    const flowTexts = async () => {
+      const textPhone = phone ? usMobile(phone) : null;
+      if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
+        await safely("pay page text consent", () =>
+          recordAccountConsent({
+            phone: textPhone,
+            source: "web:/pay",
+            clinicId: resolvedClinicId,
+            customerId: customer.id,
+            disclosure: ACCOUNT_DISCLOSURE,
+            disclosureVersion: ACCOUNT_DISCLOSURE_VERSION,
+            ip: clientIp(req),
+            userAgent: req.headers.get("user-agent"),
+          }),
+        );
+      }
+      await paymentTexts({
+        customerId: customer.id,
+        clinicId: resolvedClinicId,
+        source: "pay_link",
+        fortisTransactionId: charged?.fortisTransactionId ?? null,
+        amountCents: charged?.amountCents ?? 0,
+      });
+    };
+
     // ─── MASTER (configurable) FLOW ───────────────────────────────────────
     // The payer chose the amounts at checkout. Charge the down payment now
     // (full, or first half when split), schedule the second half if split,
@@ -545,6 +582,7 @@ export async function POST(
       });
 
       await closeIfSingleUse();
+      await flowTexts();
       return NextResponse.json({ ok: true });
     }
 
@@ -657,6 +695,7 @@ export async function POST(
       });
 
       await closeIfSingleUse();
+      await flowTexts();
       return NextResponse.json({ ok: true });
     }
 
@@ -719,6 +758,7 @@ export async function POST(
     });
 
     await closeIfSingleUse();
+    await flowTexts();
     return NextResponse.json({ ok: true });
   } catch (e) {
     const status = e instanceof PaymentError ? e.status : 500;

@@ -9,6 +9,7 @@ import { formatMoneyCents, parseMoneyInputToCents } from "@/lib/format";
 import { calcFee } from "@/lib/fees";
 import { recordFailedCharge } from "@/lib/failed-charge";
 import { recordProcessorCharge } from "@/lib/charge-record";
+import { paymentTexts } from "@/lib/flows/billing-texts";
 
 const Body = z.object({
   paymentMethodId: z.string().min(1),
@@ -186,6 +187,9 @@ export async function POST(
     targetId: charge.id,
     metadata: { baseCents: cents, totalCents },
   });
+
+  // The welcome text (their first payment) or a receipt; never fails this.
+  await paymentTexts({ customerId: customer.id, clinicId, source: "clinic_charge", chargeId: charge.id, amountCents: charge.amountCents });
 
   return NextResponse.json({ data: { id: charge.id } }, { status: 201 });
 }

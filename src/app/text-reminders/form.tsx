@@ -5,6 +5,8 @@ import { TrackedLink } from "@/components/public/tracked-link";
 import { trackPublic } from "@/components/public/track";
 import { usMobile } from "@/lib/phone";
 import {
+  ACCOUNT_DISCLOSURE_BODY,
+  ACCOUNT_DISCLOSURE_VERSION,
   APPOINTMENT_DISCLOSURE_BODY,
   BRAND,
   DISCLOSURE_VERSION,
@@ -13,7 +15,7 @@ import {
   TERMS_PATH,
 } from "@/lib/sms-program";
 
-type Box = "appointments" | "marketing";
+type Box = "appointments" | "marketing" | "billing";
 type ErrorReason = "missing_name" | "invalid_phone" | "rate_limited" | "stale_page" | "server" | "network";
 
 const policyLink = "font-medium text-ink underline underline-offset-2";
@@ -22,11 +24,11 @@ export function TextRemindersForm() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
-  const [boxes, setBoxes] = useState<Record<Box, boolean>>({ appointments: false, marketing: false });
+  const [boxes, setBoxes] = useState<Record<Box, boolean>>({ appointments: false, marketing: false, billing: false });
   const [website, setWebsite] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ appointments: boolean; marketing: boolean; phone: string } | null>(null);
+  const [done, setDone] = useState<{ appointments: boolean; marketing: boolean; billing: boolean; phone: string } | null>(null);
 
   const fail = (reason: ErrorReason, message: string) => {
     setError(message);
@@ -43,7 +45,15 @@ export function TextRemindersForm() {
       const res = await fetch("/api/public/sms-consent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ firstName, lastName, phone, ...boxes, website, disclosureVersion: DISCLOSURE_VERSION }),
+        body: JSON.stringify({
+          firstName,
+          lastName,
+          phone,
+          ...boxes,
+          website,
+          disclosureVersion: DISCLOSURE_VERSION,
+          accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION,
+        }),
       });
       const body = (await res.json().catch(() => ({}))) as { error?: string; phone?: string };
       if (!res.ok) {
@@ -66,13 +76,11 @@ export function TextRemindersForm() {
   }
 
   if (done) {
-    const what =
-      done.appointments && done.marketing
-        ? "about your appointments and with occasional offers"
-        : done.appointments
-          ? "about your appointments"
-          : "with occasional offers";
-    const any = done.appointments || done.marketing;
+    const kinds = [done.appointments && "about your appointments", done.billing && "about your plan", done.marketing && "with occasional offers"].filter(
+      Boolean,
+    ) as string[];
+    const what = kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds[kinds.length - 1]}` : kinds[0] ?? "";
+    const any = done.appointments || done.marketing || done.billing;
     return (
       <div className="mt-4" role="status">
         <p className="text-base font-semibold text-ink">{any ? "You're signed up" : "Saved"}</p>
@@ -162,8 +170,9 @@ export function TextRemindersForm() {
       </div>
 
       {box("appointments", APPOINTMENT_DISCLOSURE_BODY)}
+      {box("billing", ACCOUNT_DISCLOSURE_BODY)}
       {box("marketing", MARKETING_DISCLOSURE_BODY)}
-      <p className="help-text !mt-2">Both boxes are optional. We only send the kinds of texts you check.</p>
+      <p className="help-text !mt-2">Every box is optional. We only send the kinds of texts you check.</p>
 
       {error && (
         <p role="alert" className="text-sm text-red-700">

@@ -9,6 +9,7 @@ import {
   type MasterSubscriptionCents,
 } from "@/lib/master-link";
 import { trackPublic, type MasterToggle, type PayFailReason, type PayMode } from "@/components/public/track";
+import { ACCOUNT_DISCLOSURE_BODY, ACCOUNT_DISCLOSURE_VERSION, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
 
 /**
  * Public payment-link page client.
@@ -110,6 +111,8 @@ export function PayClient({
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
+  // The optional "text me about my plan" box (unchecked until they tick it).
+  const [accountTexts, setAccountTexts] = useState(false);
 
   // Master (configurable) link state.
   const isMaster = mode === "master";
@@ -131,8 +134,8 @@ export function PayClient({
   // Selected implementor (master link dropdown). Defaults to the ?implementor= tag.
   const [selectedImplementor, setSelectedImplementor] = useState(implementor ?? "");
 
-  const formRef = useRef({ email, firstName, lastName, phone });
-  formRef.current = { email, firstName, lastName, phone };
+  const formRef = useRef({ email, firstName, lastName, phone, accountTexts });
+  formRef.current = { email, firstName, lastName, phone, accountTexts };
 
   const implementorRef = useRef(selectedImplementor);
   implementorRef.current = selectedImplementor;
@@ -211,7 +214,7 @@ export function PayClient({
           if (!ready) return;
           p.submitted = true;
 
-          const { email, firstName, lastName, phone } = formRef.current;
+          const { email, firstName, lastName, phone, accountTexts } = formRef.current;
           if (!email || !firstName || !lastName) {
             fail("missing_fields", "Please fill in your name and email above.");
             p.submitted = false;
@@ -328,6 +331,7 @@ export function PayClient({
                 clinicId: clinicId || undefined,
                 implementor: implementorRef.current || implementor || undefined,
                 master: masterPayload,
+                ...(accountTexts && phone ? { accountTexts: true, accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION } : {}),
               }),
             });
             // Require explicit { ok: true } in the response body — a 200 with
@@ -805,6 +809,31 @@ export function PayClient({
           disabled={fieldsDisabled}
           required={isMaster}
         />
+        {phone.trim() && (
+          <label className="mt-2 flex items-start gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={accountTexts}
+              disabled={fieldsDisabled}
+              onChange={(e) => {
+                setAccountTexts(e.target.checked);
+                trackPublic({ action: "ui.pay.texts_toggle", session: sessionId, mode, checked: e.target.checked });
+              }}
+            />
+            <span>
+              {ACCOUNT_DISCLOSURE_BODY} See our{" "}
+              <a className="underline" href={PRIVACY_PATH} target="_blank" rel="noreferrer">
+                Privacy Policy
+              </a>{" "}
+              and{" "}
+              <a className="underline" href={TERMS_PATH} target="_blank" rel="noreferrer">
+                Terms
+              </a>
+              .
+            </span>
+          </label>
+        )}
       </div>
 
       <div className="border-t border-slate-200 pt-4">

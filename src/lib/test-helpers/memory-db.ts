@@ -27,6 +27,7 @@ const SPECS: Record<string, ModelSpec> = {
       status: "queued",
       clinicId: null,
       leadId: null,
+      customerId: null,
       refAt: null,
       fromNumber: null,
       skipReason: null,
@@ -37,7 +38,7 @@ const SPECS: Record<string, ModelSpec> = {
       sentAt: null,
     }),
   },
-  smsConsent: { key: "phone", defaults: () => ({ appointments: false, marketing: false, optedOutAt: null }) },
+  smsConsent: { key: "phone", defaults: () => ({ appointments: false, marketing: false, billing: false, optedOutAt: null }) },
   callCenterSettings: {
     defaults: () => ({
       smsEnabled: false,
@@ -72,6 +73,54 @@ const SPECS: Record<string, ModelSpec> = {
   },
   // @@id([userId, clinicId]); rows also get a generated `id`, which nothing reads.
   clinicMembership: { unique: [["userId", "clinicId"]], defaults: () => ({ createdById: null }) },
+  // The flows (src/lib/flows/) and the billing records they read.
+  clinicFlowSettings: {
+    key: "clinicId",
+    defaults: () => ({
+      pausedFlows: [],
+      templatesJson: null,
+      preChargeDays: null,
+      cardRequestDays: [],
+      lateCancelHours: null,
+      noShowFeeCents: null,
+      winBackDays: null,
+      winBackSecondDays: null,
+      reminderDaysBefore: null,
+      reminderMinute: null,
+      dayOfMinute: null,
+      callScript: null,
+      updatedById: null,
+    }),
+  },
+  flowEvent: { unique: [["key"]], defaults: () => ({ clinicId: null, customerId: null, leadId: null, smsId: null, detail: null }) },
+  flowEnrollment: {
+    unique: [["flow", "customerId", "refKey"]],
+    defaults: () => ({ clinicId: null, leadId: null, step: 0, nextAt: null, status: "active", stopReason: null, lastTouchAt: null }),
+  },
+  noShowFee: {
+    unique: [["leadId", "apptAt"]],
+    defaults: () => ({
+      customerId: null,
+      status: "pending",
+      attempts: 0,
+      markedById: null,
+      decidedById: null,
+      decidedAt: null,
+      paymentMethodId: null,
+      chargeId: null,
+      fortisTransactionId: null,
+      error: null,
+    }),
+  },
+  customer: { defaults: () => ({ clinicId: null, firstName: null, lastName: null, email: null, phone: null, isActive: true }) },
+  subscription: {
+    defaults: () => ({ clinicId: null, paymentMethodId: null, processor: "fortis", status: "active", nextPaymentOn: null, cancelledAt: null, cancelReason: null, consecutiveFailures: null }),
+  },
+  paymentSchedule: { defaults: () => ({ clinicId: null, paymentMethodId: null, processor: "fortis", status: "active" }) },
+  paymentMethod: { unique: [["fortisAccountVaultId"]], defaults: () => ({ isActive: true, isDefault: false, lastDigits: null, fortisAccountVaultId: null, sourceType: "cc" }) },
+  charge: { unique: [["fortisTransactionId"]], defaults: () => ({ clinicId: null, paymentMethodId: null, status: "paid", description: null }) },
+  checkoutSession: { unique: [["token"]], defaults: () => ({ clinicId: null, customerId: null, status: "open", metadataJson: null }) },
+  flashConsult: { defaults: () => ({ customerId: null, status: null }) },
 };
 
 let seq = 0;
