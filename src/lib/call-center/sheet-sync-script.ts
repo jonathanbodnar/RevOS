@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 1;
+export const SCRIPT_VERSION = 2;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -25,9 +25,15 @@ export function sheetSyncScript(baseUrl: string): string {
 
 const SCRIPT = String.raw`/**
  * RevOS <-> Google Sheet sync (version __SCRIPT_VERSION__).
+ * @OnlyCurrentDoc
  *
- * Paste this over everything in Code.gs, save, and reload the sheet. Then use
- * the RevOS menu: Connect..., Set up status column, Turn on automatic sync.
+ * 1. Paste this over everything in Code.gs and click Save.
+ * 2. In the bar above, pick revosSetup (it's the first one) and click Run.
+ *    The first time, Google asks for permission: Review permissions, pick
+ *    your account, then Advanced > Go to ... (unsafe) > Allow.
+ * 3. Switch to the sheet's tab and paste the sync key from RevOS (the
+ *    clinic's Import tab). That connects the sheet, sets up the Status
+ *    column and turns on automatic sync. After that, use the RevOS menu.
  *
  * - Sends RevOS the rows people add (any row with a phone and no RevOS ID) and
  *   the rows people change (marked in the hidden "RevOS edited" column).
@@ -64,7 +70,21 @@ var ALIASES = {
 // Status colors by group (Set up status column).
 var COLORS = { booked: "#d9ead3", trying: "#fff2cc", callback: "#d9d2e9", lost: "#e8e8e8", out: "#f4cccc", cancelled: "#fce5cd" };
 
-// ---- Menu ------------------------------------------------------------------
+// ---- Setup and menu ---------------------------------------------------------
+
+/**
+ * Start here: run this from the Apps Script editor. It doesn't need the RevOS
+ * menu, so it works even before the sheet has been reloaded.
+ */
+function revosSetup() {
+  if (!SpreadsheetApp.getActive()) {
+    throw new Error("This script isn't attached to a sheet. Open the clinic's Google Sheet, go to Extensions > Apps Script there, and paste the script into that project.");
+  }
+  onOpen();
+  if (!revosConnect(true)) return;
+  if (!revosSetUpStatus()) return;
+  if (revosTurnOn()) track_("setup");
+}
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu("RevOS")
@@ -79,12 +99,16 @@ function onOpen() {
     .addToUi();
 }
 
-function revosConnect() {
+/** Saves and checks the key. True when connected. setup: called by revosSetup, which does the next steps itself. */
+function revosConnect(setup) {
   var ui = SpreadsheetApp.getUi();
   var res = ui.prompt("Connect to RevOS", "Paste the sync key from the clinic's Import tab in RevOS (it starts with rvs_).", ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
+  if (res.getSelectedButton() !== ui.Button.OK) return false;
   var key = res.getResponseText().trim();
-  if (!/^rvs_[A-Za-z0-9_-]{43}$/.test(key)) return ui.alert("That doesn't look like a RevOS sync key. Copy it again from RevOS.");
+  if (!/^rvs_[A-Za-z0-9_-]{43}$/.test(key)) {
+    ui.alert("That doesn't look like a RevOS sync key. Copy it again from RevOS.");
+    return false;
+  }
   var p = props_(), oldKey = p.getProperty(P_KEY);
   p.setProperty(P_KEY, key);
   p.setProperty(P_URL, REVOS_URL);
@@ -97,10 +121,13 @@ function revosConnect() {
     p.deleteProperty(P_CURSOR);
     installEditTrigger_();
     track_("connect");
-    ui.alert("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\").\n\nNext: RevOS > Set up status column, then RevOS > Turn on automatic sync.");
+    if (setup === true) toast_("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\"). Setting up the Status column and automatic sync...");
+    else ui.alert("Connected to " + cfg.clinicName + " (tab \"" + tab.sheet.getName() + "\").\n\nNext: RevOS > Set up status column, then RevOS > Turn on automatic sync.");
+    return true;
   } catch (e) {
     if (oldKey) p.setProperty(P_KEY, oldKey); else p.deleteProperty(P_KEY);
     ui.alert(e.message);
+    return false;
   }
 }
 
@@ -133,8 +160,10 @@ function revosTurnOn() {
     track_("turn_on");
     toast_("Automatic sync is on: every 5 minutes. Syncing now...");
     revosSyncNow();
+    return true;
   } catch (e) {
     alert_(e.message);
+    return false;
   }
 }
 
@@ -184,9 +213,11 @@ function revosSetUpStatus() {
     sh.setConditionalFormatRules(kept.concat(colors));
     track_("set_up_status");
     toast_("Status column ready: " + list.length + " choices.");
+    return true;
   } catch (e) {
     track_("error", errorCode_(e));
     alert_(e.message);
+    return false;
   }
 }
 

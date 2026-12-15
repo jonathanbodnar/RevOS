@@ -81,7 +81,7 @@ type FakeRule = { text: string; color: string; ranges: FakeRange[]; getBooleanCo
 
 type Api = (method: string, path: string, body: unknown) => { status: number; json: unknown };
 
-function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: string } = {}) {
+function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: string; standalone?: boolean } = {}) {
   const props = new Map<string, string>();
   const triggers: { handler: string; kind: string }[] = [];
   const toasts: string[] = [];
@@ -118,7 +118,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
   };
   const globals = {
     SpreadsheetApp: {
-      getActive: () => ss,
+      getActive: () => (opts.standalone ? null : ss),
       getUi: () => ({
         createMenu: () => { const m = { addItem: () => m, addSeparator: () => m, addToUi: () => undefined }; return m; },
         prompt: () => ({ getSelectedButton: () => "OK", getResponseText: () => opts.promptKey ?? KEY }),
@@ -174,7 +174,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
     },
   };
   const names = [
-    "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
+    "revosSetup", "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
     "revosSetUpStatus", "revosOnEdit", "phoneKey_", "group_",
   ];
   const fns = new Function(...Object.keys(globals), `${sheetSyncScript(BASE)}\nreturn { ${names.join(", ")} };`)(
@@ -287,6 +287,39 @@ test("connect finds the contacts tab, adds the sync columns at the end and hides
   assert.deepEqual(revos.pushes[0], { sheetName: "St. Mary's Client Marketing Sheet", sheetUrl: "https://docs.google.com/spreadsheets/d/abc123/edit", rows: [] });
   assert.ok(e.calls.every((c) => c.auth === `Bearer ${KEY}`));
   assert.deepEqual(revos.events, ["connect"]);
+});
+
+test("setup from the editor: one run connects, sets up the status column and turns on automatic sync", () => {
+  const sheets = stMarys([["Test", "Ana", "", "", "", 5550100101, "", "", "Attempt 1", "", "", ""]]);
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api);
+  e.fns.revosSetup();
+  assert.equal(e.props.get("REVOS_KEY"), KEY);
+  assert.deepEqual(e.alerts, [], "no 'Next:' box: setup does the next steps itself");
+  assert.ok(e.toasts.some((t) => t.startsWith("Connected to St. Mary's")));
+  assert.ok(sheets[2].validation, "Status dropdown set up");
+  assert.deepEqual(e.triggers.map((t) => t.handler).sort(), ["revosAutoSync", "revosOnEdit"]);
+  // The first sync ran: the row went to RevOS and got its RevOS ID.
+  assert.equal(revos.pushes.at(-1)?.rows.length, 1);
+  assert.equal(sheets[2].get(2, sheets[2].col("RevOS ID")), "L5550100101");
+  assert.deepEqual(revos.events, ["connect", "set_up_status", "turn_on", "setup"]);
+});
+
+test("setup from a script that isn't attached to a sheet says where to paste it", () => {
+  const e = env([], fakeRevos().api, { standalone: true });
+  assert.throws(() => e.fns.revosSetup(), /isn't attached to a sheet/);
+});
+
+test("setup stops at a bad key: nothing else changes", () => {
+  const sheets = stMarys([]);
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api, { promptKey: "not-a-key" });
+  e.fns.revosSetup();
+  assert.equal(e.props.size, 0);
+  assert.equal(e.triggers.length, 0);
+  assert.equal(sheets[2].validation, null);
+  assert.equal(revos.pushes.length, 0);
+  assert.ok(e.alerts[0].includes("doesn't look like a RevOS sync key"));
 });
 
 test("a bad key is refused before anything is saved", () => {
