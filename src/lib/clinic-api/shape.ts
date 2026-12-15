@@ -20,10 +20,16 @@ export function dayRange(from: string | null, to: string | null, now: Date = new
   return { first, last, window: { ...periodBounds(first, last) } };
 }
 
-export function lineJson(l: LedgerLine | (PayoutLineDraft & { customerName?: string | null })) {
+type Labelled = PayoutLineDraft & { customerName?: string | null; bookedOn?: Date };
+
+/** The day a line counts toward: its own, or the start of the later run that paid it (ledger.ts). */
+const bookedDay = (l: Labelled) => centralDay(l.bookedOn ?? l.occurredOn);
+
+export function lineJson(l: LedgerLine | Labelled) {
   return {
     id: l.lineKey,
-    date: centralDay(l.occurredOn),
+    date: bookedDay(l),
+    paidOn: centralDay(l.occurredOn),
     kind: l.kind,
     method: l.method,
     patient: l.customerId ? { id: l.customerId, name: l.customerName ?? null } : null,
@@ -83,13 +89,13 @@ export function earningsRange(preset: EarningsPreset, now: Date = new Date()): D
 }
 
 /** The earnings lines as CSV (built on the server, on request). */
-export function earningsCsv(lines: (PayoutLineDraft & { customerName?: string | null })[]): string {
+export function earningsCsv(lines: Labelled[]): string {
   const money = (c: number) => (c / 100).toFixed(2);
   const esc = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
   return [
-    "Date,Patient,Kind,Method,Collected,Price,Clinic share,Implementor fee,Paid at clinic,Deduction,Net to clinic",
+    "Date,Paid on,Patient,Kind,Method,Collected,Price,Clinic share,Implementor fee,Paid at clinic,Deduction,Net to clinic",
     ...lines.map((l) =>
-      [centralDay(l.occurredOn), esc(l.customerName ?? ""), KIND_LABEL[l.kind], METHOD_LABEL[l.method], money(l.grossCents), money(l.baseCents), money(l.clinicShareCents), money(l.implementorFeeCents), money(l.collectedByClinicCents), money(l.deductionCents), money(l.netCents)].join(","),
+      [bookedDay(l), centralDay(l.occurredOn), esc(l.customerName ?? ""), KIND_LABEL[l.kind], METHOD_LABEL[l.method], money(l.grossCents), money(l.baseCents), money(l.clinicShareCents), money(l.implementorFeeCents), money(l.collectedByClinicCents), money(l.deductionCents), money(l.netCents)].join(","),
     ),
   ].join("\n");
 }

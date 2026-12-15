@@ -6,7 +6,29 @@ import {
   lunarpayCostCents,
   netChargeAmountCents,
   recurringEconomics,
+  resolvePeriod,
 } from "./reporting";
+
+test("report periods are Central months, whatever the server's time zone", () => {
+  // 9 PM Central on Nov 30 is already Dec 1 in UTC: still November here.
+  const lateNov30 = new Date("2026-12-01T03:00:00Z");
+  const mtd = resolvePeriod("mtd", null, null, lateNov30);
+  assert.equal(mtd.start?.toISOString(), "2026-11-01T05:00:00.000Z");
+  assert.equal(mtd.label, "Month to date · Nov 2026");
+  const last = resolvePeriod("last_month", null, null, lateNov30);
+  assert.equal(last.start?.toISOString(), "2026-10-01T05:00:00.000Z");
+  assert.equal(last.end?.toISOString(), "2026-11-01T04:59:59.999Z");
+  assert.equal(last.label, "Oct 2026");
+  // January: last month is December of the year before.
+  const jan = resolvePeriod("last_month", null, null, new Date("2027-01-10T15:00:00Z"));
+  assert.equal(jan.start?.toISOString(), "2026-12-01T06:00:00.000Z");
+  assert.equal(jan.end?.toISOString(), "2027-01-01T05:59:59.999Z");
+  assert.equal(resolvePeriod("ytd", null, null, lateNov30).start?.toISOString(), "2026-01-01T06:00:00.000Z");
+  const range = resolvePeriod("range", "2026-12-01", "2026-12-15", lateNov30);
+  assert.equal(range.start?.toISOString(), "2026-12-01T06:00:00.000Z");
+  assert.equal(range.end?.toISOString(), "2026-12-16T05:59:59.999Z");
+  assert.equal(range.label, "12/1/2026 – 12/15/2026");
+});
 
 test("refunds reduce a charge to the amount still collected", () => {
   assert.equal(netChargeAmountCents(10_000, 2_500), 7_500);

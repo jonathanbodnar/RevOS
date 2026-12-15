@@ -97,6 +97,9 @@ export async function setAutomations(input: {
 }): Promise<AutomationsChange> {
   if (input.enabled && (!Number.isInteger(input.monthlyCents) || input.monthlyCents <= 0)) throw new PayoutError("Enter a monthly fee above $0.");
   return prisma.$transaction(async (tx) => {
+    // One change per clinic at a time (held until the transaction ends), so
+    // two saves at once can't both see no open period and both open one.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`automations:${input.clinicId}`}))`;
     const open = await tx.clinicAutomationsPeriod.findFirst({ where: { clinicId: input.clinicId, endOn: null } });
     if (!input.enabled) {
       if (!open) return { action: "unchanged" } as const;

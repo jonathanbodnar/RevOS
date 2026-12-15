@@ -6,6 +6,7 @@
 import { prisma } from "../prisma";
 import { formatMoneyCents } from "../format";
 import { METHOD_LABEL, centralDay, isOutsideMethod } from "../payouts/rules";
+import { loggedAfterWorkbook, workbookCoverage, type WorkbookCoverage } from "../payouts/sources";
 import type { AnomalyCheck, AnomalyItem } from "./types";
 
 const DAY_MS = 86_400_000;
@@ -33,21 +34,24 @@ const outsideNotInvoiced: AnomalyCheck = {
       prisma.clinic.findMany({ where: { payoutsPaidThrough: { not: null } }, select: { id: true, payoutsPaidThrough: true } }),
     ]);
     const since = new Map(firstRuns.map((r) => [r.clinicId, r._min.periodStart ?? lookback]));
-    // Days the revenue workbook already paid out are settled there.
+    // Days the revenue workbook already paid out are settled there, except
+    // what was logged after its import (the next payout run takes that).
+    const coverage = new Map<string, WorkbookCoverage>();
     for (const c of paidThrough) {
       const after = new Date(c.payoutsPaidThrough!.getTime() + DAY_MS);
       if (after > (since.get(c.id) ?? lookback)) since.set(c.id, after);
+      coverage.set(c.id, await workbookCoverage(c.id));
     }
     const settled = { run: { status: { in: ["paid", "invoiced", "closed"] } } };
     const [outside, careCredits, onRuns] = await Promise.all([
       // Rows a workbook import created were invoiced or paid in the workbook.
       prisma.outsidePayment.findMany({
         where: { collectedOn: { lt: before, gte: lookback }, importBatchId: null },
-        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, method: true },
+        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, createdAt: true, method: true },
       }),
       prisma.careCredit.findMany({
         where: { collectedOn: { lt: before, gte: lookback }, clinicId: { not: null }, importBatchId: null },
-        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true },
+        select: { id: true, clinicId: true, customerId: true, amountCents: true, collectedOn: true, createdAt: true },
       }),
       prisma.payoutLine.findMany({
         where: { ...settled, OR: [{ outsidePaymentId: { not: null } }, { careCreditId: { not: null } }], occurredOn: { gte: lookback } },
@@ -56,14 +60,16 @@ const outsideNotInvoiced: AnomalyCheck = {
     ]);
     const done = new Set(onRuns.flatMap((l) => [l.outsidePaymentId, l.careCreditId].filter((x): x is string => !!x)));
     const byPatient = new Map<string, { clinicId: string; payments: { cents: number; on: Date; method: string }[] }>();
-    const add = (id: string, clinicId: string, customerId: string, cents: number, on: Date, method: string) => {
-      if (done.has(id) || on < (since.get(clinicId) ?? lookback)) return;
+    const add = (id: string, clinicId: string, customerId: string, cents: number, on: Date, method: string, createdAt: Date) => {
+      if (done.has(id)) return;
+      const cov = coverage.get(clinicId);
+      if (on < (since.get(clinicId) ?? lookback) && !(cov && loggedAfterWorkbook(cov, { collectedOn: on, createdAt }))) return;
       const p = byPatient.get(customerId) ?? { clinicId, payments: [] };
       p.payments.push({ cents, on, method });
       byPatient.set(customerId, p);
     };
-    for (const op of outside) add(op.id, op.clinicId, op.customerId, op.amountCents, op.collectedOn, isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method);
-    for (const cc of careCredits) if (cc.clinicId) add(cc.id, cc.clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit);
+    for (const op of outside) add(op.id, op.clinicId, op.customerId, op.amountCents, op.collectedOn, isOutsideMethod(op.method) ? METHOD_LABEL[op.method] : op.method, op.createdAt);
+    for (const cc of careCredits) if (cc.clinicId) add(cc.id, cc.clinicId, cc.customerId, cc.amountCents, cc.collectedOn, METHOD_LABEL.care_credit, cc.createdAt);
     const items: AnomalyItem[] = [];
     for (const [customerId, p] of byPatient) {
       const payments = p.payments.sort((a, b) => a.on.getTime() - b.on.getTime());

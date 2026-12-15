@@ -17,7 +17,9 @@ import { prisma } from "../prisma";
 import { reverseFee } from "../reporting";
 import { diffDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
-import { centralDay, dayOf, dayToDate, METHOD_LABEL, RENEWAL_RE } from "./rules";
+import { saleAnchorsFor } from "./anchors";
+import { clinicMoves, movedAwayFrom } from "./sources";
+import { centralDay, clinicAt, dayOf, dayToDate, METHOD_LABEL, periodBounds, RENEWAL_RE } from "./rules";
 import { matchImplementor, matchPatients, parseWorkbook, type ParsedWorkbook, type WorkbookSale, type WorkbookSheet } from "./workbook";
 
 export type ReportRow = {
@@ -218,7 +220,28 @@ export type ImportChanges = {
   invoicePaymentIds: string[];
   /** The clinic's payoutsPaidThrough before and after this import (null: not changed). */
   paidThrough?: { before: Day | null; after: Day } | null;
+  /**
+   * The charges RevOS had paid on or before the new paid-through day when the
+   * import ran: the workbook paid those. One dated then that settles later
+   * isn't here, so a payout run takes it (sources.ts workbookCoverage).
+   */
+  coveredChargeIds?: string[];
 };
+
+/** The clinic's charges paid on or before `through` right now (where the patient was when they paid). */
+async function chargesPaidThrough(tx: Prisma.TransactionClient, clinicId: string, through: Day): Promise<string[]> {
+  const moves = await clinicMoves();
+  const movedAway = movedAwayFrom(moves, clinicId);
+  const rows = await tx.charge.findMany({
+    where: {
+      status: { in: ["paid", "refunded"] },
+      createdAt: { lt: periodBounds(through, through).to },
+      ...(movedAway.length ? { OR: [{ clinicId }, { customerId: { in: movedAway } }] } : { clinicId }),
+    },
+    select: { id: true, customerId: true, clinicId: true, createdAt: true },
+  });
+  return rows.filter((c) => clinicAt(moves.get(c.customerId), c.createdAt, c.clinicId) === clinicId).map((c) => c.id);
+}
 
 /** Apply a plan (recomputed now, so it's exactly what the data says). */
 export async function applyImport(input: { clinicId: string; sheets: WorkbookSheet[]; fileName: string | null; pastChecks: boolean; actorId: string }) {
@@ -291,6 +314,7 @@ export async function applyImport(input: { clinicId: string; sheets: WorkbookShe
           if (!before || plan.paidThrough > before) {
             await tx.clinic.update({ where: { id: input.clinicId }, data: { payoutsPaidThrough: dayToDate(plan.paidThrough) } });
             changes.paidThrough = { before, after: plan.paidThrough };
+            changes.coveredChargeIds = await chargesPaidThrough(tx, input.clinicId, plan.paidThrough);
           }
         }
         await tx.paymentImport.update({ where: { id: batch.id }, data: { changesJson: JSON.stringify(changes) } });
@@ -307,8 +331,13 @@ export async function applyImport(input: { clinicId: string; sheets: WorkbookShe
 }
 
 /**
- * Undo a batch: removes what it created and puts back what it changed. Refused
- * when a payment it created is already on a settled payout run.
+ * Undo a batch: removes what it created and puts back what it changed.
+ * Refused when settled money relied on it: a payment it created on a settled
+ * payout run, an invoice paid since, commission payroll paid on its sales or
+ * for patients it credited, a settled payout run that docked a credited
+ * patient's commission or paid a patient's later payments without one because
+ * the import's payment came first, or a payout run settled after it (they
+ * start after its paid-through day).
  */
 export async function undoImport(batchId: string, actorId: string) {
   return prisma.$transaction(async (tx) => {
@@ -316,8 +345,8 @@ export async function undoImport(batchId: string, actorId: string) {
     if (!batch) throw new PayoutError("Import not found.", 404);
     if (batch.status !== "applied") throw new PayoutError("This import was already undone.", 409);
     const [ops, ccs] = await Promise.all([
-      tx.outsidePayment.findMany({ where: { importBatchId: batch.id }, select: { id: true } }),
-      tx.careCredit.findMany({ where: { importBatchId: batch.id }, select: { id: true } }),
+      tx.outsidePayment.findMany({ where: { importBatchId: batch.id }, select: { id: true, customerId: true } }),
+      tx.careCredit.findMany({ where: { importBatchId: batch.id }, select: { id: true, customerId: true } }),
     ]);
     const onRuns = await tx.payoutLine.count({
       where: {
@@ -341,9 +370,22 @@ export async function undoImport(batchId: string, actorId: string) {
       },
     });
     if (paidCommission > 0) throw new PayoutError("A paid payroll run already paid commission on sales from this import. Reopen that payroll run first.", 409);
+    // Settled payout runs that docked the commission of a patient this import credited.
+    const dockedCredited = await tx.payoutLine.count({
+      where: { customerId: { in: credited }, implementorFeeCents: { not: 0 }, run: { status: { not: "draft" } } },
+    });
+    if (dockedCredited > 0) throw new PayoutError("A settled payout run already took the commission for a patient this import credited. Reopen that run first.", 409);
+    // Settled payout runs that paid a patient's later payments with no commission because this import's payment came first.
+    const importedIds = new Set([...ops.map((o) => o.id), ...ccs.map((c) => c.id)]);
+    const anchors = await saleAnchorsFor([...ops, ...ccs].map((r) => r.customerId));
+    const firstHere = [...anchors.values()].filter((a) => a.source !== "charge" && importedIds.has(a.id)).map((a) => a.customerId);
+    const paidAsLater = firstHere.length
+      ? await tx.payoutLine.count({ where: { customerId: { in: firstHere }, kind: { in: ["sale", "outside"] }, run: { status: { not: "draft" } } } })
+      : 0;
+    if (paidAsLater > 0) throw new PayoutError("A settled payout run paid these patients' later payments without a commission because a payment from this import came first. Reopen that run first.", 409);
     // Runs settled after this import relied on its paid-through day.
     if (changes.paidThrough) {
-      const settledAfter = await tx.payoutRun.count({ where: { clinicId: batch.clinicId, status: { not: "draft" }, createdAt: { gt: batch.createdAt } } });
+      const settledAfter = await tx.payoutRun.count({ where: { clinicId: batch.clinicId, status: { not: "draft" }, settledAt: { gt: batch.createdAt } } });
       if (settledAfter > 0) throw new PayoutError("Payout runs were settled after this import (they start after its past checks). Reopen them first.", 409);
     }
     await tx.outsidePayment.deleteMany({ where: { importBatchId: batch.id } });

@@ -7,18 +7,24 @@ import {
   automationsLine,
   centralDay,
   chargeLine,
+  clinicAt,
   clinicBalance,
+  commissionLine,
+  commissionMove,
   dayToDate,
   isAnchor,
   outsideLine,
   payrollPeriodFor,
   periodBounds,
   pickSaleAnchors,
+  refundedBefore,
   refundLine,
+  refundSteps,
   sumAmounts,
   sumLines,
+  withTakeBack,
+  type CommissionState,
 } from "./rules";
-import { refundSteps } from "./ledger";
 
 // The payout math with the plan's examples. Made-up ids only.
 
@@ -81,29 +87,70 @@ test("a $1,500 cash sale the clinic collected: it owes RevOS $750 + $140 = $890"
   assert.equal(cc.netCents, -75_000, "no implementor: just RevOS's half");
 });
 
-test("a refund after the sale was paid out takes back what it paid, using the saved line's commission", () => {
-  const paid = chargeLine(sale(), cfg, commission); // what the run saved
-  const full = refundLine(sale({ refundedCents: 155_889 }), cfg, commission, paid, at);
+test("a refund after the sale was paid out takes back the clinic's share; the commission only moves per patient", () => {
+  const paid = chargeLine(sale(), cfg, commission); // what the run saved: $610
+  const full = refundLine(sale({ refundedCents: 155_889 }), cfg, paid, at);
   assert.ok(full);
   assert.equal(full.kind, "refund");
   assert.equal(full.lineKey, "charge:ch-1:155889");
-  assert.equal(full.netCents, -61_000, "the $610 comes back");
-  assert.equal(full.implementorFeeCents, -14_000);
-  assert.equal(full.implementorId, "imp-1");
-  assert.equal(refundLine(sale({ refundedCents: 0 }), cfg, commission, paid, at), null, "nothing changed");
-  // A partial refund keeps the commission (money remains collected).
-  const half = refundLine(sale({ refundedCents: 77_944 }), cfg, commission, paid, at);
+  assert.equal(full.netCents, -75_000, "the clinic's $750 share comes back");
+  assert.equal(full.implementorFeeCents, 0, "a refund line never moves the commission by itself");
+  // No sale money left: the run gives the commission back on that refund (what it took, not today's rate).
+  const back = withTakeBack(full, { implementorId: "imp-1", cents: 10_000 });
+  assert.equal(back.implementorFeeCents, -10_000);
+  assert.equal(back.netCents, -65_000);
+  assert.equal(withTakeBack(full, { implementorId: "imp-1", cents: 14_000 }).netCents, -61_000, "the $610 comes back");
+  assert.equal(refundLine(sale({ refundedCents: 0 }), cfg, paid, at), null, "nothing changed");
+  // A partial refund: the share moves, the commission stays.
+  const half = refundLine(sale({ refundedCents: 77_944 }), cfg, paid, at);
   assert.ok(half);
   assert.equal(half.implementorFeeCents, 0);
-  assert.ok(half.netCents < 0 && half.netCents > -61_000);
   assert.equal(chargeLine(sale({ refundedCents: 77_944 }), cfg, commission).netCents, 61_000 + half.netCents);
-  // The commission is the saved one, even if the implementor's rate changed since.
-  const savedAt100 = chargeLine(sale(), cfg, { implementorId: "imp-1", cents: 10_000 });
-  const back = refundLine(sale({ refundedCents: 155_889 }), cfg, { implementorId: "imp-1", cents: 10_000 }, savedAt100, at);
-  assert.equal(back?.implementorFeeCents, -10_000);
   // A second refund counts from everything saved so far (sale + first refund).
-  const rest = refundLine(sale({ refundedCents: 155_889 }), cfg, commission, sumAmounts([paid, half]), at);
-  assert.equal(rest?.netCents, -61_000 - half.netCents);
+  const rest = refundLine(sale({ refundedCents: 155_889 }), cfg, sumAmounts([paid, half]), at);
+  assert.equal(rest?.netCents, -75_000 - half.netCents);
+});
+
+const state = (over: Partial<CommissionState> = {}): CommissionState => ({
+  customerId: "cust-1",
+  anchor: { customerId: "cust-1", source: "charge", id: "ch-1", at, collected: true, imported: false },
+  implementor: commission,
+  owed: commission,
+  dockedCents: 0,
+  dockedImplementorId: null,
+  dockedClinicId: null,
+  anchorPaidByClinicId: null,
+  payrollPaid: false,
+  commissionSeq: 0,
+  ...over,
+});
+
+test("the commission per patient: docked once, kept while any sale money is left, given back by the clinic that took it", () => {
+  assert.deepEqual(commissionMove(state(), "A", true), { kind: "dock", on: "anchor", implementorId: "imp-1", cents: 14_000 });
+  assert.equal(commissionMove(state(), "A", false), null, "the first payment isn't on this run");
+  // Already docked (a backdated Care Credit or a captured hold became the first payment): never again.
+  assert.equal(commissionMove(state({ dockedCents: 14_000, dockedClinicId: "A" }), "A", true), null);
+  // First installment refunded, the second still paid: it stays.
+  assert.equal(commissionMove(state({ dockedCents: 14_000, dockedClinicId: "A", anchor: { customerId: "cust-1", source: "charge", id: "ch-2", at, collected: true, imported: false } }), "A", false), null);
+  // Nothing left: back, by the clinic that took it, at what it took.
+  const gone = state({ anchor: null, owed: null, dockedCents: 12_000, dockedClinicId: "A", dockedImplementorId: "imp-1" });
+  assert.deepEqual(commissionMove(gone, "A", false), { kind: "take_back", implementorId: "imp-1", cents: 12_000 });
+  assert.equal(commissionMove(gone, "B", false), null);
+  // Credited after the run that paid the sale settled: that clinic's next run docks it on a line of its own.
+  assert.deepEqual(commissionMove(state({ anchorPaidByClinicId: "A" }), "A", false), { kind: "dock", on: "own_line", implementorId: "imp-1", cents: 14_000 });
+  assert.equal(commissionMove(state({ anchorPaidByClinicId: "A" }), "B", false), null);
+  // Nobody credited, or the workbook settled it: nothing.
+  assert.equal(commissionMove(state({ owed: null }), "A", true), null);
+  const line = commissionLine("cust-1", { kind: "dock", on: "own_line", implementorId: "imp-1", cents: 14_000 }, at, 2);
+  assert.deepEqual([line.lineKey, line.kind, line.implementorFeeCents, line.netCents], ["commission:cust-1:2", "commission", 14_000, -14_000]);
+});
+
+test("a payment belongs to the clinic the patient was at when they paid", () => {
+  const moves = [{ at: new Date("2026-12-10T00:00:00Z"), fromClinicId: "A", toClinicId: "B" }, { at: new Date("2027-01-10T00:00:00Z"), fromClinicId: "B", toClinicId: "C" }];
+  assert.equal(clinicAt(moves, new Date("2026-12-03T00:00:00Z"), "C"), "A");
+  assert.equal(clinicAt(moves, new Date("2026-12-20T00:00:00Z"), "C"), "B");
+  assert.equal(clinicAt(moves, new Date("2027-01-20T00:00:00Z"), "C"), "C");
+  assert.equal(clinicAt(undefined, at, "A"), "A");
 });
 
 // ── One commission per sale, never per payment (the review's numbers) ──────
@@ -227,8 +274,12 @@ test("refunds land in the month they were made: one step per logged refund, the 
     { at: new Date("2026-12-10T15:00:00Z"), totalRefundedCents: 30_000, refundedAmount: 30_000 },
   ]);
   assert.deepEqual(steps.map((s) => [s.from, s.to, s.at.toISOString().slice(0, 10)]), [
-    [0, 30_000, "2026-12-10"],
-    [30_000, 60_000, "2027-01-03"],
-    [60_000, 100_000, "2026-11-05"], // seen by a webhook: no date of its own
+    [0, 40_000, "2026-11-05"], // nothing explains it: no date of its own
+    [40_000, 70_000, "2026-12-10"],
+    [70_000, 100_000, "2027-01-03"],
   ]);
+  // As of a run's last day: later refunds are the next run's.
+  assert.equal(refundedBefore(steps, new Date("2026-12-01T06:00:00Z")), 40_000);
+  assert.equal(refundedBefore(steps, new Date("2027-01-01T06:00:00Z")), 70_000);
+  assert.equal(refundedBefore(steps, new Date("2027-02-01T06:00:00Z")), 100_000);
 });

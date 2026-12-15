@@ -64,9 +64,12 @@ across `webhooks/lunarpay`, `subscription-reconcile.ts`, and `reports/page.tsx`.
 
 ## The clinic-balance formula (key deliverable)
 
-Per clinic, within the selected period, the reporting page builds the same
-payout lines payout runs, clinic earnings and the clinic API use
-(`src/lib/payouts/rules.ts`, see [`payouts.md`](./payouts.md)):
+Per clinic, within the selected period, the reporting page reads the clinic
+ledger payout runs, clinic earnings and the clinic API share
+(`src/lib/payouts/ledger.ts`, see [`payouts.md`](./payouts.md)): a settled
+period is its run's lines as paid, a payment counts for the clinic the
+patient paid at (or whose run paid it), never just where they are now
+(outside payments too), and a refund counts in the month it was made:
 
 ```
 balanceDue =
@@ -79,9 +82,10 @@ balanceDue =
   + Σ ClinicInvoicePayment.amountCents       // the clinic paid RevOS back
 ```
 
-There's exactly one commission per sale, on the patient's first payment that
+There's exactly one commission per patient, on the patient's first payment that
 isn't a renewal (Care Credit and sales paid at the clinic included), never one
-per installment. JB, Dec 15 2026: the implementor commission comes out of what's due to the
+per installment; the headline commission total and each patient's clinic
+profit take it from the same ledger, so they match what runs docked. JB, Dec 15 2026: the implementor commission comes out of what's due to the
 clinic. A $1,500 sale is $750 / $750 and the clinic is due $610. So the base
 splits into clinic due + RevOS share + commission, and the commission is no
 longer subtracted from RevOS NET. Processing-fee residual and advanced costs
@@ -112,7 +116,12 @@ never counted as revenue.
 
 ## Period presets (`resolvePeriod`)
 
-`mtd`, `last_month`, `ytd`, `range` (custom, day-bounded), `all` (unbounded).
+`mtd`, `last_month`, `ytd`, `range` (custom, day-bounded), `all` (unbounded),
+in **Central** days and months whatever the server's time zone (9 PM Central
+on Nov 30 is still November). Revenue counts each charge as it stood at the
+period's end, and a refund made later counts in the month it was made (from
+the refund audit rows), so a closed month's numbers don't change after the
+fact.
 
 ## Reporting UI (`src/app/admin/reports/*`)
 
@@ -122,7 +131,7 @@ never counted as revenue.
 | `report-actions.tsx` | Save/load/delete saved reports; download CSV (Blob); download PDF (`window.print`). |
 | `reports-filters.tsx` | Preset / date / clinic / implementor filters. |
 | `advanced-cost-form.tsx` + `delete-cost-button.tsx` | Create / delete advanced costs. |
-| `clinic-payout-form.tsx` + `delete-payout-button.tsx` | Create / delete payouts. |
+| `clinic-payout-form.tsx` + `delete-payout-button.tsx` | Create / delete payouts logged by hand. Refused for a clinic on or after its first payout run's start (settle the run instead); a run's payout shows its run, an imported one says so, and neither can be deleted here. |
 
 ## Implementor attribution (`src/lib/implementor.ts`)
 

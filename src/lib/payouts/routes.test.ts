@@ -23,6 +23,7 @@ import { GET as apiSubscriptions } from "../../app/api/v1/clinic/subscriptions/r
 import { GET as apiPayouts } from "../../app/api/v1/clinic/payouts/route";
 import { GET as apiInvoices } from "../../app/api/v1/clinic/invoices/route";
 import { DELETE as deletePayout } from "../../app/api/admin/clinic-payouts/[id]/route";
+import { POST as logPayout } from "../../app/api/admin/clinic-payouts/route";
 import { DELETE as deleteClinic } from "../../app/api/admin/clinics/[id]/route";
 import { DELETE as deletePatient } from "../../app/api/clinic/customers/[id]/route";
 import { GET as earningsCsv } from "../../app/api/clinic/earnings/csv/route";
@@ -197,6 +198,18 @@ test("a payout run's payout can't be deleted from Reports; reopen the run instea
   mock.method(prisma.clinicPayout, "findUnique", async () => ({ id: "po-2", payoutRun: null }));
   mock.method(prisma.clinicPayout, "delete", async () => ({}));
   assert.equal((await deletePayout(req(), ctx({ id: "po-2" })))?.status, 200, "a payout logged by hand still can be");
+});
+
+test("Reports can't log a payout by hand for days a clinic's payout runs pay; earlier days still can", async () => {
+  signedIn(as("SUPER_ADMIN", null));
+  mock.method(prisma.payoutRun, "findFirst", async () => ({ periodStart: new Date("2026-12-01T12:00:00Z") }));
+  const create = mock.method(prisma.clinicPayout, "create", async () => ({ id: "po-9" }));
+  const covered = await logPayout(req({ clinicId: "clinic-1", amount: "500", paidOn: "2026-12-05" }));
+  assert.equal(covered?.status, 409);
+  assert.equal(((await covered?.json()) as { code?: string }).code, "covered_by_payout_runs");
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal((await logPayout(req({ clinicId: "clinic-1", amount: "500", paidOn: "2026-11-20" })))?.status, 201, "before its runs start");
+  assert.equal((await logPayout(req({ clinicId: "clinic-1", amount: "500", paidOn: "12/05/2026" })))?.status, 400);
 });
 
 test("a clinic or patient with settled payouts can't be deleted (the history would cascade away)", async () => {

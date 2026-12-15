@@ -108,7 +108,7 @@ Guard legend:
 | DELETE | `/api/admin/payment-links/[id]` | Super admin | Disable a global payment link. |
 | POST | `/api/admin/advanced-costs` | Super admin | Log an advanced cost. |
 | DELETE | `/api/admin/advanced-costs/[id]` | Super admin | Delete an advanced cost. |
-| POST | `/api/admin/clinic-payouts` | Super admin | Record a payout to a clinic. |
+| POST | `/api/admin/clinic-payouts` | Super admin, billing | Record a payout to a clinic by hand. 409 `covered_by_payout_runs` for a date on or after the clinic's first payout run's start (settle the run instead). |
 | DELETE | `/api/admin/clinic-payouts/[id]` | Super admin | Delete a payout. |
 | POST | `/api/admin/inbody/connection-test` | `requireSuperAdminApi` | Test InBody API credentials. |
 | POST | `/api/admin/inbody/sync-today` | `requireSuperAdminApi` | Pull today's InBody measurements. |

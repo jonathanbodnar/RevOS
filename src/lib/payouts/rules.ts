@@ -12,7 +12,7 @@
  * PatientNow) is a negative line: the clinic owes RevOS its share plus the
  * commission ($1,500 cash sale → the clinic owes $890).
  *
- * Which payment carries the commission: exactly one per sale, never per
+ * Which payment carries the commission: exactly one per patient, never per
  * payment. It goes on the sale's first payment (pickSaleAnchors): the
  * patient's earliest payment that isn't a renewal and still has money
  * collected, whether a RevOS charge (the down payment, or the first
@@ -20,6 +20,13 @@
  * add-on charges and renewals carry none, and a sale paid partly by Care
  * Credit and partly by card is docked once. At the patient's implementor's
  * commissionCents (an outside payment's own implementor when it has one).
+ *
+ * Whether a run docks it is decided per patient (commissionMove), from what
+ * runs already took: once docked it stays docked, even when a backdated Care
+ * Credit or a hold captured later becomes the first payment, or the first
+ * installment is refunded while another is still paid. It comes back only
+ * when no sale money is left at all. Someone credited after the run that paid
+ * the sale settled is docked on the clinic's next run.
  */
 
 import {
@@ -40,7 +47,7 @@ export const OUTSIDE_METHODS = ["cash", "cherry", "patientnow", "other"] as cons
 export type OutsideMethod = (typeof OUTSIDE_METHODS)[number];
 
 export type PayoutMethod = "revos" | "care_credit" | OutsideMethod | "automations";
-export type LineKind = "sale" | "renewal" | "refund" | "outside" | "automations";
+export type LineKind = "sale" | "renewal" | "refund" | "outside" | "automations" | "commission";
 
 export const METHOD_LABEL: Record<PayoutMethod, string> = {
   revos: "RevOS",
@@ -58,6 +65,7 @@ export const KIND_LABEL: Record<LineKind, string> = {
   refund: "Refund",
   outside: "Paid at clinic",
   automations: "Automations tier",
+  commission: "Commission",
 };
 
 export function isOutsideMethod(v: unknown): v is OutsideMethod {
@@ -168,41 +176,68 @@ export function chargeLine(
 type Amounts = Pick<PayoutLineDraft, "grossCents" | "baseCents" | "clinicShareCents" | "revosShareCents" | "implementorFeeCents" | "netCents">;
 
 /**
- * A refund: the change from the charge as it was (`before`: the sum of the
- * lines already saved for it, or the charge at its earlier refunds) to the
- * charge as it is now. The commission is the one the sale line carried
- * (`commission`, from the saved line, never recalculated); it's taken back
- * only when nothing is left collected. Null when nothing changed. A full
- * refund of a $1,500 sale takes back the $610.
+ * A refund: the change in money from the charge as it was (`before`: the sum
+ * of the lines already saved for it, or the charge at its earlier refunds) to
+ * the charge with `refundedCents` refunded. It never moves the commission:
+ * that's per patient (commissionMove), taken back only when no sale money is
+ * left at all (withTakeBack puts it on this line then). Null when nothing
+ * changed.
  */
 export function refundLine(
   ch: ChargeIn,
   cfg: ClinicShareConfig,
-  commission: Commission,
   before: Amounts,
   occurredOn: Date,
   refundedCents: number = ch.refundedCents,
 ): PayoutLineDraft | null {
-  const after = chargeLine(ch, cfg, commission, refundedCents);
+  const after = chargeLine(ch, cfg, null, refundedCents);
   const d = {
     grossCents: after.grossCents - before.grossCents,
     baseCents: after.baseCents - before.baseCents,
     clinicShareCents: after.clinicShareCents - before.clinicShareCents,
     revosShareCents: after.revosShareCents - before.revosShareCents,
-    implementorFeeCents: after.implementorFeeCents - before.implementorFeeCents,
-    netCents: after.netCents - before.netCents,
   };
   if (Object.values(d).every((v) => v === 0)) return null;
   return blank({
     ...d,
+    // The commission stays as it was, so the clinic's due moves with its share.
+    netCents: d.clinicShareCents,
     lineKey: after.lineKey,
     kind: "refund",
     chargeId: ch.id,
     customerId: ch.customerId,
-    implementorId: commission?.implementorId ?? null,
     occurredOn,
     method: "revos",
     refundedCentsSnapshot: Math.max(0, refundedCents),
+  });
+}
+
+/** The commission docked on a line (the sale's first payment): taken from the clinic's due. */
+export function withCommission(line: PayoutLineDraft, c: { implementorId: string; cents: number }): PayoutLineDraft {
+  return { ...line, implementorId: c.implementorId, implementorFeeCents: line.implementorFeeCents + c.cents, netCents: line.netCents - c.cents };
+}
+
+/** The commission given back on a line (the refund that left no sale money): back into the clinic's due. */
+export function withTakeBack(line: PayoutLineDraft, c: { implementorId: string | null; cents: number }): PayoutLineDraft {
+  return { ...line, implementorId: c.implementorId ?? line.implementorId, implementorFeeCents: line.implementorFeeCents - c.cents, netCents: line.netCents + c.cents };
+}
+
+/**
+ * A commission line of its own, when no payment on the run carries it:
+ * someone credited after the sale's run settled (docked), or the last sale
+ * money refunded on another clinic's run (given back). Keyed per patient.
+ */
+export function commissionLine(customerId: string, move: CommissionMove, occurredOn: Date, seq: number): PayoutLineDraft {
+  const fee = move.kind === "dock" ? move.cents : -move.cents;
+  return blank({
+    lineKey: `commission:${customerId}:${seq}`,
+    kind: "commission",
+    customerId,
+    implementorId: move.implementorId,
+    occurredOn,
+    method: "revos",
+    implementorFeeCents: fee,
+    netCents: -fee,
   });
 }
 
@@ -249,6 +284,97 @@ export const isAnchor = (anchors: Map<string, SalePayment>, customerId: string, 
   const a = anchors.get(customerId);
   return !!a && a.source === source && a.id === id;
 };
+
+/**
+ * A patient's commission, the one source runs, payroll, earnings, the clinic
+ * API and the reports read (commission.ts commissionStates fills it in).
+ */
+export type CommissionState = {
+  customerId: string;
+  /** The sale's first payment that still has money collected; null when no sale money is left. */
+  anchor: (SalePayment & { imported: boolean }) | null;
+  /** Who earns it and how much: the anchor outside payment's own implementor, else the patient's. */
+  implementor: Commission;
+  /** What runs and payroll still owe for it: `implementor`, unless it's $0 or the anchor came from a workbook import (the workbook settled it). */
+  owed: Commission;
+  /** What payout runs took for it so far (net of any given back), not counting the run being worked out. */
+  dockedCents: number;
+  dockedImplementorId: string | null;
+  /** The clinic whose run took it. */
+  dockedClinicId: string | null;
+  /** The clinic whose run paid the anchor payment, when a run (not the one being worked out) did. */
+  anchorPaidByClinicId: string | null;
+  /** Payroll already has a commission line for this patient (any run but the one being worked out). */
+  payrollPaid: boolean;
+  /** The highest number in the patient's own commission line keys (commission:<id>:<n>). */
+  commissionSeq: number;
+};
+
+export type CommissionMove =
+  | { kind: "dock"; on: "anchor" | "own_line"; implementorId: string; cents: number }
+  | { kind: "take_back"; implementorId: string | null; cents: number };
+
+/**
+ * What a run for `clinicId` does with a patient's commission. Docked once:
+ * never again while any is docked. Given back only when no sale money is left
+ * at all, by the clinic that took it. Otherwise docked on the run that pays
+ * the first payment (`anchorHere`), or, when the run that paid it took none
+ * (nobody was credited yet), on that clinic's next run as a line of its own.
+ */
+export function commissionMove(s: CommissionState, clinicId: string, anchorHere: boolean): CommissionMove | null {
+  if (s.dockedCents > 0) {
+    return !s.anchor && s.dockedClinicId === clinicId ? { kind: "take_back", implementorId: s.dockedImplementorId, cents: s.dockedCents } : null;
+  }
+  if (!s.anchor || !s.owed || s.owed.cents <= 0) return null;
+  if (anchorHere) return { kind: "dock", on: "anchor", implementorId: s.owed.implementorId, cents: s.owed.cents };
+  if (s.anchorPaidByClinicId === clinicId) return { kind: "dock", on: "own_line", implementorId: s.owed.implementorId, cents: s.owed.cents };
+  return null;
+}
+
+/** A patient's move between clinics (the `customer.move_clinic` audit row). */
+export type ClinicMove = { at: Date; fromClinicId: string | null; toClinicId: string | null };
+
+/**
+ * The clinic a payment belonged to when it was made: the one the patient left
+ * on their first move after it, else where the payment is now. Moving a
+ * patient re-points their charges, so a charge's clinicId is where they are
+ * now, not where they paid. `moves` oldest first.
+ */
+export function clinicAt(moves: ClinicMove[] | undefined, at: Date, current: string | null): string | null {
+  for (const m of moves ?? []) if (m.at > at) return m.fromClinicId;
+  return current;
+}
+
+/** A charge's refunds as steps (from → to cents refunded, when), oldest first. */
+export type RefundStep = { from: number; to: number; at: Date };
+
+/**
+ * Refund steps from the audit rows (`charge.refund` from RevOS and
+ * `charge.refunded.webhook` from the processor, each with the new total).
+ * What no row explains is dated at the charge, the only date there is.
+ */
+export function refundSteps(charge: { refundedCents: number; createdAt: Date }, logged: { at: Date; totalRefundedCents: number | null; refundedAmount: number | null }[]): RefundStep[] {
+  const parts: { cents: number; at: Date }[] = [];
+  let prev = 0;
+  for (const e of [...logged].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    const total = Math.min(charge.refundedCents, e.totalRefundedCents ?? prev + (e.refundedAmount ?? 0));
+    if (total > prev) {
+      parts.push({ cents: total - prev, at: e.at });
+      prev = total;
+    }
+  }
+  if (charge.refundedCents > prev) parts.unshift({ cents: charge.refundedCents - prev, at: charge.createdAt });
+  const steps: RefundStep[] = [];
+  let from = 0;
+  for (const p of parts) {
+    steps.push({ from, to: from + p.cents, at: p.at });
+    from += p.cents;
+  }
+  return steps;
+}
+
+/** Cents refunded before `t`. */
+export const refundedBefore = (steps: RefundStep[], t: Date): number => steps.reduce((r, s) => (s.at < t ? s.to : r), 0);
 
 export type OutsideIn = {
   id: string;

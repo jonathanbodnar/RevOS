@@ -1,22 +1,27 @@
 /**
  * Implementor payroll, paid on the 1st and 15th: each implementor's
- * commission, once per sale, plus bonuses a person adds. The sale is the
- * patient's sale anchor (rules.ts pickSaleAnchors), the same payment whose
- * commission comes out of the clinic's due, so payroll and payouts agree.
- * Its line is keyed by patient (`commission:sale:<customerId>`, unique), so a
- * sale is paid once even when it was paid in installments or partly by Care
- * Credit. A run takes every sale not paid yet up to its last day (a hold
- * captured later is paid by the next run), never before the first payroll
- * run's start, and runs follow each other with no gaps. Sales from a
- * workbook import were paid in the workbook. Marking a run paid records it;
- * nothing is sent to anyone.
+ * commission, once per patient, plus bonuses a person adds. Who's owed what
+ * comes from the same per-patient commission state payout runs use
+ * (commission.ts), on the sale's first payment (rules.ts pickSaleAnchors), so
+ * payroll and payouts agree: someone credited after a payout run settled is
+ * paid by the next payroll run and docked on the clinic's next payout run.
+ * "Already paid" is by patient (a commission line for that patient on any
+ * other payroll run), so installments, Care Credit and a merge of duplicate
+ * patients never pay it twice. A run takes every sale not paid yet up to its
+ * last day (a hold captured later is paid by the next run), never before the
+ * first payroll run's start, and runs follow each other with no gaps. Sales
+ * the revenue workbook covered (imported, or paid on or before its
+ * paid-through day when it was imported) were paid in the workbook. Marking a
+ * run paid records it; nothing is sent to anyone.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
-import { NOT_RENEWAL, saleAnchorsFor } from "./anchors";
-import { centralDay, dayOf, dayToDate, periodBounds } from "./rules";
+import { NOT_RENEWAL } from "./anchors";
+import { commissionStates } from "./commission";
+import { chunks, clinicMoves, lateForWorkbook, loggedAfterWorkbook, workbookCoverage, type WorkbookCoverage } from "./sources";
+import { centralDay, clinicAt, dayOf, dayToDate, periodBounds } from "./rules";
 
 export type CommissionDraft = {
   lineKey: string;
@@ -30,8 +35,6 @@ export type CommissionDraft = {
   amountCents: number;
   occurredOn: Date;
 };
-
-const IMPLEMENTOR = { select: { id: true, name: true, commissionCents: true } } as const;
 
 export const saleKey = (customerId: string) => `commission:sale:${customerId}`;
 
@@ -47,48 +50,61 @@ export async function commissionLines(first: Day, last: Day, excludeRunId: strin
   const { from } = periodBounds(floor, floor);
   const { to } = periodBounds(first, last);
   const inRange = (d: Date) => d >= from && d < to;
-  // Patients with a sale payment in range (the anchor itself may be earlier: then it's not this period's).
+  // Patients with a sale payment in range (the first payment may be earlier: then it's not this period's).
   const [charged, credited, outsidePaid] = await Promise.all([
     prisma.charge.findMany({ where: { status: { in: ["paid", "refunded"] }, createdAt: { gte: from, lt: to }, ...NOT_RENEWAL }, select: { customerId: true }, distinct: ["customerId"] }),
     prisma.careCredit.findMany({ where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 } }, select: { customerId: true }, distinct: ["customerId"] }),
     prisma.outsidePayment.findMany({ where: { collectedOn: { gte: from, lt: to }, amountCents: { gt: 0 } }, select: { customerId: true }, distinct: ["customerId"] }),
   ]);
-  const anchors = await saleAnchorsFor([...charged, ...credited, ...outsidePaid].map((x) => x.customerId));
-  const due = [...anchors.values()].filter((a) => inRange(a.at) && !a.imported);
+  const states = await commissionStates([...charged, ...credited, ...outsidePaid].map((x) => x.customerId), { excludePayrollRunId: excludeRunId });
+  const due = [...states.values()].filter((s) => s.anchor && s.owed && inRange(s.anchor.at) && !s.payrollPaid);
   if (!due.length) return [];
-  const [customers, outside, taken] = await Promise.all([
-    prisma.customer.findMany({ where: { id: { in: due.map((a) => a.customerId) } }, select: { id: true, clinicId: true, implementor: IMPLEMENTOR } }),
-    prisma.outsidePayment.findMany({ where: { id: { in: due.filter((a) => a.source === "outside").map((a) => a.id) } }, select: { id: true, clinicId: true, implementor: IMPLEMENTOR } }),
-    prisma.payrollLine.findMany({
-      where: { lineKey: { in: due.map((a) => saleKey(a.customerId)) }, ...(excludeRunId ? { runId: { not: excludeRunId } } : {}) },
-      select: { lineKey: true },
-    }),
-  ]);
-  const takenKeys = new Set(taken.map((t) => t.lineKey));
-  const customerById = new Map(customers.map((c) => [c.id, c]));
-  const outsideById = new Map(outside.map((o) => [o.id, o]));
-  const out: CommissionDraft[] = [];
-  for (const a of due) {
-    const key = saleKey(a.customerId);
-    const cust = customerById.get(a.customerId);
-    const op = a.source === "outside" ? outsideById.get(a.id) : null;
-    const imp = a.source === "outside" ? op?.implementor : cust?.implementor;
-    if (!imp || takenKeys.has(key) || imp.commissionCents <= 0) continue;
-    out.push({
-      lineKey: key,
-      implementorId: imp.id,
-      implementorName: imp.name,
-      chargeId: a.source === "charge" ? a.id : null,
-      careCreditId: a.source === "carecredit" ? a.id : null,
-      outsidePaymentId: a.source === "outside" ? a.id : null,
-      customerId: a.customerId,
-      clinicId: op?.clinicId ?? cust?.clinicId ?? null,
-      amountCents: imp.commissionCents,
-      occurredOn: a.at,
-    });
+
+  // Names, and the clinic the patient was at when they paid.
+  const idsOf = (source: "charge" | "carecredit" | "outside") => due.flatMap((s) => (s.anchor!.source === source ? [s.anchor!.id] : []));
+  const rowOf = new Map<string, { clinicId: string | null; createdAt: Date | null }>();
+  const names = new Map<string, string>();
+  for (const part of chunks(idsOf("charge"))) for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true } })) rowOf.set(c.id, { clinicId: c.clinicId, createdAt: null });
+  for (const part of chunks(idsOf("carecredit"))) for (const c of await prisma.careCredit.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true, createdAt: true } })) rowOf.set(c.id, c);
+  for (const part of chunks(idsOf("outside"))) for (const o of await prisma.outsidePayment.findMany({ where: { id: { in: part } }, select: { id: true, clinicId: true, createdAt: true } })) rowOf.set(o.id, o);
+  for (const part of chunks([...new Set(due.map((s) => s.owed!.implementorId))])) {
+    for (const i of await prisma.implementor.findMany({ where: { id: { in: part } }, select: { id: true, name: true } })) names.set(i.id, i.name);
   }
-  return out.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
+  const moves = await clinicMoves();
+  const clinicOf = (s: (typeof due)[number]) => clinicAt(moves.get(s.customerId), s.anchor!.at, rowOf.get(s.anchor!.id)?.clinicId ?? null);
+  // A sale the revenue workbook covered had its commission paid there.
+  const coverage = new Map<string, WorkbookCoverage>();
+  for (const c of await prisma.clinic.findMany({ where: { payoutsPaidThrough: { not: null } }, select: { id: true } })) coverage.set(c.id, await workbookCoverage(c.id));
+  const paidInWorkbook = (s: (typeof due)[number]) => {
+    const clinicId = clinicOf(s);
+    const cov = clinicId ? coverage.get(clinicId) : undefined;
+    const a = s.anchor!;
+    if (!cov?.throughEnd || a.at >= cov.throughEnd) return false;
+    if (a.source === "charge") return !lateForWorkbook(cov, { id: a.id, createdAt: a.at });
+    const createdAt = rowOf.get(a.id)?.createdAt;
+    return !!createdAt && !loggedAfterWorkbook(cov, { collectedOn: a.at, createdAt });
+  };
+
+  return due
+    .filter((s) => !paidInWorkbook(s))
+    .map((s): CommissionDraft => {
+      const a = s.anchor!;
+      return {
+        lineKey: saleKey(s.customerId),
+        implementorId: s.owed!.implementorId,
+        implementorName: names.get(s.owed!.implementorId) ?? "Implementor",
+        chargeId: a.source === "charge" ? a.id : null,
+        careCreditId: a.source === "carecredit" ? a.id : null,
+        outsidePaymentId: a.source === "outside" ? a.id : null,
+        customerId: s.customerId,
+        clinicId: clinicOf(s),
+        amountCents: s.owed!.cents,
+        occurredOn: a.at,
+      };
+    })
+    .sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
 }
+
 
 const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 

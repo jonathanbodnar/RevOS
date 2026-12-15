@@ -2011,10 +2011,10 @@ model PayoutLine {
   runId                  String
   run                    PayoutRun @relation(fields: [runId], references: [id], onDelete: Cascade)
   /// charge:<id>:<refundedCents> | outside:<id> | carecredit:<id> |
-  /// automations:<periodId>:<YYYY-MM-DD>. Unique, so nothing is on two runs
-  /// (a later refund gets its own key).
+  /// automations:<periodId>:<YYYY-MM-DD> | commission:<customerId>:<n>.
+  /// Unique, so nothing is on two runs (a later refund gets its own key).
   lineKey                String    @unique
-  /// sale | renewal | refund | outside | automations
+  /// sale | renewal | refund | outside | automations | commission
   kind                   String
   chargeId               String?
   outsidePaymentId       String?
@@ -2046,6 +2046,7 @@ model PayoutLine {
   @@index([chargeId])
   @@index([outsidePaymentId])
   @@index([careCreditId])
+  @@index([customerId])
 }
 
 /// What a clinic owes RevOS (outside payments), from a payout run or the
@@ -2122,7 +2123,8 @@ model PayrollLine {
   implementorName  String
   /// commission | bonus
   kind             String
-  /// commission:<source>:<id> for a sale's commission (never paid twice); null for bonuses.
+  /// commission:sale:<customerId> for a patient's commission (paid once per
+  /// patient; a merge carries it to the kept patient); null for bonuses.
   lineKey          String?      @unique
   chargeId         String?
   outsidePaymentId String?
@@ -2137,6 +2139,7 @@ model PayrollLine {
 
   @@index([runId])
   @@index([implementorId])
+  @@index([customerId])
 }
 
 /// One import of a clinic's program revenue workbook. Undo removes what it

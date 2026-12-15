@@ -248,6 +248,9 @@ CREATE INDEX "PayoutLine_outsidePaymentId_idx" ON "PayoutLine"("outsidePaymentId
 CREATE INDEX "PayoutLine_careCreditId_idx" ON "PayoutLine"("careCreditId");
 
 -- CreateIndex
+CREATE INDEX "PayoutLine_customerId_idx" ON "PayoutLine"("customerId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "ClinicInvoice_importKey_key" ON "ClinicInvoice"("importKey");
 
 -- CreateIndex
@@ -270,6 +273,9 @@ CREATE INDEX "PayrollLine_runId_idx" ON "PayrollLine"("runId");
 
 -- CreateIndex
 CREATE INDEX "PayrollLine_implementorId_idx" ON "PayrollLine"("implementorId");
+
+-- CreateIndex
+CREATE INDEX "PayrollLine_customerId_idx" ON "PayrollLine"("customerId");
 
 -- CreateIndex
 CREATE INDEX "PaymentImport_clinicId_createdAt_idx" ON "PaymentImport"("clinicId", "createdAt");

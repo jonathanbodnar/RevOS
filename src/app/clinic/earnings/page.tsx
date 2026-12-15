@@ -14,7 +14,8 @@ export const dynamic = "force-dynamic";
 const MAX_LINES = 500;
 
 const money = (c: number) => (c === 0 ? "—" : formatMoneyCents(c));
-const minus = (c: number) => (c === 0 ? "—" : `−${formatMoneyCents(c)}`);
+// Taken from the clinic (a commission given back shows as +).
+const minus = (c: number) => (c === 0 ? "—" : c > 0 ? `−${formatMoneyCents(c)}` : `+${formatMoneyCents(-c)}`);
 
 /**
  * Live earnings for the clinic (clinic admins; never providers): what was
@@ -86,7 +87,8 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
         <div className="px-5 py-3 border-b border-line">
           <h3 className="text-sm font-semibold text-slate-900">Every line · {ledger.lines.length}</h3>
           <p className="text-xs text-slate-500">
-            Newest first. A refund shows in the month it was made.
+            Newest first. A period RevOS already paid out shows exactly what that payout paid; a payment that came in
+            late counts on the payout that paid it, and a refund in the month it was made.
             {ledger.lines.length > MAX_LINES ? ` Showing the latest ${MAX_LINES}; the CSV has them all.` : ""}
           </p>
         </div>
@@ -115,7 +117,14 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
               )}
               {shownLines.map((l) => (
                 <tr key={l.lineKey}>
-                  <td className="text-slate-600 whitespace-nowrap">{centralDay(l.occurredOn)}</td>
+                  <td className="text-slate-600 whitespace-nowrap">
+                    {centralDay(l.bookedOn)}
+                    {centralDay(l.bookedOn) !== centralDay(l.occurredOn) && (
+                      <div className="text-xs text-slate-400" title="Paid on this day; it counts on the later payout run that paid it">
+                        paid {centralDay(l.occurredOn)}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {l.customerId ? (
                       <Link href={`/clinic/customers/${l.customerId}`} className="text-brand-600 hover:underline">

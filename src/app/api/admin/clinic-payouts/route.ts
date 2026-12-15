@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
 import { parseMoneyInputToCents } from "@/lib/format";
+import { centralDay, dayOf, dayToDate, isDay } from "@/lib/payouts/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -32,14 +33,33 @@ export async function POST(req: Request) {
   if (cents === null || cents <= 0) {
     return NextResponse.json({ error: "Invalid amount" }, { status: 400 });
   }
+  if (parsed.data.paidOn && !isDay(parsed.data.paidOn)) {
+    return NextResponse.json({ error: "Invalid date" }, { status: 400 });
+  }
+  const paidOnDay = parsed.data.paidOn ?? centralDay(new Date());
+
+  // Once payout runs pay a clinic, a payout recorded by hand would be paid
+  // again by a run (runs don't subtract it). Only days before its runs start.
+  const firstRun = await prisma.payoutRun.findFirst({
+    where: { clinicId: parsed.data.clinicId },
+    orderBy: { periodStart: "asc" },
+    select: { periodStart: true },
+  });
+  if (firstRun && paidOnDay >= dayOf(firstRun.periodStart)) {
+    return NextResponse.json(
+      {
+        error: `Payout runs pay this clinic from ${dayOf(firstRun.periodStart)} on, so record this by settling its run on the Payouts page. A payout from before then can still be recorded here.`,
+        code: "covered_by_payout_runs",
+      },
+      { status: 409 },
+    );
+  }
 
   const created = await prisma.clinicPayout.create({
     data: {
       clinicId: parsed.data.clinicId,
       amountCents: cents,
-      paidOn: parsed.data.paidOn
-        ? new Date(`${parsed.data.paidOn}T12:00:00Z`)
-        : new Date(),
+      paidOn: parsed.data.paidOn ? dayToDate(parsed.data.paidOn) : new Date(),
       note: parsed.data.note?.trim() || null,
       createdById: session.user.id,
     },

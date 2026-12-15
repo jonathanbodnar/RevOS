@@ -12,7 +12,7 @@ const ENDPOINTS = [
   },
   {
     path: "GET /api/v1/clinic/payments?from=…&to=…&limit=50&cursor=…",
-    what: "Every line behind those totals, oldest first: sales, renewals, money you collected yourself and the Automations fee, each with its split, implementor fee and net to you.",
+    what: "Every line behind those totals, oldest first: sales, renewals, refunds, money you collected yourself, commissions and the Automations fee, each with its split, implementor fee and net to you. `date` is the day it counts on (a payment that came in late counts on the payout that paid it); `paidOn` is the payment's own day. Days RevOS already paid out never change.",
   },
   { path: "GET /api/v1/clinic/subscriptions?status=active", what: "Your patients' plans: status, amount, how often, the next charge date and how each one ended." },
   { path: "GET /api/v1/clinic/payouts", what: "What RevOS paid you, newest first, with the payout period." },
