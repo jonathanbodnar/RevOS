@@ -9,6 +9,7 @@ import { textProblems } from "@/lib/texting/messages";
 type Settings = {
   smsEnabled: boolean;
   marketingEnabled: boolean;
+  accountTextsEnabled: boolean;
   smsFromNumber: string | null;
   messagingProfileId: string | null;
   smsHelpText: string | null;
@@ -31,8 +32,8 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
-/** Page errors and dismissed confirmations, recorded as a code only. */
-function track(reason: string, action: "ui.texting.error" | "ui.texting.dismiss" = "ui.texting.error") {
+/** Page errors, dismissed confirmations and switch taps, recorded as a code only. */
+function track(reason: string, action: "ui.texting.error" | "ui.texting.dismiss" | "ui.texting.account_toggle" = "ui.texting.error") {
   void fetch("/api/call-center/events", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -45,7 +46,7 @@ export function TextingClient(props: {
   settings: Settings;
   defaultHelp: string;
   numbers: { e164: string; clinic: string }[];
-  consent: { appointments: number; marketing: number; optedOut: number };
+  consent: { appointments: number; marketing: number; optedOut: number; account: number };
   telnyx: { apiKey: boolean; webhookKey: boolean; appUrl: string | null };
   outbound: Outbound[];
   inbound: Inbound[];
@@ -97,6 +98,20 @@ export function TextingClient(props: {
     }
     void save("offers", { marketingEnabled: !s.marketingEnabled }, s.marketingEnabled ? "Offers are off." : "Offers are on.");
   }
+  function toggleAccountTexts() {
+    if (!s.accountTextsEnabled) {
+      const ok = window.confirm(
+        "Turn account texts on?\n\nPatients who ticked the account-texts box get texts from Premier Wellness about their plan: a welcome at the sale, receipts, a reminder before each renewal, a link when a card is declined, and card requests when a sale has no card.\n\nOnly do this once the Telnyx campaign lists these messages (some carry a save-card link).",
+      );
+      if (!ok) return track("account_on", "ui.texting.dismiss");
+    }
+    track(s.accountTextsEnabled ? "off" : "on", "ui.texting.account_toggle");
+    void save(
+      "account",
+      { accountTextsEnabled: !s.accountTextsEnabled },
+      s.accountTextsEnabled ? "Account texts are off." : "Account texts are on.",
+    );
+  }
 
   const helpProblems = help.trim() ? textProblems(help.trim(), "help") : [];
   const note = (where: string) =>
@@ -130,6 +145,9 @@ export function TextingClient(props: {
           <button className="btn-secondary" disabled={busy !== null || !s.smsEnabled} onClick={toggleOffers}>
             {s.marketingEnabled ? "Turn offers off" : "Turn offers on"}
           </button>
+          <button className="btn-secondary" disabled={busy !== null || !s.smsEnabled} onClick={toggleAccountTexts}>
+            {s.accountTextsEnabled ? "Turn account texts off" : "Turn account texts on"}
+          </button>
           <Link href="/call-center/texting/offers" className="btn-ghost">
             Send an offer
           </Link>
@@ -137,9 +155,14 @@ export function TextingClient(props: {
         {!s.smsFromNumber && <p className="text-xs text-ink-subtle">Pick the number below before turning texting on.</p>}
         {note("switch")}
         {note("offers")}
+        {note("account")}
+        <p className="text-xs text-ink-subtle">
+          Account texts (welcome, receipts, renewal reminders, card texts) are {s.accountTextsEnabled ? "on" : "off"}. They need their own
+          switch because the Telnyx campaign has to list them first.
+        </p>
         <p className="text-xs text-ink-subtle">
           On file: {props.consent.appointments} {props.consent.appointments === 1 ? "number" : "numbers"} with appointment texts on,{" "}
-          {props.consent.marketing} with offers on, {props.consent.optedOut} replied STOP.
+          {props.consent.account} with account texts on, {props.consent.marketing} with offers on, {props.consent.optedOut} replied STOP.
         </p>
       </div>
 

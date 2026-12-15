@@ -27,7 +27,16 @@ export type AppEvent =
   | "ui.admin_churn_import.action"
   | "ui.admin_churn_import.error"
   | "ui.admin_anomalies.action"
-  | "ui.admin_anomalies.error";
+  | "ui.admin_anomalies.error"
+  | "ui.admin_flows.pause"
+  | "ui.admin_flows.fee"
+  | "ui.admin_flows.section"
+  | "ui.admin_flows.error"
+  | "ui.admin_flow_settings.save"
+  | "ui.admin_flow_settings.reset"
+  | "ui.admin_flow_settings.preview"
+  | "ui.admin_flow_settings.error"
+  | "ui.customer_texts.open";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

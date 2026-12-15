@@ -22,7 +22,7 @@ import { POST as consentPOST } from "../../app/api/public/sms-consent/route";
 
 process.env.FIELD_ENCRYPTION_KEY = crypto.randomBytes(32).toString("hex");
 
-const MODELS = ["smsMessage", "smsConsent", "callCenterSettings", "auditLog", "lead", "leadActivity", "clinic", "clinicPhoneNumber", "callRules"];
+const MODELS = ["smsMessage", "smsConsent", "callCenterSettings", "auditLog", "lead", "leadActivity", "clinic", "clinicPhoneNumber", "callRules", "clinicFlowSettings"];
 const FROM = "+12145550100";
 const PAT = "2145550123";
 const INFO = { name: "Oak Clinic", address: "100 Main St, Dallas, TX 75201", phone: "(214) 555-0100", tz: "America/Chicago" };

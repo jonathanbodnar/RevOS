@@ -24,7 +24,13 @@ export default async function TextingPage() {
     action: "ui.texting.view",
     targetType: "CallCenterSettings",
     targetId: "default",
-    metadata: { smsEnabled: d.settings.smsEnabled, marketingEnabled: d.settings.marketingEnabled, outbound: d.outbound.length, inbound: d.inbound.length },
+    metadata: {
+      smsEnabled: d.settings.smsEnabled,
+      marketingEnabled: d.settings.marketingEnabled,
+      accountTextsEnabled: d.settings.accountTextsEnabled,
+      outbound: d.outbound.length,
+      inbound: d.inbound.length,
+    },
   });
   const at = (iso: string | null) => (iso ? formatDateTime(iso, TEAM_TIMEZONE) : "");
   return (
@@ -32,6 +38,7 @@ export default async function TextingPage() {
       settings={{
         smsEnabled: d.settings.smsEnabled,
         marketingEnabled: d.settings.marketingEnabled,
+        accountTextsEnabled: d.settings.accountTextsEnabled,
         smsFromNumber: d.settings.smsFromNumber,
         messagingProfileId: d.settings.telnyxMessagingProfileId,
         smsHelpText: d.settings.smsHelpText,

@@ -17,6 +17,7 @@ type Value = string | number | boolean | Date;
 class FakeSheet {
   cells = new Map<string, Value>();
   hidden = new Set<number>();
+  merged: { r: number; c: number; nr: number; nc: number }[] = [];
   validation: { list: string[]; allowInvalid: boolean } | null = null;
   rules: FakeRule[] = [];
   maxRows = 1000;
@@ -69,6 +70,12 @@ class FakeRange {
   getLastColumn() { return this.c + this.nc - 1; }
   getNumColumns() { return this.nc; }
   getSheet() { return this.sheet; }
+  getMergedRanges() {
+    return this.sheet.merged.map((m) => ({
+      getA1Notation: () => `${String.fromCharCode(64 + m.c)}${m.r}:${String.fromCharCode(64 + m.c + m.nc - 1)}${m.r + m.nr - 1}`,
+      breakApart: () => { this.sheet.merged = this.sheet.merged.filter((x) => x !== m); },
+    }));
+  }
   getCell(i: number, j: number) { return new FakeRange(this.sheet, this.r + i - 1, this.c + j - 1, 1, 1); }
   getDataValidation() {
     const v = this.sheet.validation;
@@ -91,6 +98,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
   const tz = opts.tz ?? "America/Chicago";
   const ss = {
     getSheets: () => sheets,
+    getActiveSheet: () => sheets[sheets.length - 1],
     getName: () => "St. Mary's Client Marketing Sheet",
     getUrl: () => "https://docs.google.com/spreadsheets/d/abc123/edit",
     getSpreadsheetTimeZone: () => tz,
@@ -120,10 +128,11 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
   const globals = {
     SpreadsheetApp: {
       getActive: () => (opts.standalone ? null : ss),
+      getActiveSheet: () => sheets[sheets.length - 1],
       getUi: () => ({
         createMenu: () => { const m = { addItem: () => m, addSeparator: () => m, addToUi: () => undefined }; return m; },
         prompt: (title: string) => (prompts.push(title), { getSelectedButton: () => "OK", getResponseText: () => opts.promptKey ?? KEY }),
-        alert: (m: string) => (alerts.push(m), "YES"),
+        alert: (m: string, p?: unknown) => (alerts.push(typeof p === "string" ? `${m}\n${p}` : m), "YES"),
         ButtonSet: { OK_CANCEL: 1, YES_NO: 2 },
         Button: { OK: "OK", YES: "YES" },
       }),
@@ -175,7 +184,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
     },
   };
   const names = [
-    "revosSetup", "revosCheckColumns", "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
+    "revosSetup", "revosCheckColumns", "revosFindMerged", "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
     "revosSetUpStatus", "revosOnEdit", "phoneKey_", "group_",
   ];
   const fns = new Function(...Object.keys(globals), `${sheetSyncScript(BASE)}\nreturn { ${names.join(", ")} };`)(
@@ -456,6 +465,19 @@ test("when the script reads more fill-in columns than before, linked rows go onc
   const after = revos.pushes.length;
   e.fns.revosSyncNow();
   assert.equal(revos.pushes.slice(after).flatMap((p) => p.rows).length, 0, "not again");
+});
+
+test("find merged cells: lists them by address on the open tab and unmerges them on Yes", () => {
+  const sheets = stMarys([["Test", "Ana", "", "", "", 5550100101, "", "", "", "", "", ""]]);
+  sheets[2].merged = [{ r: 1, c: 1, nr: 1, nc: 3 }, { r: 2, c: 12, nr: 2, nc: 1 }];
+  const e = env(sheets, fakeRevos().api);
+  e.fns.revosConnect();
+  e.fns.revosFindMerged();
+  assert.match(e.alerts.at(-1)!, /^Merged cells\n2 merged areas on "Contacts": A1:C1, L2:L3/);
+  assert.equal(sheets[2].merged.length, 0, "unmerged");
+  assert.match(e.toasts.at(-1)!, /Unmerged 2 areas/);
+  e.fns.revosFindMerged();
+  assert.match(e.alerts.at(-1)!, /^No merged cells on "Contacts"/);
 });
 
 test("a bad key is refused before anything is saved", () => {

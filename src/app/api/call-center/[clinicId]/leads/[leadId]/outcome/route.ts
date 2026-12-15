@@ -6,6 +6,7 @@ import { logOutcome } from "@/lib/call-center/desk-server";
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { CALL_OUTCOMES, QUEUE_KINDS, TOUCHES } from "@/lib/call-center/stages";
 import { textsAfterOutcome } from "@/lib/texting/appointments";
+import { feeAfterDesk } from "@/lib/flows/noshow";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +64,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     apptAfter: res.apptAfter,
   });
   if (send) after(() => sendBooking(send).then(() => undefined, () => undefined));
-  const message = texts.replace ?? [res.message, texts.append].filter(Boolean).join(" ");
+  // They cancelled inside the late-cancel window: a fee waiting for a super
+  // admin's approval (src/lib/flows/noshow.ts). Never fails the request.
+  const fee =
+    input.outcome === "cancel"
+      ? await feeAfterDesk({ clinicId: r.clinicId, leadId: r.params.leadId, userId: r.session.user.id, action: "cancel", apptBefore: res.apptBefore, now: new Date() })
+      : null;
+  const message = [texts.replace ?? [res.message, texts.append].filter(Boolean).join(" "), fee?.message].filter(Boolean).join(" ");
   return NextResponse.json({ data: { message, advance: res.advance, redialNext: res.redialNext } });
 }

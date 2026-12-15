@@ -5,6 +5,12 @@ import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
 import { payments, PaymentError } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 import { requireStringParams } from "@/lib/route-params";
+import { usMobile } from "@/lib/phone";
+import { clientIp } from "@/lib/rate-limit";
+import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
+import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
+import { afterCardSaved } from "@/lib/flows/billing-texts";
+import { afterResponse, safely } from "@/lib/flows/send";
 
 const Body = z.object({
   // The Fortis account vault id from the tokenization intention.
@@ -14,6 +20,10 @@ const Body = z.object({
   lastFour: z.string().optional(),
   expMonth: z.string().optional(),
   expYear: z.string().optional(),
+  // The optional "text me about my plan" box (ACCOUNT_DISCLOSURE, for the
+  // number on file) and the version of its wording the page showed.
+  accountTexts: z.boolean().optional(),
+  accountDisclosureVersion: z.string().max(20).optional(),
 });
 
 export async function POST(
@@ -48,7 +58,7 @@ export async function POST(
     // Re-saving a card the patient already has on file updates that row rather
     // than adding a second one for the same plastic (Fortis makes a new vault
     // every time, so nothing upstream catches this).
-    await upsertVaultedCard({
+    const saved = await upsertVaultedCard({
       customerId: customer.id,
       setDefault: true,
       card: {
@@ -72,6 +82,28 @@ export async function POST(
       targetType: "Customer",
       targetId: customer.id,
     });
+    // A renewal being retried after a decline moves to this card (the next
+    // retry uses it; nothing is charged now), and card requests stop.
+    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId });
+    const textPhone = customer.phone ? usMobile(customer.phone) : null;
+    if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
+      const consent = await safely("save-card text consent", () =>
+        recordAccountConsent({
+          phone: textPhone,
+          source: "web:/pay/save-card",
+          clinicId: sess.clinicId,
+          customerId: customer.id,
+          disclosure: ACCOUNT_DISCLOSURE,
+          disclosureVersion: ACCOUNT_DISCLOSURE_VERSION,
+          ip: clientIp(req),
+          userAgent: req.headers.get("user-agent"),
+        }),
+      );
+      // The opt-in confirmation goes after the response (never waits on texting).
+      if (consent?.changed) {
+        await afterResponse("save-card opt-in text", () => accountOptInText({ phone: textPhone, clinicId: sess.clinicId, customerId: customer.id }));
+      }
+    }
     return NextResponse.json({ ok: true });
   } catch (e) {
     const status = e instanceof PaymentError ? e.status : 500;

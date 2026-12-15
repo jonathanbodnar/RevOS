@@ -5,6 +5,7 @@ import { bookingsAfterChange, sendBooking } from "@/lib/schedule/bookings-server
 import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
 import { MARKS, STAGES } from "@/lib/call-center/stages";
 import { textsAfterMark } from "@/lib/texting/appointments";
+import { feeAfterDesk } from "@/lib/flows/noshow";
 
 export const dynamic = "force-dynamic";
 
@@ -45,5 +46,19 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     crmCancel: parsed.data.action !== "mark",
   });
   if (send) after(() => sendBooking(send).then(() => undefined, () => undefined));
-  return NextResponse.json({ data: { message: res.message } });
+  // The patient's no-show: a fee waiting for a super admin's approval
+  // (src/lib/flows/noshow.ts). "Clinic: cancelled" never makes one. Never
+  // fails the request.
+  const fee =
+    parsed.data.action === "mark" && parsed.data.mark === "noshow"
+      ? await feeAfterDesk({
+          clinicId: r.clinicId,
+          leadId: r.params.leadId,
+          userId: r.session.user.id,
+          action: "noshow",
+          apptBefore: res.apptBefore,
+          now: new Date(),
+        })
+      : null;
+  return NextResponse.json({ data: { message: [res.message, fee?.message].filter(Boolean).join(" ") } });
 }

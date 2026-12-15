@@ -9,7 +9,8 @@
  *     and opt-out confirmations have their own wording);
  *   - 320 characters or fewer, plain characters only (one encoding, at most
  *     two segments);
- *   - no links (the HELP reply may point to the opt-in page), no treatment or
+ *   - no links (the HELP reply may point to the opt-in page, and the card
+ *     texts carry their own save-card link on our site), no treatment or
  *     drug names, and never "reply CANCEL" (CANCEL is an opt-out word).
  */
 import { BRAND, OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION } from "../sms-program";
@@ -30,11 +31,19 @@ export const OUT_KINDS = [
   "start",
   "offer",
   "test",
+  // Flows (src/lib/flows/): account texts about their plan, and win-back offers.
+  "welcome",
+  "receipt",
+  "precharge",
+  "failed_card",
+  "card_request",
+  "winback",
 ] as const;
 export type OutKind = (typeof OUT_KINDS)[number];
 export type TextKind = OutKind | "inbound";
 
-export const PURPOSES = ["appointments", "marketing", "reply", "optin", "test"] as const;
+/** billing = account texts about their plan (welcome, receipts, reminders, card updates). */
+export const PURPOSES = ["appointments", "marketing", "reply", "optin", "test", "billing"] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
 /** Why each kind is sent; the purpose decides which consent, hours and caps apply. */
@@ -54,6 +63,12 @@ export const KIND_PURPOSE: Record<OutKind, Purpose> = {
   start: "reply",
   offer: "marketing",
   test: "test",
+  welcome: "billing",
+  receipt: "billing",
+  precharge: "billing",
+  failed_card: "billing",
+  card_request: "billing",
+  winback: "marketing",
 };
 
 export const TEXT_KIND_LABEL: Record<TextKind, string> = {
@@ -71,8 +86,19 @@ export const TEXT_KIND_LABEL: Record<TextKind, string> = {
   start: "START confirmation",
   offer: "Offer",
   test: "Test",
+  welcome: "Welcome",
+  receipt: "Receipt",
+  precharge: "Payment reminder",
+  failed_card: "Card declined",
+  card_request: "Card request",
+  winback: "Win-back offer",
   inbound: "They texted",
 };
+
+/** Kinds that carry a save-card link to our own site (the one link a text may have). */
+export const CARD_LINK_KINDS = new Set<string>(["failed_card", "card_request"]);
+/** The save-card link those texts carry: our site's /pay/save-card/<token>. */
+export const SAVE_CARD_LINK = /https:\/\/[a-z0-9.-]+(:\d+)?\/pay\/save-card\/[A-Za-z0-9]+/g;
 
 /** Appointment texts that only make sense while the lead is still booked for `refAt`. */
 export const BOOKED_KINDS = new Set<string>(["appt_booked", "appt_d2", "appt_d1", "appt_d0", "appt_moved", "appt_missed"]);
@@ -282,7 +308,11 @@ export function textProblems(body: string, kind: OutKind): string[] {
   if (!ownEnding && !body.endsWith(STOP_LINE)) out.push("doesn't end with the STOP line");
   if (body.length > MAX_TEXT_LENGTH) out.push(`too long (${body.length})`);
   if (plainText(body) !== body) out.push("has characters outside plain text");
-  if (kind !== "help" && LINK.test(body)) out.push("has a link");
+  // Card texts may carry their save-card link (only that one, once).
+  const links = CARD_LINK_KINDS.has(kind) ? body.match(SAVE_CARD_LINK) ?? [] : [];
+  if (CARD_LINK_KINDS.has(kind) && links.length !== 1) out.push("needs exactly one save-card link");
+  const linkless = links.reduce((t, l) => t.replace(l, ""), body);
+  if (kind !== "help" && LINK.test(linkless)) out.push("has a link");
   if (SHORTENERS.test(body)) out.push("has a link shortener");
   if (DRUGS.test(body) || WEIGHT_CLAIM.test(body)) out.push("names a drug or a weight-loss claim");
   if (REPLY_CANCEL.test(body)) out.push('says "reply CANCEL"');
