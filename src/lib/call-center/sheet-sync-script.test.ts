@@ -87,6 +87,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
   const toasts: string[] = [];
   const alerts: string[] = [];
   const calls: { method: string; path: string; body: unknown; auth: string }[] = [];
+  const prompts: string[] = [];
   const tz = opts.tz ?? "America/Chicago";
   const ss = {
     getSheets: () => sheets,
@@ -121,7 +122,7 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
       getActive: () => (opts.standalone ? null : ss),
       getUi: () => ({
         createMenu: () => { const m = { addItem: () => m, addSeparator: () => m, addToUi: () => undefined }; return m; },
-        prompt: () => ({ getSelectedButton: () => "OK", getResponseText: () => opts.promptKey ?? KEY }),
+        prompt: (title: string) => (prompts.push(title), { getSelectedButton: () => "OK", getResponseText: () => opts.promptKey ?? KEY }),
         alert: (m: string) => (alerts.push(m), "YES"),
         ButtonSet: { OK_CANCEL: 1, YES_NO: 2 },
         Button: { OK: "OK", YES: "YES" },
@@ -174,13 +175,13 @@ function env(sheets: FakeSheet[], api: Api, opts: { promptKey?: string; tz?: str
     },
   };
   const names = [
-    "revosSetup", "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
+    "revosSetup", "revosCheckColumns", "onOpen", "revosConnect", "revosSyncNow", "revosAutoSync", "revosTurnOn", "revosTurnOff", "revosDisconnect",
     "revosSetUpStatus", "revosOnEdit", "phoneKey_", "group_",
   ];
   const fns = new Function(...Object.keys(globals), `${sheetSyncScript(BASE)}\nreturn { ${names.join(", ")} };`)(
     ...Object.values(globals),
   ) as Record<string, (...a: unknown[]) => unknown>;
-  return { fns, props, triggers, toasts, alerts, calls };
+  return { fns, props, triggers, toasts, alerts, calls, prompts };
 }
 
 /** An edit event the way Apps Script hands it to revosOnEdit. */
@@ -295,7 +296,9 @@ test("setup from the editor: one run connects, sets up the status column and tur
   const e = env(sheets, revos.api);
   e.fns.revosSetup();
   assert.equal(e.props.get("REVOS_KEY"), KEY);
-  assert.deepEqual(e.alerts, [], "no 'Next:' box: setup does the next steps itself");
+  assert.equal(e.alerts.length, 1, "one box at the end, no 'Next:' box: setup does the next steps itself");
+  assert.match(e.alerts[0], /^RevOS is set up and syncing every 5 minutes/);
+  assert.match(e.alerts[0], /Phone: "Mobile phone", 1 of 1 rows filled/);
   assert.ok(e.toasts.some((t) => t.startsWith("Connected to St. Mary's")));
   assert.ok(sheets[2].validation, "Status dropdown set up");
   assert.deepEqual(e.triggers.map((t) => t.handler).sort(), ["revosAutoSync", "revosOnEdit"]);
@@ -303,6 +306,42 @@ test("setup from the editor: one run connects, sets up the status column and tur
   assert.equal(revos.pushes.at(-1)?.rows.length, 1);
   assert.equal(sheets[2].get(2, sheets[2].col("RevOS ID")), "L5550100101");
   assert.deepEqual(revos.events, ["connect", "set_up_status", "turn_on", "setup"]);
+});
+
+test("setup again after updating the script keeps the saved key; a key RevOS turned off is asked for again", () => {
+  const sheets = stMarys([["Test", "Ana", "", "", "", 5550100101, "", "", "", "", "", ""]]);
+  const revos = fakeRevos();
+  const e = env(sheets, revos.api);
+  e.fns.revosSetup();
+  assert.equal(e.prompts.length, 1);
+  e.fns.revosSetup();
+  assert.equal(e.prompts.length, 1, "no second prompt: the saved key still works");
+  assert.match(e.alerts.at(-1)!, /RevOS is set up/);
+  // RevOS turned the key off: config answers 401, so setup asks for a new one.
+  const off = env(sheets, (m, path, body) => (path === "config" && !off.prompts.length ? { status: 401, json: { error: "off" } } : revos.api(m, path, body)));
+  for (const [k, v] of e.props) off.props.set(k, v);
+  off.fns.revosSetup();
+  assert.equal(off.prompts.length, 1);
+});
+
+test("check columns: each field's column title and how many rows have a value, then the titles not used", () => {
+  const crm = new FakeSheet("Clients", 3, [
+    ["Guest Id", "Guest First Name", "Guest Last Name", "Mobile Number", "Status", "Gender", "Center"],
+    ["g-1", "", "", "555-010-0101", "", "F", "Plano"],
+    ["g-2", "Ana", "Test", "555-010-0102", "", "F", "Plano"],
+  ]);
+  const e = env([crm], fakeRevos().api);
+  e.fns.revosConnect();
+  e.fns.revosCheckColumns();
+  const msg = e.alerts.at(-1)!;
+  assert.match(msg, /^Tab "Clients", header row 1:/);
+  assert.match(msg, /Phone: "Mobile Number", 2 of 2 rows filled/);
+  assert.match(msg, /First name: "Guest First Name", 1 of 2 rows filled/);
+  assert.match(msg, /Last name: "Guest Last Name", 1 of 2 rows filled/);
+  assert.match(msg, /CRM ID: "Guest Id", 2 of 2 rows filled/);
+  assert.match(msg, /Notes: not found/);
+  assert.match(msg, /Columns not used: "Gender", "Center"/);
+  assert.ok(!msg.includes("Ana") && !msg.includes("555-010"), "titles and counts only");
 });
 
 test("setup from a script that isn't attached to a sheet says where to paste it", () => {
