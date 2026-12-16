@@ -219,17 +219,36 @@ test("a changed role at a clinic, or a moved home clinic, applies on the next re
   assert.equal(session.user.originalRole, "PROVIDER");
 });
 
-test("if the database can't be read, the session falls back to the home clinic in the token", async () => {
+test("if the login can't be read, that request gets no session (never the token's role), and the same token works once it can", async () => {
   const { token } = await request(await signIn("ops"), { clinicId: "clinic-b" });
   mock.method(console, "error", () => {});
+  const realUser = Reflect.get(prisma, "user");
+  const realMembership = Reflect.get(prisma, "clinicMembership");
   Reflect.set(prisma, "user", {
     findUnique: async () => {
       throw new Error("connection refused");
     },
   });
-  const { session } = await request(token);
-  assert.equal(session.user.effectiveClinicId, "clinic-a");
-  assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+  let after = await request(token);
+  assert.equal(after.session.user, undefined, "no session this request");
+  assert.equal(after.token.unverified, true);
+  assert.equal(after.token.uid, "ops", "the token is kept");
+  // Same when only the membership can't be read.
+  Reflect.set(prisma, "user", realUser);
+  Reflect.set(prisma, "clinicMembership", {
+    findUnique: async () => {
+      throw new Error("connection refused");
+    },
+  });
+  after = await request(after.token);
+  assert.equal(after.session.user, undefined);
+
+  // The database is back: the very same token works, still at Beta.
+  Reflect.set(prisma, "clinicMembership", realMembership);
+  after = await request(after.token);
+  assert.equal(after.token.unverified, undefined);
+  assert.equal(after.session.user.effectiveClinicId, "clinic-b");
+  assert.equal(after.session.user.originalRole, "PROVIDER");
 });
 
 test("super admin impersonation is unchanged; nobody else can impersonate", async () => {

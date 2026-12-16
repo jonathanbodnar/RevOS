@@ -7,7 +7,7 @@ import { securityAlert } from "./security-alert";
 import { decryptSecret } from "./encryption";
 import { verifyTotp } from "./totp";
 import type { AppRole } from "./roles";
-import { isMembershipRole, refreshClinicScope } from "./clinic-membership";
+import { isMembershipRole, refreshLogin, SessionRefused } from "./clinic-membership";
 
 // In-process failed-login counter, used only to ALERT on likely brute force —
 // NOT to hard-lock the account. A hard per-email lock would let anyone who
@@ -36,9 +36,10 @@ function recordLoginFail(email: string): number {
  * currently scoped to in the JWT so their view behaves like a clinic-admin
  * of that clinic, without losing the ability to step back out.
  *
- * A clinic admin or provider who works at several clinics acts in one at a
- * time (the active clinic, picked in the clinic switcher), with their role
- * THERE as `role`/`originalRole` — see src/lib/clinic-membership.ts.
+ * Clinic staff (a clinic admin, provider or front desk) who work at several
+ * clinics act in one at a time (the active clinic, picked in the clinic
+ * switcher), with their role THERE as `role`/`originalRole` — see
+ * src/lib/clinic-membership.ts.
  */
 declare module "next-auth" {
   interface Session {
@@ -47,7 +48,7 @@ declare module "next-auth" {
       email: string;
       name?: string | null;
       // The role every guard checks: the role at the active clinic for a
-      // clinic admin or provider; the stored role for everyone else.
+      // clinic admin, provider or front desk; the stored role for everyone else.
       role: AppRole;
       // The HOME clinic and role (User.clinicId / User.role).
       clinicId: string | null;
@@ -68,10 +69,14 @@ declare module "next-auth/jwt" {
     role?: AppRole;
     clinicId?: string | null;
     impersonatingClinicId?: string | null;
-    // Clinic admins and providers: the clinic they act in and their role
+    // Clinic staff (admins, providers, front desk): the clinic they act in and their role
     // there. Re-checked against the database on every request.
     activeClinicId?: string | null;
     activeRole?: AppRole | null;
+    // Set when this request couldn't read the login from the database: the
+    // request gets no session, but the cookie (and this token) survive, and
+    // the next request that can read it clears the flag.
+    unverified?: boolean;
   }
 }
 
@@ -80,6 +85,20 @@ export const authOptions: NextAuthOptions = {
   // a stolen token expires the same workday rather than a month later.
   session: { strategy: "jwt", maxAge: 8 * 60 * 60, updateAge: 24 * 60 * 60 },
   pages: { signIn: "/login" },
+  // A deactivated or deleted user's session being refused (SessionRefused,
+  // thrown by the JWT callback) is expected, not a server fault: one warning
+  // line. Everything else stays an error as NextAuth logs it. (A login that
+  // couldn't be read never gets here: the JWT callback keeps that session and
+  // refusing-request logs its own error.)
+  logger: {
+    error(code, metadata) {
+      if (code === "JWT_SESSION_ERROR" && metadata instanceof SessionRefused && metadata.reason !== "unreadable") {
+        console.warn(`[auth] session refused: ${metadata.reason}`);
+        return;
+      }
+      console.error(`[next-auth][error][${code}]`, metadata);
+    },
+  },
   providers: [
     CredentialsProvider({
       name: "Email + Password",
@@ -145,8 +164,8 @@ export const authOptions: NextAuthOptions = {
   ],
   callbacks: {
     async jwt({ token, user, trigger, session }) {
-      // Where a clinic admin or provider starts: their last clinic, if they
-      // still work there (checked in refreshClinicScope).
+      // Where clinic staff start: their last clinic, if they
+      // still work there (checked in refreshLogin).
       let startAt: string | null | undefined;
       if (user) {
         const u = user as unknown as {
@@ -172,20 +191,37 @@ export const authOptions: NextAuthOptions = {
             (session as { impersonatingClinicId?: string | null })
               .impersonatingClinicId ?? null;
         }
-        // Clinic admins and providers: `update({ clinicId })` from the clinic
-        // switcher. Only a request; refreshClinicScope decides.
+        // Clinic staff: `update({ clinicId })` from the clinic
+        // switcher. Only a request; refreshLogin decides.
         if ("clinicId" in session) {
           switchTo = (session as { clinicId?: unknown }).clinicId;
         }
       }
-      // Every request: re-check the active clinic against the database.
-      await refreshClinicScope(token, { switchTo, startAt });
+      // Every request, every role: the user must still be active, and the role,
+      // home clinic and active clinic come from the database now. Throws
+      // (the request is signed out) when not, or when it can't be read.
+      // A database blip refuses only this request: no session now (routes
+      // 401, pages /login), but the token isn't thrown away, so the user
+      // isn't logged out. Only a positive answer (inactive, deleted) throws,
+      // which signs them out and clears the cookie.
+      try {
+        await refreshLogin(token, { switchTo, startAt });
+      } catch (e) {
+        if (!(e instanceof SessionRefused) || e.reason !== "unreadable") throw e;
+        token.unverified = true;
+        return token;
+      }
+      delete token.unverified;
       return token;
     },
     async session({ session, token }): Promise<Session> {
+      // Couldn't check the login this request: answer "no session" (an empty
+      // body is what getServerSession and the client read as signed out),
+      // while the cookie keeps the token for the next request.
+      if (token.unverified) return {} as Session;
       const homeRole = (token.role as AppRole) || "CLINIC_ADMIN";
       const ownClinicId = (token.clinicId as string | null) ?? null;
-      // Clinic admins and providers act in their active clinic with their
+      // Clinic staff act in their active clinic with their
       // role there; the jwt callback just checked both against the database.
       const clinicUser = isMembershipRole(homeRole);
       const role: AppRole =

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { trackEvent } from "@/components/track";
 
 /**
  * In-admin "add card" using Fortis Elements.
@@ -63,6 +64,16 @@ export function AddCardModal({
   const [error, setError] = useState<string | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const elementsRef = useRef<FortisElements | null>(null);
+
+  // Every error this dialog shows, once each (opening and closing it are
+  // tracked by the card list; a saved card is logged by its route).
+  useEffect(() => {
+    if (status === "error") {
+      trackEvent("ui.add_card.error", { target: customerId, detail: error ?? "error" });
+    } else if (status === "sdk-missing") {
+      trackEvent("ui.add_card.error", { target: customerId, detail: "card form didn't load" });
+    }
+  }, [status, error, customerId]);
 
   useEffect(() => {
     let cancelled = false;

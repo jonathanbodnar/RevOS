@@ -33,7 +33,7 @@ const Body = z.object({
 });
 
 /**
- * Set a clinic admin's or provider's clinics (super admin only): their home
+ * Set a clinic admin's, provider's or front desk's clinics (super admin only): their home
  * clinic and role, and the other clinics they also work at with a role at
  * each ("Also works at" in Admin → Users). Takes effect on the person's next
  * request: the JWT callback re-checks their active clinic every time.
@@ -55,7 +55,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
   if (!isMembershipRole(user.role) || !user.clinicId) {
     return NextResponse.json(
-      { error: "Only clinic admins and providers can work at more than one clinic." },
+      { error: "Only clinic admins, providers and the front desk can work at more than one clinic." },
       { status: 400 },
     );
   }

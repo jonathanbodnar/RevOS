@@ -3,21 +3,20 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { CLINIC_ROLE_LABEL as ROLE_LABEL, type ClinicStaffRole } from "@/lib/roles";
 import { Icon } from "./icon";
 import { trackEvent } from "./track";
 
 type SwitcherClinic = {
   id: string;
   name: string;
-  role: "CLINIC_ADMIN" | "PROVIDER";
+  role: ClinicStaffRole;
   home: boolean;
 };
 
-const ROLE_LABEL = { CLINIC_ADMIN: "Clinic admin", PROVIDER: "Provider" } as const;
-
 /**
- * The clinic switcher for clinic admins and providers who work at more than
- * one clinic (src/lib/clinic-membership.ts). Picking a clinic calls NextAuth
+ * The clinic switcher for clinic staff (admins, providers, front desk) who
+ * work at more than one clinic (src/lib/clinic-membership.ts). Picking a clinic calls NextAuth
  * `update({ clinicId })`; the server checks the membership and sets the
  * active clinic and the role there, so the session it hands back is the only
  * proof the switch happened.

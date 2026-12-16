@@ -5,6 +5,7 @@ import { getSession } from "@/lib/session";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 import { resolveOrCreateImplementorByName } from "@/lib/implementor";
+import { isClinicStaffRole } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +43,7 @@ const PostBody = z.object({
   name: z.string().trim().min(1).max(120),
   email: z.string().trim().email().max(200),
   password: z.string().min(8).max(200),
-  role: z.enum(["CLINIC_ADMIN", "PROVIDER", "BILLING_DEPT", "CALL_AGENT", "IMPLEMENTOR"]),
+  role: z.enum(["CLINIC_ADMIN", "PROVIDER", "FRONT_DESK", "BILLING_DEPT", "CALL_AGENT", "IMPLEMENTOR"]),
   clinicId: z.string().optional().nullable(),
   // CALL_AGENT: the clinics they work in the call center. IMPLEMENTOR: the
   // clinics they file daily flash reports for.
@@ -78,8 +79,9 @@ export async function POST(req: Request) {
     }
   }
 
-  // Clinic-scoped roles need a clinic; billing is cross-clinic.
-  const needsClinic = role === "CLINIC_ADMIN" || role === "PROVIDER";
+  // Clinic-scoped roles (clinic admin, provider, front desk) need a clinic;
+  // billing is cross-clinic.
+  const needsClinic = isClinicStaffRole(role);
   if (needsClinic && !clinicId) {
     return NextResponse.json(
       { error: "Select a clinic for this role." },

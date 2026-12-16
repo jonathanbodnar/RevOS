@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
+import { trackEvent } from "@/components/track";
 
 const FEE_PERCENT = 0.039;
 const FEE_FLAT_CENTS = 39;
@@ -42,9 +43,15 @@ function formatDateLabel(iso: string): string {
 export function NewChargeForm({
   customerId,
   methods,
+  canSchedule = true,
 }: {
   customerId: string;
   methods: { id: string; label: string }[];
+  /**
+   * Offer a future charge date (saved as a one-payment plan). Off for the
+   * front desk, who charge today only: the route refuses them a future date.
+   */
+  canSchedule?: boolean;
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
@@ -66,7 +73,7 @@ export function NewChargeForm({
   }, [amount]);
 
   const today = useMemo(() => todayDateStr(), []);
-  const isScheduled = !!scheduledDate && scheduledDate > today;
+  const isScheduled = canSchedule && !!scheduledDate && scheduledDate > today;
 
   const disabled = methods.length === 0;
 
@@ -87,7 +94,10 @@ export function NewChargeForm({
       });
       if (!res.ok) {
         const d = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(d.error || "Charge failed.");
+        const message = d.error || "Charge failed.";
+        setError(message);
+        // The charge (or decline) itself is logged by its route.
+        trackEvent("ui.charge_form.error", { target: customerId, detail: message });
         return;
       }
       setAmount("");
@@ -158,21 +168,23 @@ export function NewChargeForm({
               onChange={(e) => setDescription(e.target.value)}
             />
           </div>
-          <div>
-            <label className="label">Charge date (optional)</label>
-            <input
-              className="input"
-              type="date"
-              min={today}
-              value={scheduledDate}
-              onChange={(e) => setScheduledDate(e.target.value)}
-            />
-            <p className="mt-1 text-xs text-slate-500">
-              {isScheduled
-                ? `Card will be charged on ${formatDateLabel(scheduledDate)}.`
-                : "Leave blank to charge now, or pick a future date to schedule it."}
-            </p>
-          </div>
+          {canSchedule && (
+            <div>
+              <label className="label">Charge date (optional)</label>
+              <input
+                className="input"
+                type="date"
+                min={today}
+                value={scheduledDate}
+                onChange={(e) => setScheduledDate(e.target.value)}
+              />
+              <p className="mt-1 text-xs text-slate-500">
+                {isScheduled
+                  ? `Card will be charged on ${formatDateLabel(scheduledDate)}.`
+                  : "Leave blank to charge now, or pick a future date to schedule it."}
+              </p>
+            </div>
+          )}
           {error && (
             <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
               {error}

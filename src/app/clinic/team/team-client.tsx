@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { trackEvent } from "@/components/track";
+import { CLINIC_ROLE_LABEL, CLINIC_ROLE_SUMMARY, TEAM_ROLES, type TeamRole } from "@/lib/roles";
 
 type Member = {
   id: string;
@@ -9,9 +11,46 @@ type Member = {
   email: string;
   isActive: boolean;
   createdAt: string;
+  /** Their role at this clinic: clinic admin or front desk. */
+  role: TeamRole;
   /** Set when this login is shared with other clinics; RevOS manages it. */
   elsewhere: string | null;
 };
+
+/** The role picker, with what the picked role can do in plain words. */
+function RoleField({
+  value,
+  onChange,
+  disabled,
+  note,
+}: {
+  value: TeamRole;
+  onChange: (role: TeamRole) => void;
+  disabled?: boolean;
+  note?: string;
+}) {
+  return (
+    <div>
+      <label className="label" htmlFor="team-role">
+        Role
+      </label>
+      <select
+        id="team-role"
+        className="input"
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value as TeamRole)}
+      >
+        {TEAM_ROLES.map((r) => (
+          <option key={r} value={r}>
+            {CLINIC_ROLE_LABEL[r]}
+          </option>
+        ))}
+      </select>
+      <p className="text-xs text-slate-500 mt-1">{note ?? `${CLINIC_ROLE_SUMMARY[value]}.`}</p>
+    </div>
+  );
+}
 
 export function TeamClient({
   members,
@@ -29,6 +68,7 @@ export function TeamClient({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [role, setRole] = useState<TeamRole>("CLINIC_ADMIN");
   const [formError, setFormError] = useState<string | null>(null);
   const [formLoading, setFormLoading] = useState(false);
 
@@ -39,31 +79,37 @@ export function TeamClient({
     const res = await fetch("/api/clinic/team", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password }),
-    });
+      body: JSON.stringify({ name, email, password, role }),
+    }).catch(() => null);
     setFormLoading(false);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setFormError(d.error || "Failed to add team member.");
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Failed to add team member.";
+      setFormError(message);
+      trackEvent("ui.clinic_team.error", { target: "add", detail: message });
       return;
     }
     setAdding(false);
     setName("");
     setEmail("");
     setPassword("");
+    setRole("CLINIC_ADMIN");
     router.refresh();
   }
 
   async function handleRemove(id: string, memberEmail: string) {
     if (!confirm(`Remove ${memberEmail} from this clinic? They will no longer be able to log in.`)) {
+      trackEvent("ui.clinic_team.cancel", { target: id, detail: "remove" });
       return;
     }
     setRemovingId(id);
-    const res = await fetch(`/api/clinic/team/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/clinic/team/${id}`, { method: "DELETE" }).catch(() => null);
     setRemovingId(null);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      alert(d.error || "Failed to remove team member.");
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Failed to remove team member.";
+      trackEvent("ui.clinic_team.error", { target: id, detail: `remove: ${message}` });
+      alert(message);
       return;
     }
     router.refresh();
@@ -75,11 +121,19 @@ export function TeamClient({
         <div>
           <h2 className="text-xl font-semibold text-slate-900">Team</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Team members have the same access as you and can manage customers,
-            transactions, subscriptions, and payment links.
+            Clinic admins have the same access as you: patients, transactions,
+            subscriptions, payment links, the team and settings. The front desk
+            only adds and runs patients&apos; cards: one-time charges and holds,
+            no refunds, plans or settings.
           </p>
         </div>
-        <button className="btn-primary" onClick={() => setAdding(true)}>
+        <button
+          className="btn-primary"
+          onClick={() => {
+            trackEvent("ui.clinic_team.open", { detail: "add" });
+            setAdding(true);
+          }}
+        >
           + Add member
         </button>
       </div>
@@ -123,6 +177,13 @@ export function TeamClient({
                 placeholder="Minimum 8 characters"
               />
             </div>
+            <RoleField
+              value={role}
+              onChange={(r) => {
+                trackEvent("ui.clinic_team.role", { detail: `add:${r}` });
+                setRole(r);
+              }}
+            />
             {formError && (
               <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
                 {formError}
@@ -133,6 +194,7 @@ export function TeamClient({
                 type="button"
                 className="btn-secondary flex-1"
                 onClick={() => {
+                  trackEvent("ui.clinic_team.cancel", { detail: "add" });
                   setAdding(false);
                   setFormError(null);
                 }}
@@ -158,6 +220,7 @@ export function TeamClient({
             <tr>
               <th>Name</th>
               <th>Email</th>
+              <th>Role</th>
               <th>Status</th>
               <th>Added</th>
               <th className="text-right pr-4">Actions</th>
@@ -166,7 +229,7 @@ export function TeamClient({
           <tbody>
             {members.length === 0 && (
               <tr>
-                <td colSpan={5} className="text-center text-slate-500 py-10">
+                <td colSpan={6} className="text-center text-slate-500 py-10">
                   No team members yet.
                 </td>
               </tr>
@@ -186,6 +249,14 @@ export function TeamClient({
                 </td>
                 <td className="text-slate-600">{m.email}</td>
                 <td>
+                  <span className={m.role === "FRONT_DESK" ? "badge-yellow" : "badge-slate"}>
+                    {CLINIC_ROLE_LABEL[m.role]}
+                  </span>
+                  <span className="block text-xs text-slate-400 mt-0.5 max-w-[16rem]">
+                    {CLINIC_ROLE_SUMMARY[m.role]}
+                  </span>
+                </td>
+                <td>
                   <span className={m.isActive ? "badge-green" : "badge-slate"}>
                     {m.isActive ? "Active" : "Inactive"}
                   </span>
@@ -199,7 +270,10 @@ export function TeamClient({
                       {m.isActive && (
                         <button
                           className="btn-ghost text-xs"
-                          onClick={() => setEditingMember(m)}
+                          onClick={() => {
+                            trackEvent("ui.clinic_team.open", { target: m.id, detail: "edit" });
+                            setEditingMember(m);
+                          }}
                         >
                           Edit
                         </button>
@@ -225,7 +299,11 @@ export function TeamClient({
       {editingMember && (
         <EditMemberModal
           member={editingMember}
-          onClose={() => setEditingMember(null)}
+          isSelf={editingMember.id === currentUserId}
+          onClose={() => {
+            trackEvent("ui.clinic_team.cancel", { target: editingMember.id, detail: "edit" });
+            setEditingMember(null);
+          }}
           onSaved={() => {
             setEditingMember(null);
             router.refresh();
@@ -238,10 +316,12 @@ export function TeamClient({
 
 function EditMemberModal({
   member,
+  isSelf,
   onClose,
   onSaved,
 }: {
   member: Member;
+  isSelf: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -249,6 +329,7 @@ function EditMemberModal({
   const [email, setEmail] = useState(member.email);
   // Password is optional on edit — leave blank to keep the existing password.
   const [password, setPassword] = useState("");
+  const [role, setRole] = useState<TeamRole>(member.role);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -257,7 +338,7 @@ function EditMemberModal({
     setError(null);
 
     // Only send fields that changed; password only if non-empty.
-    const body: { name?: string; email?: string; password?: string } = {};
+    const body: { name?: string; email?: string; password?: string; role?: TeamRole } = {};
     if (name.trim() !== (member.name ?? "")) body.name = name.trim();
     if (email.trim().toLowerCase() !== member.email) body.email = email.trim();
     if (password.length > 0) {
@@ -267,6 +348,7 @@ function EditMemberModal({
       }
       body.password = password;
     }
+    if (role !== member.role) body.role = role;
 
     if (Object.keys(body).length === 0) {
       onClose();
@@ -278,11 +360,13 @@ function EditMemberModal({
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }).catch(() => null);
     setLoading(false);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setError(d.error || "Failed to update team member.");
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Failed to update team member.";
+      setError(message);
+      trackEvent("ui.clinic_team.error", { target: member.id, detail: `edit: ${message}` });
       return;
     }
     onSaved();
@@ -301,8 +385,8 @@ function EditMemberModal({
           Edit team member
         </h3>
         <p className="text-xs text-slate-500 mb-4">
-          Update their name, email, or set a new password. Leave the password
-          field blank to keep the existing password.
+          Update their name, email, role, or set a new password. Leave the
+          password field blank to keep the existing password.
         </p>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
@@ -324,6 +408,15 @@ function EditMemberModal({
               onChange={(e) => setEmail(e.target.value)}
             />
           </div>
+          <RoleField
+            value={role}
+            disabled={isSelf}
+            note={isSelf ? "You can't change your own role." : undefined}
+            onChange={(r) => {
+              trackEvent("ui.clinic_team.role", { target: member.id, detail: `edit:${r}` });
+              setRole(r);
+            }}
+          />
           <div>
             <label className="label">New password</label>
             <input
@@ -337,7 +430,7 @@ function EditMemberModal({
             />
             <p className="text-xs text-slate-400 mt-1">
               Minimum 8 characters. The new password takes effect on their next
-              login.
+              login. A new role takes effect on their next page load.
             </p>
           </div>
           {error && (

@@ -1,6 +1,10 @@
+import { requireClinicContext } from "@/lib/session";
 import { NewCustomerForm } from "./form";
 
-export default function NewCustomerPage() {
+export default async function NewCustomerPage() {
+  // The front desk doesn't add patients (POST /api/clinic/customers refuses
+  // them): this sends them back to the patient list.
+  await requireClinicContext();
   return (
     <div className="max-w-2xl">
       <div className="card-pad">

@@ -3,6 +3,7 @@ import { linkedCard, UNLINKED_CARD_MESSAGE } from "@/lib/linked-card";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, denyProvider } from "@/lib/api-guard";
+import { isFrontDeskRole } from "@/lib/roles";
 import { payments, PaymentError, UNCONFIRMED_MESSAGE } from "@/lib/payments";
 import { createScheduleRecord } from "@/lib/billing";
 import { logAudit } from "@/lib/audit";
@@ -37,7 +38,8 @@ export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  // The front desk too: adding and running cards is their job (src/lib/roles.ts).
+  const guard = await requireClinicApi({ allowFrontDesk: true });
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const denied = denyProvider(session);
@@ -47,6 +49,18 @@ export async function POST(
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input" }, { status: 400 });
+  }
+  // A future date makes this a payment schedule, and plans aren't the front
+  // desk's: they charge today only. Checked before anything is looked up.
+  if (
+    isFrontDeskRole(session.user.originalRole) &&
+    parsed.data.scheduledDate &&
+    parsed.data.scheduledDate > todayDateStr()
+  ) {
+    return NextResponse.json(
+      { error: "The front desk can't schedule payments. Charge today, or ask a clinic admin." },
+      { status: 403 },
+    );
   }
   const cents = parseMoneyInputToCents(parsed.data.amount);
   if (cents === null || cents < 50) {

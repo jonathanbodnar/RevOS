@@ -3,7 +3,7 @@ import { withoutLinkedDuplicates } from "@/lib/linked-card";
 import { notFound } from "next/navigation";
 import { requireClinicContext, isSuperAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
-import { customerScopeWhere } from "@/lib/roles";
+import { customerScopeWhere, patientPageParts } from "@/lib/roles";
 import { staffAtClinicWhere } from "@/lib/clinic-membership";
 import { logAudit } from "@/lib/audit";
 import { decryptField } from "@/lib/encryption";
@@ -103,9 +103,15 @@ export default async function CustomerDetailPage({
   const { id } = await params;
   const { tx, tab } = await searchParams;
   const txFilter = TX_FILTERS.includes(tx as TxFilter) ? (tx as TxFilter) : null;
-  const { session } = await requireClinicContext();
+  // The front desk opens any patient at the clinic, to take their payment.
+  const { session } = await requireClinicContext({ allowFrontDesk: true });
   const clinicId = session.user.effectiveClinicId as string;
   const canPerformSensitiveActions = isSuperAdmin(session);
+  // What this role's version of the page has (the routes check the same).
+  // The front desk gets cards, holds, the one-time charge and transactions:
+  // their page doesn't even load the patient's notes, chart, scans or plans.
+  const show = patientPageParts(session.user.originalRole);
+  const none = { where: { id: { in: [] as string[] } } };
 
   // Providers can only open their assigned patients.
   const customer = await prisma.customer.findFirst({
@@ -123,14 +129,14 @@ export default async function CustomerDetailPage({
           paymentMethod: { select: { sourceType: true, lastDigits: true } },
         },
       },
-      subscriptions: { orderBy: { createdAt: "desc" } },
-      schedules: { orderBy: { createdAt: "desc" } },
+      subscriptions: show.plans ? { orderBy: { createdAt: "desc" } } : none,
+      schedules: show.plans ? { orderBy: { createdAt: "desc" } } : none,
       careCredits: { orderBy: { collectedOn: "desc" } },
       outsidePayments: { orderBy: { collectedOn: "desc" }, include: { implementor: { select: { name: true } } } },
-      inbodyTests: { orderBy: [{ testedAt: "desc" }, { createdAt: "desc" }], take: 20 },
-      chartWeeks: true,
+      inbodyTests: show.clinical ? { orderBy: [{ testedAt: "desc" }, { createdAt: "desc" }], take: 20 } : none,
+      chartWeeks: show.clinical ? true : none,
       notes: {
-        where: { deletedAt: null },
+        where: show.clinical ? { deletedAt: null } : none.where,
         orderBy: { createdAt: "desc" },
         select: { id: true, body: true, authorId: true, createdAt: true },
       },
@@ -149,9 +155,9 @@ export default async function CustomerDetailPage({
       (!txFilter || c.status === txFilter),
   );
 
-  // HIPAA read-access logging: record who opened this patient's chart. Never
-  // throws (logAudit swallows errors).
-  const isProviderRole = session.user.originalRole === "PROVIDER";
+  // HIPAA read-access logging: record who opened this patient's chart (and
+  // which version of the page they got). Never throws (logAudit swallows
+  // errors).
   // Clinic admins can move a subscription to a new card (after a decline);
   // rescheduling and cancelling stay with super admins.
   const canSwapCard =
@@ -163,13 +169,14 @@ export default async function CustomerDetailPage({
     action: "customer.view",
     targetType: "Customer",
     targetId: customer.id,
+    metadata: { view: show.view },
   });
-  // Billing staff see the patient's texts; providers don't need them.
-  const customerTexts = isProviderRole ? null : await loadCustomerTexts(customer, customer.clinicId ?? clinicId);
+  // Billing staff see the patient's texts; providers and the front desk don't need them.
+  const customerTexts = show.texts ? await loadCustomerTexts(customer, customer.clinicId ?? clinicId) : null;
 
   // Providers available to assign (clinic admins / super admin only),
   // including providers whose home is another clinic but who also work here.
-  const clinicProviders = isProviderRole
+  const clinicProviders = !show.assignProviders
     ? []
     : await prisma.user.findMany({
         where: { ...staffAtClinicWhere(clinicId, "PROVIDER"), isActive: true },
@@ -233,20 +240,24 @@ export default async function CustomerDetailPage({
     customer.email ||
     "Customer";
 
-  const notes = await toNoteViews(customer.notes, session.user);
+  const notes = show.clinical ? await toNoteViews(customer.notes, session.user) : [];
   // Visit notes from the clinic's CRM (read-only), and whether it can send more.
-  const [clinicNotes, notesSource] = await Promise.all([loadClinicNotes(customer.id, clinicId), notesSourceFor(clinicId)]);
+  const [clinicNotes, notesSource] = await Promise.all([
+    show.clinical ? loadClinicNotes(customer.id, clinicId) : [],
+    show.clinical ? notesSourceFor(clinicId) : null,
+  ]);
 
   // Cancel request card: one waiting for a decision, else the latest.
-  const cancelRequest =
-    (await prisma.cancellationRequest.findFirst({
-      where: { customerId: customer.id, status: { in: [...UNDECIDED] } },
-      orderBy: { receivedAt: "desc" },
-    })) ??
-    (await prisma.cancellationRequest.findFirst({
-      where: { customerId: customer.id },
-      orderBy: { receivedAt: "desc" },
-    }));
+  const cancelRequest = !show.cancelRequest
+    ? null
+    : ((await prisma.cancellationRequest.findFirst({
+        where: { customerId: customer.id, status: { in: [...UNDECIDED] } },
+        orderBy: { receivedAt: "desc" },
+      })) ??
+      (await prisma.cancellationRequest.findFirst({
+        where: { customerId: customer.id },
+        orderBy: { receivedAt: "desc" },
+      })));
   const canForwardCancel = ["SUPER_ADMIN", "CLINIC_ADMIN", "PROVIDER"].includes(session.user.originalRole);
   if (cancelRequest) {
     await logPageView(
@@ -292,9 +303,10 @@ export default async function CustomerDetailPage({
   // collected, so week numbers match the reporting "week N" and InBody scans.
   // The earliest charge must come from a dedicated query — the customer's
   // `charges` include is capped at 50 (newest first), so a long-tenured
-  // patient's true first payment isn't in that window.
+  // patient's true first payment isn't in that window. No chart for the front
+  // desk (no rows, no query).
   const now = new Date();
-  const firstPaidCharge = customer.programSignedOn
+  const firstPaidCharge = customer.programSignedOn || !show.clinical
     ? null
     : await prisma.charge.findFirst({
         where: {
@@ -312,11 +324,13 @@ export default async function CustomerDetailPage({
     : null;
   const currentWeek = chartAnchor ? programWeekOf(chartAnchor, now) : 0;
   const chartByWeek = new Map(customer.chartWeeks.map((w) => [w.weekNumber, w]));
-  const weekCount = weeksToShow(
-    chartAnchor,
-    now,
-    customer.chartWeeks.map((w) => w.weekNumber),
-  );
+  const weekCount = !show.clinical
+    ? 0
+    : weeksToShow(
+        chartAnchor,
+        now,
+        customer.chartWeeks.map((w) => w.weekNumber),
+      );
   // Scans with a real test date, for matching into week buckets.
   const datedScans = customer.inbodyTests
     .filter((t) => t.testedAt)
@@ -418,27 +432,33 @@ export default async function CustomerDetailPage({
         )}
       </div>
 
+      {/* Clinical tabs only for roles that use them: the front desk gets the
+          billing overview alone, with no tab bar. */}
       <CustomerTabs
         initialTab={tab}
         notesCount={notes.length + clinicNotes.length}
         notes={
-          <NotesFeed
-            customerId={customer.id}
-            initialNotes={notes}
-            maxLength={NOTE_MAX_LENGTH}
-            clinicNotes={clinicNotes}
-            notesSource={notesSource?.label ?? null}
-          />
+          show.clinical ? (
+            <NotesFeed
+              customerId={customer.id}
+              initialNotes={notes}
+              maxLength={NOTE_MAX_LENGTH}
+              clinicNotes={clinicNotes}
+              notesSource={notesSource?.label ?? null}
+            />
+          ) : null
         }
         inbodyCount={inbodyTests.length}
-        inbody={<InBodyTab tests={inbodyTests} />}
+        inbody={show.clinical ? <InBodyTab tests={inbodyTests} /> : null}
         chart={
-          <ProgramChart
-            customerId={customer.id}
-            signedDate={signedDateStr}
-            initialWeeks={chartWeekRows}
-            canEdit
-          />
+          show.clinical ? (
+            <ProgramChart
+              customerId={customer.id}
+              signedDate={signedDateStr}
+              initialWeeks={chartWeekRows}
+              canEdit
+            />
+          ) : null
         }
         overview={
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -448,6 +468,7 @@ export default async function CustomerDetailPage({
             existingUpdateCardUrl={existingUpdateCardLink?.url ?? null}
             canRemoveCard={canPerformSensitiveActions}
             canReassign={canPerformSensitiveActions}
+            canSetDefault={show.setDefaultCard}
             otherCustomers={otherCustomers}
             methods={cards.map((m) => ({
               id: m.id,
@@ -577,6 +598,9 @@ export default async function CustomerDetailPage({
             </div>
           </div>
 
+          {/* Plans: subscriptions and payment schedules (not the front desk's). */}
+          {show.plans && (
+          <>
           <div className="card-pad">
             <h3 className="text-sm font-semibold text-slate-900 mb-3">
               Subscriptions
@@ -757,17 +781,21 @@ export default async function CustomerDetailPage({
               </tbody>
             </table>
           </div>
+          </>
+          )}
         </div>
 
         <div className="space-y-6">
-          <CancelRequestCard
-            customerId={customer.id}
-            statusText={cancelRequest ? requestOutcomeText(cancelRequest) : null}
-            undecided={!!cancelRequest && (UNDECIDED as readonly string[]).includes(cancelRequest.status)}
-            canForward={canForwardCancel}
-            isStaff={canPerformSensitiveActions}
-          />
-          {!isProviderRole && (
+          {show.cancelRequest && (
+            <CancelRequestCard
+              customerId={customer.id}
+              statusText={cancelRequest ? requestOutcomeText(cancelRequest) : null}
+              undecided={!!cancelRequest && (UNDECIDED as readonly string[]).includes(cancelRequest.status)}
+              canForward={canForwardCancel}
+              isStaff={canPerformSensitiveActions}
+            />
+          )}
+          {show.assignProviders && (
             <AssignProviders
               customerId={customer.id}
               providers={clinicProviders.map((p) => ({
@@ -820,14 +848,17 @@ export default async function CustomerDetailPage({
               id: m.id,
               label: formatMethodLabel(m),
             }))}
+            canSchedule={show.scheduleCharge}
           />
-          <NewSubscriptionForm
-            customerId={customer.id}
-            methods={cards.map((m) => ({
-              id: m.id,
-              label: formatMethodLabel(m),
-            }))}
-          />
+          {show.plans && (
+            <NewSubscriptionForm
+              customerId={customer.id}
+              methods={cards.map((m) => ({
+                id: m.id,
+                label: formatMethodLabel(m),
+              }))}
+            />
+          )}
           {customerTexts && (
             <CustomerTexts customerId={customer.id} texts={customerTexts.texts} consent={customerTexts.consent} />
           )}

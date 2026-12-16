@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { trackEvent } from "@/components/track";
 
 type Hold = {
   id: string;
@@ -55,6 +56,17 @@ export function HoldsSection({
 
   const ccMethods = methods.filter((m) => m.sourceType === "cc");
 
+  // A card added after the page loaded (the patient had none) arrives with a
+  // refresh; pick it, or the form would send no card and get a 400.
+  useEffect(() => {
+    if (!ccMethods.some((m) => m.id === selectedPm) && ccMethods[0]) setSelectedPm(ccMethods[0].id);
+  }, [ccMethods, selectedPm]);
+
+  // Taps and errors here; placing, capturing and voiding are logged by their
+  // routes (hold.place / hold.capture / hold.void).
+  const track = (what: "open" | "cancel" | "error", detail?: string) =>
+    trackEvent(`ui.holds.${what}`, { target: customerId, detail });
+
   async function placeHold(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
@@ -67,7 +79,9 @@ export function HoldsSection({
     setSaving(false);
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setErr(d.error || "Failed to place hold.");
+      const message = d.error || "Failed to place hold.";
+      setErr(message);
+      track("error", `place: ${message}`);
       return;
     }
     setAdding(false);
@@ -80,7 +94,10 @@ export function HoldsSection({
     const input = window.prompt(
       `Capture amount (leave blank to capture full ${formatMoney(holdAmountCents)}):`,
     );
-    if (input === null) return; // cancelled
+    if (input === null) {
+      track("cancel", "capture");
+      return;
+    }
     const res = await fetch(
       `/api/clinic/customers/${customerId}/holds/${holdId}/capture`,
       {
@@ -91,22 +108,28 @@ export function HoldsSection({
     );
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
-      alert(d.error || "Capture failed.");
+      const message = d.error || "Capture failed.";
+      track("error", `capture: ${message}`);
+      alert(message);
       return;
     }
     router.refresh();
   }
 
   async function voidHold(holdId: string) {
-    if (!confirm("Release this hold? The funds will be returned to the card."))
+    if (!confirm("Release this hold? The funds will be returned to the card.")) {
+      track("cancel", "void");
       return;
+    }
     const res = await fetch(
       `/api/clinic/customers/${customerId}/holds/${holdId}/void`,
       { method: "POST" },
     );
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
-      alert(d.error || "Void failed.");
+      const message = d.error || "Void failed.";
+      track("error", `void: ${message}`);
+      alert(message);
       return;
     }
     router.refresh();
@@ -129,6 +152,7 @@ export function HoldsSection({
           <button
             className="btn-secondary text-xs"
             onClick={() => {
+              track("open");
               setAdding(true);
               setErr(null);
             }}
@@ -187,7 +211,10 @@ export function HoldsSection({
             <button
               type="button"
               className="btn-secondary flex-1 text-xs"
-              onClick={() => setAdding(false)}
+              onClick={() => {
+                track("cancel", "place");
+                setAdding(false);
+              }}
               disabled={saving}
             >
               Cancel

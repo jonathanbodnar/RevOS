@@ -3,8 +3,15 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { trackEvent } from "@/components/track";
+import {
+  CLINIC_ROLE_LABEL,
+  CLINIC_ROLE_SUMMARY,
+  CLINIC_STAFF_ROLES,
+  isClinicStaffRole,
+  type ClinicStaffRole,
+} from "@/lib/roles";
 
-type ClinicRole = "CLINIC_ADMIN" | "PROVIDER";
+type ClinicRole = ClinicStaffRole;
 type Membership = { clinicId: string; clinicName: string; role: string };
 
 type UserRow = {
@@ -25,16 +32,18 @@ type UserRow = {
   implementorId: string | null;
 };
 
-const CLINIC_ROLES: { value: ClinicRole; label: string }[] = [
-  { value: "CLINIC_ADMIN", label: "Clinic admin" },
-  { value: "PROVIDER", label: "Provider" },
-];
+// The roles a person holds at a clinic (home or "Also works at").
+const CLINIC_ROLES: { value: ClinicRole; label: string }[] = CLINIC_STAFF_ROLES.map((value) => ({
+  value,
+  label: CLINIC_ROLE_LABEL[value],
+}));
 const clinicRoleLabel = (role: string) => CLINIC_ROLES.find((r) => r.value === role)?.label ?? role;
-const isClinicRole = (role: string): role is ClinicRole => role === "CLINIC_ADMIN" || role === "PROVIDER";
+const isClinicRole = (role: string): role is ClinicRole => isClinicStaffRole(role);
 
 const ROLES = [
   { value: "CLINIC_ADMIN", label: "Clinic admin" },
   { value: "PROVIDER", label: "Provider" },
+  { value: "FRONT_DESK", label: "Front desk" },
   { value: "BILLING_DEPT", label: "Billing dept" },
   { value: "CALL_AGENT", label: "Call center" },
   { value: "IMPLEMENTOR", label: "Implementor" },
@@ -67,7 +76,7 @@ export function UsersClient({
   const [editingFlash, setEditingFlash] = useState<{ id: string; clinicIds: string[]; implementorId: string } | null>(null);
   const [editingClinics, setEditingClinics] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const needsClinic = form.role === "CLINIC_ADMIN" || form.role === "PROVIDER";
+  const needsClinic = isClinicRole(form.role);
   const isAgent = form.role === "CALL_AGENT";
   const isImplementor = form.role === "IMPLEMENTOR";
 
@@ -85,11 +94,14 @@ export function UsersClient({
         isCallDirector: isAgent ? form.isCallDirector : undefined,
         implementorId: isImplementor ? form.implementorId || null : undefined,
       }),
-    });
+    }).catch(() => null);
     setBusy(false);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setError(d.error || "Could not create user.");
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Could not create user.";
+      setError(message);
+      // The user itself is logged by the route (user.create).
+      trackEvent("ui.admin_users.error", { target: form.role, detail: message });
       return;
     }
     setForm({ name: "", email: "", password: "", role: "CLINIC_ADMIN", clinicId: "", clinicIds: [], isCallDirector: false, implementorId: "" });
@@ -220,7 +232,10 @@ export function UsersClient({
           <select
             className="input"
             value={form.role}
-            onChange={(e) => setForm({ ...form, role: e.target.value })}
+            onChange={(e) => {
+              trackEvent("ui.admin_users.role", { detail: e.target.value });
+              setForm({ ...form, role: e.target.value });
+            }}
           >
             {ROLES.map((r) => (
               <option key={r.value} value={r.value}>
@@ -228,6 +243,9 @@ export function UsersClient({
               </option>
             ))}
           </select>
+          {isClinicRole(form.role) && (
+            <p className="text-xs text-slate-400 mt-1">{CLINIC_ROLE_SUMMARY[form.role]}.</p>
+          )}
         </div>
         {needsClinic && (
           <div>

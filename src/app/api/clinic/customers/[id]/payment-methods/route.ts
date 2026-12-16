@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
 import { requireClinicApi } from "@/lib/api-guard";
-import { customerScopeWhere } from "@/lib/roles";
+import { customerScopeWhere, isFrontDeskRole } from "@/lib/roles";
 import { payments, PaymentError } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 
@@ -23,7 +23,8 @@ export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
-  const guard = await requireClinicApi();
+  // The front desk too: adding and running cards is their job (src/lib/roles.ts).
+  const guard = await requireClinicApi({ allowFrontDesk: true });
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const { id } = await ctx.params;
@@ -44,7 +45,11 @@ export async function POST(
     const pmCount = await prisma.paymentMethod.count({
       where: { customerId: customer.id, isActive: true },
     });
-    const setDefault = parsed.data.setDefault ?? pmCount === 0;
+    // The first card on file becomes the default. Choosing the default is
+    // not the front desk's (it's the card a no-show fee charges, and "Set
+    // default" is refused to them), so their `setDefault` is ignored.
+    const asked = isFrontDeskRole(session.user.originalRole) ? undefined : parsed.data.setDefault;
+    const setDefault = asked ?? pmCount === 0;
 
     // Read the card back from Fortis: the vault must exist in our location,
     // and its last four / expiry come from Fortis, not the browser.

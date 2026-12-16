@@ -2,24 +2,29 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicAdminApi } from "@/lib/api-guard";
-import { staffAtClinicWhere } from "@/lib/clinic-membership";
+import { roleAtClinic, staffAtClinicWhere } from "@/lib/clinic-membership";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
+import { TEAM_ROLES } from "@/lib/roles";
 
 const Body = z.object({
   name: z.string().min(1).max(120),
   email: z.string().email(),
   password: z.string().min(8).max(128),
+  // Clinic admin (everything at the clinic) or front desk (cards and
+  // one-time charges only). Left out: clinic admin, as before.
+  role: z.enum(TEAM_ROLES).default("CLINIC_ADMIN"),
 });
 
-// Providers never manage the team (requireClinicAdminApi), at any clinic.
+// Providers and the front desk never manage the team (requireClinicAdminApi),
+// at any clinic. The team is the clinic admins and the front desk here.
 export async function GET() {
   const guard = await requireClinicAdminApi();
   if ("error" in guard) return guard.error;
   const { clinicId } = guard;
 
   const members = await prisma.user.findMany({
-    where: staffAtClinicWhere(clinicId, "CLINIC_ADMIN"),
+    where: staffAtClinicWhere(clinicId, TEAM_ROLES),
     orderBy: { createdAt: "asc" },
     select: {
       id: true,
@@ -27,10 +32,18 @@ export async function GET() {
       email: true,
       isActive: true,
       createdAt: true,
+      role: true,
+      clinicId: true,
+      clinicMemberships: { select: { clinicId: true, role: true } },
     },
   });
 
-  return NextResponse.json({ members });
+  return NextResponse.json({
+    members: members.map(({ role, clinicId: home, clinicMemberships, ...m }) => ({
+      ...m,
+      role: roleAtClinic({ role, clinicId: home, clinicMemberships }, clinicId),
+    })),
+  });
 }
 
 export async function POST(req: Request) {
@@ -62,7 +75,7 @@ export async function POST(req: Request) {
       email: parsed.data.email.toLowerCase(),
       passwordHash,
       name: parsed.data.name,
-      role: "CLINIC_ADMIN",
+      role: parsed.data.role,
       clinicId,
     },
     select: {
@@ -71,6 +84,7 @@ export async function POST(req: Request) {
       email: true,
       isActive: true,
       createdAt: true,
+      role: true,
     },
   });
 
@@ -81,7 +95,7 @@ export async function POST(req: Request) {
     action: "team.member.add",
     targetType: "User",
     targetId: member.id,
-    metadata: { email: member.email, name: member.name },
+    metadata: { email: member.email, name: member.name, role: member.role },
   });
 
   return NextResponse.json({ member }, { status: 201 });

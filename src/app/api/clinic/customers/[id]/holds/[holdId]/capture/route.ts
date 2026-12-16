@@ -19,7 +19,8 @@ export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string; holdId: string }> },
 ) {
-  const guard = await requireClinicApi();
+  // The front desk too: adding and running cards is their job (src/lib/roles.ts).
+  const guard = await requireClinicApi({ allowFrontDesk: true });
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
   const denied = denyProvider(session);

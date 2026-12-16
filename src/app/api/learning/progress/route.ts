@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { isFrontDeskRole } from "@/lib/roles";
+import { FRONT_DESK_REFUSED } from "@/lib/api-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +16,10 @@ export async function POST(req: Request) {
   const session = await getSession();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  // Training isn't part of the front desk's workspace (/clinic/learn sends them away too).
+  if (isFrontDeskRole(session.user.originalRole)) {
+    return NextResponse.json({ error: FRONT_DESK_REFUSED }, { status: 403 });
   }
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {

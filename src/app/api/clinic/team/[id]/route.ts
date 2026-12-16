@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireClinicAdminApi } from "@/lib/api-guard";
 import { hashPassword } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
+import { TEAM_ROLES } from "@/lib/roles";
 
 /**
  * A login that also works at other clinics is changed only by a super admin
@@ -25,6 +26,9 @@ const PatchBody = z.object({
   name: z.string().min(1).max(120).optional(),
   email: z.string().email().optional(),
   password: z.string().min(8).max(128).optional(),
+  // Clinic admin ↔ front desk. Takes effect on their next request (the JWT
+  // callback re-reads the role every time).
+  role: z.enum(TEAM_ROLES).optional(),
 });
 
 export async function PATCH(
@@ -47,7 +51,7 @@ export async function PATCH(
   // Find the target user, scoped to this clinic so a clinic admin can
   // only ever edit their own clinic's team members.
   const member = await prisma.user.findFirst({
-    where: { id, clinicId, role: "CLINIC_ADMIN" },
+    where: { id, clinicId, role: { in: [...TEAM_ROLES] } },
   });
   if (!member) {
     return NextResponse.json({ error: "Team member not found" }, { status: 404 });
@@ -55,10 +59,18 @@ export async function PATCH(
   const shared = await sharedLoginError(id);
   if (shared) return shared;
 
+  const newRole =
+    parsed.data.role !== undefined && parsed.data.role !== member.role ? parsed.data.role : null;
+  // Changing your own role could only lock you out of this page.
+  if (newRole && id === session.user.id) {
+    return NextResponse.json({ error: "You can't change your own role." }, { status: 400 });
+  }
+
   const data: {
     name?: string;
     email?: string;
     passwordHash?: string;
+    role?: (typeof TEAM_ROLES)[number];
   } = {};
   if (parsed.data.name !== undefined) data.name = parsed.data.name;
   if (parsed.data.email !== undefined) {
@@ -79,6 +91,7 @@ export async function PATCH(
   if (parsed.data.password !== undefined) {
     data.passwordHash = await hashPassword(parsed.data.password);
   }
+  if (newRole) data.role = newRole;
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ ok: true, member }, { status: 200 });
@@ -93,6 +106,7 @@ export async function PATCH(
       email: true,
       isActive: true,
       createdAt: true,
+      role: true,
     },
   });
 
@@ -109,6 +123,18 @@ export async function PATCH(
       passwordReset: parsed.data.password !== undefined,
     },
   });
+  if (newRole) {
+    // Its own row, so a clinic's audit log shows who gave whom which access.
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: "team.member.role_set",
+      targetType: "User",
+      targetId: id,
+      metadata: { from: member.role, to: newRole },
+    });
+  }
 
   return NextResponse.json({ ok: true, member: updated });
 }
@@ -131,7 +157,7 @@ export async function DELETE(
   }
 
   const member = await prisma.user.findFirst({
-    where: { id, clinicId, role: "CLINIC_ADMIN" },
+    where: { id, clinicId, role: { in: [...TEAM_ROLES] } },
   });
   if (!member) {
     return NextResponse.json({ error: "Team member not found" }, { status: 404 });
@@ -151,7 +177,7 @@ export async function DELETE(
     action: "team.member.remove",
     targetType: "User",
     targetId: id,
-    metadata: { email: member.email, name: member.name },
+    metadata: { email: member.email, name: member.name, role: member.role },
   });
 
   return NextResponse.json({ success: true });

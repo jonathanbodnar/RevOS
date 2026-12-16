@@ -1,13 +1,16 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatMoneyCents } from "@/lib/format";
-import { getSession, isSuperAdmin } from "@/lib/session";
+import { isSuperAdmin, requireAdmin } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
 
 export default async function AdminOverviewPage() {
   // The transactions drill-down lists patient names, so only super admins get
   // the clickable stats — billing sees the same numbers, unlinked.
-  const session = await getSession();
+  // Its own guard: Next renders this page alongside the layout, so without it
+  // anyone else (a provider, the front desk) ran these cross-clinic queries
+  // and logged a view here before the layout's redirect.
+  const session = await requireAdmin();
   const canDrillDown = isSuperAdmin(session);
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const [clinicCount, activePatients, inactivePatients, chargeAgg, activeSubs, failed30d] = await Promise.all([

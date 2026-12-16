@@ -52,6 +52,11 @@ What keeps each clinic's patients to its own staff:
   JWT callback checks the `ClinicMembership` row on every request. A clinic
   they don't work at is refused (`clinic_membership.switch_denied`), and a
   removed membership ends on their next request.
+- Every request, for every role, re-reads the login: a deactivated or deleted
+  user is signed out on their next request (not when their 8-hour session
+  runs out), and if the login can't be read that request is refused rather
+  than trusting the role in the token (the session itself is kept, so a
+  database blip doesn't sign everyone out).
 - Only super admins grant or remove clinics (Admin → Users), and each change
   is audit-logged under the clinic it affects (`clinic_membership.add` /
   `.remove` / `.role_set`, `user.home_clinic.set`), so a clinic's audit log
@@ -59,7 +64,14 @@ What keeps each clinic's patients to its own staff:
   password of, or remove, a login shared with other clinics.
 - Read logging is unchanged: `customer.view` rows carry the clinic the
   patient was opened in (the active clinic), and each switch is logged
-  (`clinic_membership.switch`, from → to).
+  (`clinic_membership.switch`, from → to). `customer.view` also records which
+  version of the page was shown (`metadata.view`: `staff`, `provider` or
+  `front_desk`).
+- The front desk (`FRONT_DESK`) gets only what taking a payment needs: a
+  patient's name and contact, cards, holds and transactions. Their patient
+  page doesn't load notes, the program chart, InBody scans, texts, plans or
+  cancel requests at all, and every route that reads or writes those refuses
+  them ([`auth-and-tenancy.md`](./auth-and-tenancy.md#the-front-desk)).
 - Tests: `src/lib/clinic-membership.test.ts`.
 
 ## 1. Configuration (env vars)

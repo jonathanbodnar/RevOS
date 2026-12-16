@@ -18,6 +18,13 @@ Prisma enum `Role`:
   that clinic's workspace, plus any clinics they also work at (below).
 - **`PROVIDER`** — a home clinic, only their assigned patients there
   (`src/lib/roles.ts`), plus any clinics they also work at (below).
+- **`FRONT_DESK`** — a home clinic (plus any clinics they also work at), to
+  take payment: every patient there, add a card, a one-time charge (today
+  only), holds (place, capture, void), the save-card link, the patient's
+  transactions. No refunds, plans (subscriptions, payment schedules), payment
+  links, notes / program chart / InBody, team, settings, reports or earnings;
+  no call center, flash or admin. Lands on `/clinic/customers`, with a
+  sidebar of Patients only. See [The front desk](#the-front-desk) below.
 - **`BILLING_DEPT`** — cross-clinic reporting and payouts in `/admin`.
 - **`CALL_AGENT`** — the call center. No `clinicId`; works the clinics listed in
   `CallCenterAccess` at `/call-center` and nothing else. See
@@ -29,20 +36,21 @@ Prisma enum `Role`:
 
 Where each role lands after sign-in: `homePathFor()` in `src/lib/roles.ts`
 (super admin and billing → `/admin`, call center → `/call-center`,
-implementors → `/flash`, others → `/clinic`). `requireClinicContext` sends roles without a clinic to their own home
+implementors → `/flash`, front desk → `/clinic/customers`, others → `/clinic`). `requireClinicContext` sends roles without a clinic to their own home
 instead of `/login` (which looped).
 
 ## One login across clinics
 
-A clinic admin or provider who works at several clinics (Amber, a provider at
-several clinics; ops staff who manage several) has ONE login, with a role per
-clinic. Code: `src/lib/clinic-membership.ts`.
+A clinic admin, provider or front desk who works at several clinics (Amber, a
+provider at several clinics; ops staff who manage several) has ONE login, with
+a role per clinic. Code: `src/lib/clinic-membership.ts`.
 
 - **Home clinic.** `User.clinicId` + `User.role` stay the person's home clinic
   and role. Home counts as a membership without a row.
 - **Other clinics.** One `ClinicMembership` row per extra clinic
-  (`@@id([userId, clinicId])`), with the role there: `CLINIC_ADMIN` or
-  `PROVIDER` only (the admin route and a CHECK constraint enforce it). Super
+  (`@@id([userId, clinicId])`), with the role there: `CLINIC_ADMIN`,
+  `PROVIDER` or `FRONT_DESK` only (the admin route and a CHECK constraint
+  enforce it; `prisma/sql/2026-12-front-desk-role.sql` added `FRONT_DESK`). Super
   admins, billing, the call center and implementors never have rows; they
   reach clinics through impersonation, `CallCenterAccess` and `FlashAccess`.
 - **Active clinic.** The session acts in one clinic at a time. The JWT carries
@@ -58,14 +66,23 @@ clinic. Code: `src/lib/clinic-membership.ts`.
   is ignored and logged as `clinic_membership.switch_denied`, and the token
   stays where it was. A granted switch is logged as `clinic_membership.switch`
   (`metadata.from/to/fromRole/toRole`), and the page goes to `/clinic`.
-- **Re-checked on every request.** The JWT callback runs on every session
-  read (each `getServerSession`, and `/api/auth/session`), and for clinic
-  admins and providers it re-reads `User.clinicId`/`role` and the active
-  membership. Removing a membership, changing the role at a clinic, or moving
-  someone's home clinic applies on their next request; if their active
-  membership is gone they land back at home. If the database can't be read
-  the token falls back to the home clinic it carries (fail closed). Cost: one
-  or two indexed lookups per session read, for these two roles only.
+- **Re-checked on every request, for every role.** The JWT callback runs on
+  every session read (each `getServerSession`, and `/api/auth/session`) and
+  calls `refreshLogin`, which re-reads the user: it must still exist and be
+  active, and the token takes the role and home clinic the database has now
+  (a super admin who no longer is one stops impersonating). For clinic staff
+  (admins, providers, the front desk) it also checks the active membership.
+  So deactivating someone signs them out on their next request (routes 401,
+  pages go to `/login`, and `/api/auth/session` clears the cookie); removing
+  a membership, changing a role, or moving someone's home clinic also applies
+  on their next request, and if their active membership is gone they land
+  back at home. If the login or membership can't be read (a database error
+  or timeout), that request gets no session (fail closed: the role the token
+  carries is never used on its own), but the cookie and token are kept
+  (`token.unverified`), so the next request that can read the database works
+  as before: a database blip doesn't log everyone out. Only a positive answer
+  (deactivated or deleted) clears the session. Cost: one or two indexed
+  lookups per session read.
 - **Last clinic.** A granted switch writes `User.lastClinicId`; sign-in starts
   there while they still work there (checked the same way), else at home.
 - **Managing it.** Super admins set a person's clinics in Admin → Users
@@ -76,14 +93,48 @@ clinic. Code: `src/lib/clinic-membership.ts`.
   (`metadata.home` for the home role) and `user.home_clinic.set`, each under
   the clinic it affects. Provider assignments at a clinic are kept when a
   membership is removed; they grant nothing without the membership.
-- **Shared logins in a clinic's Team page.** `/clinic/team` lists clinic
-  admins who work there from another clinic too, marked "Managed by RevOS".
+- **Shared logins in a clinic's Team page.** `/clinic/team` lists the clinic
+  admins and the front desk, including those who work there from another
+  clinic too, marked "Managed by RevOS".
   A clinic admin can't edit or remove a login that also works at other
   clinics (`/api/clinic/team/[id]` returns 403): a password reset there would
   reach those clinics.
 - **Providers at a clinic** (customer provider picker, assignment check,
   default provider) include provider memberships: `staffAtClinicWhere` and
   `isUsableDefault`.
+
+## The front desk
+
+`FRONT_DESK` (Lisa, December 2026): one person on a clinic's team who adds a
+patient's card and runs it, without clinic admin powers.
+
+- **Routes.** `requireClinicApi()` refuses the front desk (403) unless the
+  route opts in with `requireClinicApi({ allowFrontDesk: true })`. Eight
+  handlers do: `POST /api/clinic/customers/[id]/intention` and
+  `/payment-methods` (add a card), `/charges` (one-time charge; a future
+  `scheduledDate` is refused, since that is a payment schedule), `/holds`,
+  `/holds/[holdId]/capture` and `/void`, and `POST` / `DELETE`
+  `/save-card-link`. Everything else under `/api/clinic` refuses them, and so
+  will any route added later that doesn't opt in.
+  `src/lib/front-desk-routes.test.ts` walks every clinic route on disk and
+  checks this, plus admin, call center, flash and schedule routes.
+- **Pages.** `requireClinicContext()` sends the front desk to
+  `/clinic/customers` unless the page passes `{ allowFrontDesk: true }`: only
+  the `/clinic` layout, the patient list and a patient's page do. The list has
+  no "+ Add customer" and no CSV export. A patient's page has saved cards,
+  "+ Add card", the save-card link, holds, transactions and the one-time
+  charge (no date); no Notes / Program chart / InBody tabs, plans, cancel
+  request, provider picker, texts, "Set default" or refunds, and the page
+  doesn't load that data (`patientPageParts` in `src/lib/roles.ts`). No
+  training assistant (`/api/chat` and `/api/learning/progress` refuse them).
+- **Patients.** All patients at their active clinic, like a clinic admin
+  (`customerScopeWhere`).
+- **Who gives it.** Clinic admins on `/clinic/team` (add a member as Clinic
+  admin or Front desk; change a member's role, not their own), audited as
+  `team.member.add` (`metadata.role`) and `team.member.role_set`
+  (`metadata.from/to`). Super admins in Admin → Users (create, or set the
+  home / "Also works at" role), audited as `user.create` and
+  `clinic_membership.role_set` / `.add`.
 
 ## Session shape
 
@@ -129,8 +180,8 @@ stateDiagram-v2
 | `getSession()` | Raw session (may be null). |
 | `requireSession()` | Redirects to `/login` if unauthenticated. |
 | `requireSuperAdmin()` | Requires `originalRole === "SUPER_ADMIN"`, else redirect `/`. Used by `/admin` layout. |
-| `requireClinicContext()` | Requires an `effectiveClinicId`; returns `{session, clinicId}` (the active clinic). Super admin with no impersonation → redirect `/admin`. Used by `/clinic` layout. |
-| `requireClinicAdminContext()` | `requireClinicContext` minus providers (role at the active clinic) → redirect `/clinic`. Billing/admin pages inside a clinic. |
+| `requireClinicContext(opts?)` | Requires an `effectiveClinicId` and a clinic role (super admin, clinic admin, provider, front desk); returns `{session, clinicId}` (the active clinic). Super admin with no impersonation → redirect `/admin`; other roles → their home. The front desk → `/clinic/customers` unless `{ allowFrontDesk: true }`. |
+| `requireClinicAdminContext()` | Allow-list: clinic admins and super admins in a clinic. Providers → `/clinic`, the front desk → `/clinic/customers`. Billing/admin pages inside a clinic. |
 | `isSuperAdmin(session)` | Boolean helper. |
 
 ### Route handlers (`src/lib/api-guard.ts`) — return a `NextResponse` on failure
@@ -140,8 +191,8 @@ resolved context.
 
 | Guard | Requires | Returns |
 | --- | --- | --- |
-| `requireClinicApi()` | Auth + an `effectiveClinicId`. | `{session, clinicId}` \| 401/400. |
-| `requireClinicAdminApi()` | `requireClinicApi` minus providers (role at the active clinic). Team, clinic logo, clinic-wide payment links. | `{session, clinicId}` \| 401/400/403. |
+| `requireClinicApi(opts?)` | Auth + an `effectiveClinicId` + a clinic role (`hasClinicWorkspace`). The front desk only with `{ allowFrontDesk: true }`. | `{session, clinicId}` \| 401/400/403. |
+| `requireClinicAdminApi()` | Allow-list: clinic admins and super admins in a clinic (`canAdministerClinic`). Team, settings, clinic logo, clinic-wide payment links, API keys, earnings. | `{session, clinicId}` \| 401/400/403. |
 | `requireSuperAdminApi()` | Auth + `originalRole === SUPER_ADMIN`. | `{session}` \| 401/403. |
 | `requireSuperAdminClinicApi()` | Clinic context **and** super admin. | `{session, clinicId}` \| 401/403. Used for sensitive clinic ops. |
 

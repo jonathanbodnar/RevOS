@@ -26,6 +26,11 @@ enum Role {
   // Implementor (sales staff who run consults at clinics): fills in the Daily
   // Flash Report at /flash for the clinics listed in FlashAccess. Nothing else.
   IMPLEMENTOR
+  // Front desk: all of their clinic's patients, only to take payment. Adds a
+  // card, charges it once, holds / captures / voids, sends the save-card link,
+  // sees the patient's transactions. No refunds, plans, payment links, notes,
+  // team, settings, reports or earnings (src/lib/roles.ts).
+  FRONT_DESK
 }
 
 model User {
@@ -69,8 +74,8 @@ model User {
   implementorId String?
   implementor   Implementor?  @relation(fields: [implementorId], references: [id], onDelete: SetNull)
 
-  // CLINIC_ADMIN / PROVIDER who also work at other clinics: one row per extra
-  // clinic, with their role there. clinicId + role above stay the HOME clinic
+  // CLINIC_ADMIN / PROVIDER / FRONT_DESK who also work at other clinics: one
+  // row per extra clinic, with their role there. clinicId + role above stay the HOME clinic
   // and role, which counts as a membership without a row.
   clinicMemberships ClinicMembership[]
   // The clinic they last switched to; sign-in starts there while they still
@@ -1465,15 +1470,16 @@ model SmsConsent {
 // See docs/auth-and-tenancy.md and src/lib/clinic-membership.ts.
 // ============================================================================
 
-/// A clinic a CLINIC_ADMIN or PROVIDER works at besides their home clinic
-/// (User.clinicId), with their role there. Super admins, billing, the call
-/// center and implementors never have rows here.
+/// A clinic a CLINIC_ADMIN, PROVIDER or FRONT_DESK works at besides their home
+/// clinic (User.clinicId), with their role there. Super admins, billing, the
+/// call center and implementors never have rows here.
 model ClinicMembership {
   userId      String
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   clinicId    String
   clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
-  /// CLINIC_ADMIN or PROVIDER only (the admin route and a CHECK constraint enforce it).
+  /// CLINIC_ADMIN, PROVIDER or FRONT_DESK only (the admin route and a CHECK
+  /// constraint enforce it).
   role        Role
   createdAt   DateTime @default(now())
   /// The super admin who added it.

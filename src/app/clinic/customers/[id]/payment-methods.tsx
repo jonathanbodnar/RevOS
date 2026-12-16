@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { AddCardModal } from "./add-card-modal";
 import { CopyButton } from "@/components/copy-button";
+import { trackEvent } from "@/components/track";
 
 type MethodView = {
   id: string;
@@ -23,6 +24,7 @@ export function PaymentMethods({
   existingUpdateCardUrl,
   canRemoveCard = false,
   canReassign = false,
+  canSetDefault = true,
   otherCustomers = [],
 }: {
   customerId: string;
@@ -30,6 +32,8 @@ export function PaymentMethods({
   existingUpdateCardUrl: string | null;
   canRemoveCard?: boolean;
   canReassign?: boolean;
+  /** "Set default" (not the front desk: the route refuses them). */
+  canSetDefault?: boolean;
   otherCustomers?: { id: string; label: string }[];
 }) {
   const router = useRouter();
@@ -55,7 +59,9 @@ export function PaymentMethods({
     setLinkLoading(false);
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setLinkError(d.error || "Failed to create link.");
+      const message = d.error || "Failed to create link.";
+      setLinkError(message);
+      trackEvent("ui.card_link.error", { target: customerId, detail: `create: ${message}` });
       return;
     }
     const d = (await res.json()) as { url: string };
@@ -67,22 +73,27 @@ export function PaymentMethods({
       !confirm(
         "Generate a new update-card link? The previous link will stop working.",
       )
-    )
+    ) {
+      trackEvent("ui.card_link.cancel", { target: customerId });
       return;
+    }
     setLinkLoading(true);
     setLinkError(null);
     // DELETE invalidates the existing open link, then POST mints a fresh one.
-    await fetch(`/api/clinic/customers/${customerId}/save-card-link`, {
+    // If the old link couldn't be turned off, stop: a POST would hand back
+    // that same link, which would look like a new one.
+    const off = await fetch(`/api/clinic/customers/${customerId}/save-card-link`, {
       method: "DELETE",
-    });
-    const res = await fetch(
-      `/api/clinic/customers/${customerId}/save-card-link`,
-      { method: "POST" },
-    );
+    }).catch(() => null);
+    const res = off?.ok
+      ? await fetch(`/api/clinic/customers/${customerId}/save-card-link`, { method: "POST" }).catch(() => null)
+      : off;
     setLinkLoading(false);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setLinkError(d.error || "Failed to regenerate link.");
+    if (!res?.ok) {
+      const d = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+      const message = d?.error || "Failed to regenerate link.";
+      setLinkError(message);
+      trackEvent("ui.card_link.error", { target: customerId, detail: `regenerate: ${message}` });
       return;
     }
     const d = (await res.json()) as { url: string };
@@ -128,7 +139,10 @@ export function PaymentMethods({
         <div className="flex gap-2">
           <button
             className="btn-primary"
-            onClick={() => setAdding(true)}
+            onClick={() => {
+              trackEvent("ui.add_card.open", { target: customerId });
+              setAdding(true);
+            }}
           >
             + Add card
           </button>
@@ -167,7 +181,7 @@ export function PaymentMethods({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {!m.isDefault && (
+                {canSetDefault && !m.isDefault && (
                   <button
                     className="btn-ghost text-xs px-2 py-1"
                     disabled={pending || settingDefaultId === m.id}
@@ -244,7 +258,10 @@ export function PaymentMethods({
               value={updateCardUrl}
               className="flex-1 bg-transparent font-mono text-xs text-slate-700 outline-none truncate"
             />
-            <CopyButton value={updateCardUrl} />
+            <CopyButton
+              value={updateCardUrl}
+              onCopied={() => trackEvent("ui.card_link.copy", { target: customerId })}
+            />
           </div>
         )}
       </div>
@@ -252,7 +269,10 @@ export function PaymentMethods({
       {adding && (
         <AddCardModal
           customerId={customerId}
-          onClose={() => setAdding(false)}
+          onClose={() => {
+            trackEvent("ui.add_card.close", { target: customerId });
+            setAdding(false);
+          }}
           onSaved={() => {
             setAdding(false);
             startTransition(() => router.refresh());
