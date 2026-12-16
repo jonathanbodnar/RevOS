@@ -134,7 +134,7 @@ export type LPCharge = {
   paymentMethod: "cc" | "ach";
   customerId: number;
   paymentMethodId: number;
-  fortisTransactionId?: string;
+  fortisTransactionId?: string | null;
   description?: string;
   createdAt?: string;
 };
@@ -164,6 +164,10 @@ export type LPPaymentScheduleItem = {
   amount: number;
   date: string;
   status: "pending" | "paid" | "failed" | "cancelled";
+  /** LunarPay's charge id for a processed payment (RevOS's Charge.lunarpayChargeId). */
+  transactionId?: string | null;
+  /** The Fortis transaction behind it. */
+  fortisTransactionId?: string | null;
 };
 
 export type LPPaymentSchedule = {
@@ -194,6 +198,11 @@ export type LPCheckoutSession = {
 // ---------- Endpoints ----------
 
 export const lunarpay = {
+  /** True when the secret key is set (the API can be called at all). */
+  configured(): boolean {
+    return !!SECRET_KEY;
+  },
+
   // CUSTOMERS
   createCustomer(input: {
     firstName?: string;
@@ -292,6 +301,13 @@ export const lunarpay = {
     return request<{ success: boolean }>(
       "POST",
       `/api/v1/charges/${chargeId}/void`,
+    );
+  },
+  /** One charge, with the Fortis transaction behind it (fortisTransactionId). */
+  getCharge(chargeId: string) {
+    return request<{ data: LPCharge }>(
+      "GET",
+      `/api/v1/charges/${encodeURIComponent(chargeId)}`,
     );
   },
   refundCharge(chargeId: string, amount?: number) {

@@ -36,6 +36,16 @@ down after the Dec 14 LunarPay leak.
 
 While rows remain at LunarPay, its webhook still records what LunarPay charges, but never changes a row that has moved. When nothing is left at LunarPay, remove `src/lib/lunarpay.ts`, the webhook, the reconcilers and the `LUNARPAY_*` variables.
 
+### Before removing LunarPay: backfill Fortis ids (one time)
+
+Refunds, hold captures and voids, and the payment scan use `Charge.fortisTransactionId`. Charges LunarPay recorded usually have only LunarPay's id (`lunarpayChargeId`). The **Backfill Fortis ids** workflow (`.github/workflows/backfill-fortis-ids.yml` → `POST /api/cron/backfill-fortis-ids?dryRun=1|0&limit=N&cursor=…`, `CRON_SECRET`; `src/lib/fortis-id-backfill.ts`) fills them in while LunarPay still answers:
+
+1. For each Charge with a numeric `lunarpayChargeId` and no `fortisTransactionId` (`failed:…` and `recon:…` placeholders and declines are skipped), read LunarPay's `GET /api/v1/charges/{id}` for its `fortisTransactionId`; for an installment without one there, the plan's payment (`GET /api/v1/payment-schedules/{id}`, matched on `transactionId`).
+2. Check it at Fortis (`GET /v1/transactions/{id}`): the same amount as the row, and approved (voided only for a row RevOS shows refunded or voided; auth-only only for an open hold).
+3. Write it only where the row still has none, and only if no other row has that id. Nothing is ever overwritten.
+
+Run it with **dry run** first, then for real; each batch writes one `fortis_backfill.batch` (or `.dry_run`) audit row with counts only. The run prints the rows it couldn't fill and why (`no_fortis_id`, `amount_mismatch`, …); those stay refundable only in the Fortis portal. It's safe to run again: rows already filled no longer match. A 503 means LunarPay or Fortis refused our credentials; nothing after that row was touched, and the run prints the cursor to resume from. **Merge the LunarPay removal only after a real run finishes.**
+
 ## Environment
 
 `FORTIS_DEVELOPER_ID`, `FORTIS_USER_ID`, `FORTIS_USER_API_KEY`, `FORTIS_LOCATION_ID` (required); `FORTIS_PRODUCT_TRANSACTION_ID` (optional; the location default otherwise); `FORTIS_BASE_URL` (sandbox: `https://api.sandbox.fortis.tech/v1`); `NEXT_PUBLIC_FORTIS_ENVIRONMENT` and `NEXT_PUBLIC_FORTIS_ELEMENTS_URL` for the card form.
@@ -48,4 +58,4 @@ While rows remain at LunarPay, its webhook still records what LunarPay charges, 
 
 ## Telemetry
 
-`ui.admin_fortis_move.view` / `.run` / `.error`; `billing.cron` (and `.dry_run`); `billing.subscription.<outcome>` and `billing.installment.<outcome>` per charge; `billing.attempt.resolved_paid`; `fortis_move.link_cards`, `fortis_move.subscription`, `fortis_move.schedule`, `fortis_move.run`, `fortis_move.scan` (each with `.dry_run` where it applies). Ids and counts only.
+`ui.admin_fortis_move.view` / `.run` / `.error`; `billing.cron` (and `.dry_run`); `billing.subscription.<outcome>` and `billing.installment.<outcome>` per charge; `billing.attempt.resolved_paid`; `fortis_move.link_cards`, `fortis_move.subscription`, `fortis_move.schedule`, `fortis_move.run`, `fortis_move.scan` (each with `.dry_run` where it applies); `fortis_backfill.batch` (and `.dry_run`). Ids and counts only.
