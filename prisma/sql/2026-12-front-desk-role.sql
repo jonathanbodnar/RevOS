@@ -16,20 +16,25 @@
 -- So step 1 commits on its own, then step 2 runs as one transaction.
 --
 -- This works however the file is run:
---   - psql -f (each statement on its own): the COMMIT after step 1 only warns
---     "there is no transaction in progress";
+--   - `npx prisma db execute --url <db> --file prisma/sql/2026-12-front-desk-role.sql`;
 --   - pasted into an SQL editor that sends the whole file at once (Supabase):
 --     Postgres runs the statements before the first COMMIT as one implicit
 --     transaction, and that COMMIT commits it, so step 2 sees the new value;
+--   - psql -f (each statement on its own): the COMMIT after step 1 only warns
+--     "there is no transaction in progress";
 --   - psql --single-transaction: the COMMIT ends psql's transaction early,
 --     which is what step 1 needs.
 -- If step 2 fails, nothing in it is applied; step 1 (an unused enum value) is
 -- harmless on its own, and running the file again finishes the job.
 --
--- Checked on a local embedded Postgres: main's schema (with the multi-clinic
--- CHECK constraint) plus this file gives an empty `prisma migrate diff` to this
--- branch's schema.prisma. Prisma doesn't model CHECK constraints, so the diff
--- covers the enum; the constraint is checked by the queries at the end.
+-- Checked on a local embedded Postgres 17 (December 16, 2026), each way above
+-- (psql's two by sending the statements the way it does): main's schema, with
+-- the multi-clinic CHECK constraint, plus this file gives an empty
+-- `prisma migrate diff` to this branch's schema.prisma; a FRONT_DESK
+-- membership saves and a BILLING_DEPT one is still refused; running the file
+-- twice changes nothing; and both steps in one transaction fail with the
+-- error above and apply nothing. Prisma doesn't model CHECK constraints, so
+-- the diff covers the enum; the queries at the end check the constraint.
 
 -- Step 1: the new role.
 ALTER TYPE "Role" ADD VALUE IF NOT EXISTS 'FRONT_DESK';

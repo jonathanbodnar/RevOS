@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { trackEvent } from "@/components/track";
 
@@ -55,6 +55,12 @@ export function HoldsSection({
   const [err, setErr] = useState<string | null>(null);
 
   const ccMethods = methods.filter((m) => m.sourceType === "cc");
+
+  // A card added after the page loaded (the patient had none) arrives with a
+  // refresh; pick it, or the form would send no card and get a 400.
+  useEffect(() => {
+    if (!ccMethods.some((m) => m.id === selectedPm) && ccMethods[0]) setSelectedPm(ccMethods[0].id);
+  }, [ccMethods, selectedPm]);
 
   // Taps and errors here; placing, capturing and voiding are logged by their
   // routes (hold.place / hold.capture / hold.void).

@@ -59,7 +59,14 @@ What keeps each clinic's patients to its own staff:
   password of, or remove, a login shared with other clinics.
 - Read logging is unchanged: `customer.view` rows carry the clinic the
   patient was opened in (the active clinic), and each switch is logged
-  (`clinic_membership.switch`, from → to).
+  (`clinic_membership.switch`, from → to). `customer.view` also records which
+  version of the page was shown (`metadata.view`: `staff`, `provider` or
+  `front_desk`).
+- The front desk (`FRONT_DESK`) gets only what taking a payment needs: a
+  patient's name and contact, cards, holds and transactions. Their patient
+  page doesn't load notes, the program chart, InBody scans, texts, plans or
+  cancel requests at all, and every route that reads or writes those refuses
+  them ([`auth-and-tenancy.md`](./auth-and-tenancy.md#the-front-desk)).
 - Tests: `src/lib/clinic-membership.test.ts`.
 
 ## 1. Configuration (env vars)

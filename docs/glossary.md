@@ -8,6 +8,7 @@ Domain vocabulary used throughout RevOS. See linked docs for detail.
 | **Super admin** | `Role.SUPER_ADMIN`. Global access; can create clinics, run reports, and impersonate any clinic. |
 | **Clinic** | A tenant. Manages its own customers and billing. Has revenue-share config. |
 | **Clinic admin** | `Role.CLINIC_ADMIN`. Scoped to one clinic's workspace. |
+| **Front desk** | `Role.FRONT_DESK`. At their clinic, takes payment: adds a card, a one-time charge, holds, the save-card link. No refunds, plans or settings. See [auth](./auth-and-tenancy.md#the-front-desk). |
 | **Impersonation** | A super admin scoping into a clinic to operate as if a clinic admin; `effectiveClinicId` is set, `originalRole` stays `SUPER_ADMIN`. Audit-logged. See [auth](./auth-and-tenancy.md). |
 | **Customer** | A patient. Belongs to one clinic. No login. Mirrors a LunarPay customer. |
 | **Implementor** | A salesperson credited for closing a down payment; earns `commissionCents`. Attributed via `?implementor=<name>` link tag or manually. An `IMPLEMENTOR` login (linked by `User.implementorId`) fills in the daily flash report. |

@@ -92,7 +92,7 @@ The patient's Notes tab shows clinic notes next to RevOS notes. They're read-onl
 - **Which person:** the CRM's own id when the lead came from that CRM, else the one person there whose phone is the patient's. Never an email alone (families share them), never a search result whose phone doesn't match; two matches → nothing.
 - **Zenoti:** visit notes for the guest (`GET /v1/guests/{id}/notes`).
 - **Mindbody:** the client's formula notes (`GET /client/clientformulanotes`).
-- **How to get them:** "Get notes from Zenoti" on the Notes tab. Anyone who can open the patient can use it; providers only for their assigned patients.
+- **How to get them:** "Get notes from Zenoti" on the Notes tab. Anyone who can open the patient's Notes tab can use it (not the front desk, who has no Notes tab); providers only for their assigned patients.
 - **Aesthetic Record:** it has no API, so its notes come from an export file on the call center's **Sheets** tab.
 - **Storage:** notes are encrypted (`CrmNote.body`) and never added twice.
 

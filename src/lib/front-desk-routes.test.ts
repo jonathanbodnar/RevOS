@@ -21,6 +21,9 @@ import { requireClinicAdminContext, requireClinicContext } from "./session";
 // The real handlers and guards run; the session and the database are mocked.
 
 const nextAuth = createRequire(import.meta.url)("next-auth/next");
+// tsx compiles JSX to React.createElement; some components build JSX when
+// their module loads, so pages are imported with React in scope.
+Reflect.set(globalThis, "React", createRequire(import.meta.url)("react"));
 const here = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(here, "..", "app");
 
@@ -210,10 +213,33 @@ async function outcome(fn: () => Promise<unknown>): Promise<string | null> {
   } catch (e) {
     const digest = (e as { digest?: string }).digest ?? "";
     if (digest.startsWith("NEXT_REDIRECT")) return digest.split(";")[2];
+    if (digest.startsWith("NEXT_HTTP_ERROR_FALLBACK;404")) return "404";
     if (/Unexpected database call/.test((e as Error).message)) return "db";
     throw e;
   }
 }
+
+test("every /admin, /call-center and /flash page turns the front desk away before touching the database", async () => {
+  as("FRONT_DESK");
+  // Next renders a page alongside its layout, so a page that leaves the check
+  // to its layout still runs its queries (and logs a view) for anyone.
+  let n = 0;
+  for (const area of ["admin", "call-center", "flash"]) {
+    const root = path.join(APP, area);
+    for (const file of pageFiles(root).sort()) {
+      const rel = `${area}/${path.relative(root, file).split(path.sep).join("/")}`;
+      const mod = (await import(file).catch((e: Error) => assert.fail(`${rel}: import failed: ${e.message}`))) as {
+        default: (props: unknown) => Promise<unknown>;
+      };
+      const props = { params: Promise.resolve({ id: "x-id", clinicId: "x-clinic" }), searchParams: Promise.resolve({}), children: null };
+      // null: it rendered, i.e. got past any guard.
+      const got = await outcome(() => mod.default(props));
+      assert.ok(got !== null && got !== "db", `${rel}: ${got}`);
+      n++;
+    }
+  }
+  assert.ok(n > 30, `only ${n} pages swept`);
+});
 
 const FRONT_DESK_PAGES = ["layout.tsx", "customers/page.tsx", "customers/[id]/page.tsx"];
 

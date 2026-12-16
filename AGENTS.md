@@ -62,11 +62,14 @@ RevOS/
 
 ## 4. Mental model (the four subsystems)
 
-1. **Tenancy & auth** — `SUPER_ADMIN` vs `CLINIC_ADMIN` / `PROVIDER`. Super
-   admins can *impersonate* a clinic (audit-logged) to operate inside its
-   workspace. A clinic admin or provider who works at several clinics has one
-   login with a role per clinic (`ClinicMembership`); the session acts in one
-   active clinic at a time and every guard uses the role there. See
+1. **Tenancy & auth** — `SUPER_ADMIN` vs `CLINIC_ADMIN` / `PROVIDER` /
+   `FRONT_DESK`. Super admins can *impersonate* a clinic (audit-logged) to
+   operate inside its workspace. Clinic staff who work at several clinics have
+   one login with a role per clinic (`ClinicMembership`); the session acts in
+   one active clinic at a time and every guard uses the role there. The front
+   desk only takes payment (cards, one-time charges, holds); every clinic route
+   and page refuses them unless it opts in (`allowFrontDesk`). Role checks are
+   allow-lists, never "not a provider". See
    [`docs/auth-and-tenancy.md`](./docs/auth-and-tenancy.md).
 2. **Payments** — a thin REST client (`src/lib/lunarpay.ts`) over the single
    LunarPay merchant; Fortis Elements tokenizes cards client-side. Concepts:
@@ -97,6 +100,7 @@ RevOS/
 | `prisma.ts` | Prisma client singleton. |
 | `auth.ts` | NextAuth config; JWT ↔ session shape; impersonation encoding; active clinic + role. |
 | `clinic-membership.ts` | One login across clinics: re-checks the active clinic on every request (`refreshClinicScope`), the switcher's clinic list, providers/admins at a clinic (`staffAtClinicWhere`). |
+| `roles.ts` | Roles, where each lands, who works in a clinic (`hasClinicWorkspace`), clinic admin powers (`canAdministerClinic`), patient scope, the clinic sidebar and the patient page's parts per role. |
 | `session.ts` | Server-component guards: `requireSession` / `requireSuperAdmin` / `requireClinicContext` / `requireClinicAdminContext`. |
 | `api-guard.ts` | Route-handler guards: `requireClinicApi` / `requireClinicAdminApi` / `requireSuperAdminApi` / `requireSuperAdminClinicApi`. |
 | `route-params.ts` | `requireStringParams` — validates `[id]` path params before Prisma queries. |

@@ -50,13 +50,13 @@ erDiagram
 | Model | Purpose | Notable fields |
 | --- | --- | --- |
 | `User` | Login accounts. | `role` (see `Role` below), `passwordHash`, `clinicId?`, `isActive`. `email` unique. For a clinic admin or provider, `clinicId` + `role` are the HOME clinic and role; `lastClinicId?` is the clinic they last switched to (sign-in starts there while they still work there; no FK). |
-| `ClinicMembership` | A clinic a `CLINIC_ADMIN` or `PROVIDER` also works at, besides home: one login across clinics. | `@@id([userId, clinicId])`, `role` (`CLINIC_ADMIN`\|`PROVIDER` only; CHECK constraint), `createdAt`, `createdById?` (the super admin). Cascades with the user and the clinic. See [`auth-and-tenancy.md`](./auth-and-tenancy.md#one-login-across-clinics). |
+| `ClinicMembership` | A clinic a `CLINIC_ADMIN`, `PROVIDER` or `FRONT_DESK` also works at, besides home: one login across clinics. | `@@id([userId, clinicId])`, `role` (`CLINIC_ADMIN`\|`PROVIDER`\|`FRONT_DESK` only; CHECK constraint), `createdAt`, `createdById?` (the super admin). Cascades with the user and the clinic. See [`auth-and-tenancy.md`](./auth-and-tenancy.md#one-login-across-clinics). |
 | `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500); `defaultProviderId?` → the `PROVIDER` every new patient is assigned to (`src/lib/default-provider.ts`). |
 | `Implementor` | Sales rep for attribution. | `name`, `commissionCents` (def 14000), `isActive`. |
 | `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (unique, cached), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
 
 `Role` is a Prisma enum: `SUPER_ADMIN`, `CLINIC_ADMIN`, `PROVIDER`,
-`BILLING_DEPT`, `CALL_AGENT`, `IMPLEMENTOR` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
+`BILLING_DEPT`, `CALL_AGENT`, `IMPLEMENTOR`, `FRONT_DESK` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
 `User.implementorId` links an `IMPLEMENTOR` login to its `Implementor`
 (commission) record.
 

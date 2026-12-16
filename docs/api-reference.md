@@ -5,7 +5,7 @@ Every route in the app, grouped by area. Guards are defined in
 
 Guard legend:
 - **Super admin** = inline `getSession()` + `originalRole === "SUPER_ADMIN"` check.
-- **`requireSuperAdminApi`** / **`requireSuperAdminClinicApi`** / **`requireClinicApi`** / **`requireClinicAdminApi`** = the `api-guard.ts` helpers. Clinic guards scope by the session's active clinic and check the role there ([one login across clinics](./auth-and-tenancy.md#one-login-across-clinics)).
+- **`requireSuperAdminApi`** / **`requireSuperAdminClinicApi`** / **`requireClinicApi`** / **`requireClinicAdminApi`** = the `api-guard.ts` helpers. Clinic guards scope by the session's active clinic and check the role there ([one login across clinics](./auth-and-tenancy.md#one-login-across-clinics)). `requireClinicApi` refuses the front desk (`FRONT_DESK`) unless a route passes `{ allowFrontDesk }`; only the eight payment handlers marked so below do ([the front desk](./auth-and-tenancy.md#the-front-desk)).
 - **Token (public)** = no session; access is gated by an unguessable `[token]` in the URL.
 - **Open** = no session and no token; input is validated and rate-limited per IP.
 - **Secret** = shared-secret / signature check (cron / webhooks).
@@ -47,16 +47,16 @@ Guard legend:
 | Path | Purpose |
 | --- | --- |
 | `/clinic` | Clinic overview. |
-| `/clinic/customers` | Customer list. |
-| `/clinic/customers/new` | Create a customer. |
-| `/clinic/customers/[id]` | Customer detail: payment methods, charges, subs, schedules, holds, InBody, care credits, merge, edit. Tabs: Overview, Notes (dated feed), Program chart, InBody; `?tab=notes\|chart\|inbody` opens one directly. |
+| `/clinic/customers` | Customer list. The front desk's home (all patients; no "+ Add customer" or CSV for them). |
+| `/clinic/customers/new` | Create a customer (not the front desk). |
+| `/clinic/customers/[id]` | Customer detail: payment methods, charges, subs, schedules, holds, InBody, care credits, merge, edit. Tabs: Overview, Notes (dated feed), Program chart, InBody; `?tab=notes\|chart\|inbody` opens one directly. The front desk gets cards, holds, transactions and the one-time charge only, no tabs (`patientPageParts`). |
 | `/clinic/leaderboard` | Patients ranked by InBody improvement, first scan to latest (`?metric=`, `?showInactive=1`). Clinic admins + impersonating super admins; providers are redirected. See [`inbody.md`](./inbody.md#leaderboard). |
 | `/clinic/charges` | All transactions for the clinic. |
 | `/clinic/subscriptions` | All subscriptions. |
 | `/clinic/installments` | All payment schedules (installment plans). |
 | `/clinic/invoices` | Payment links (invoices) list + create. |
 | `/clinic/invoices/[id]` | Payment link detail. |
-| `/clinic/team` | Clinic team (clinic-admin users) management. Lists admins who work here from another clinic too ("Managed by RevOS"; not editable here). Clinic admins only (`requireClinicAdminContext`). |
+| `/clinic/team` | Clinic team: clinic admins and the front desk, each with their role (add, edit, change role, remove). Lists those who work here from another clinic too ("Managed by RevOS"; not editable here). Clinic admins only (`requireClinicAdminContext`). |
 | `/clinic/settings` | Clinic settings (logo, contact info). |
 | `/clinic/earnings` | Live earnings: share, implementor fees, Automations, payouts, invoices, balance, every line (clinic admins). |
 | `/clinic/api` | The clinic API's keys (make, revoke) and its docs (clinic admins). |
@@ -122,25 +122,25 @@ Guard legend:
 ### `clinic/*` — clinic workspace
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/clinic/customers` | `requireClinicApi` | Create a customer. |
+| POST | `/api/clinic/customers` | `requireClinicApi` (not the front desk) | Create a customer. |
 | PATCH / DELETE | `/api/clinic/customers/[id]` | `requireSuperAdminClinicApi` | Edit / delete a customer (delete refused while settled payouts or paid payroll include them). |
 | POST / DELETE | `/api/clinic/customers/[id]/outside-payments[/opId]` | `requireSuperAdminClinicApi` | Log / remove a sale paid at the clinic (cash, Cherry, PatientNow, other). |
 | POST / DELETE | `/api/clinic/api-keys[/id]` | `requireClinicAdminApi` | Make (key shown once) / revoke a clinic API key. |
 | GET | `/api/clinic/earnings/csv?p=` | `requireClinicAdminApi` | The clinic's earnings lines as CSV. |
 | GET | `/api/v1/clinic/earnings\|payments\|subscriptions\|payouts\|invoices` | Clinic API key (`Bearer`) | The read-only clinic API ([`payouts.md`](./payouts.md)). |
 | POST | `/api/clinic/customers/[id]/merge` | `requireSuperAdminClinicApi` | Merge two customer records. |
-| POST | `/api/clinic/customers/[id]/intention` | `requireClinicApi` | Mint a Fortis tokenization intention (in-admin add card). |
-| POST | `/api/clinic/customers/[id]/payment-methods` | `requireClinicApi` | Save a tokenized payment method. |
-| PATCH | `/api/clinic/customers/[id]/payment-methods/[pmId]` | `requireClinicApi` | Set default / update a method. |
+| POST | `/api/clinic/customers/[id]/intention` | `requireClinicApi({ allowFrontDesk })` | Mint a Fortis tokenization intention (in-admin add card). |
+| POST | `/api/clinic/customers/[id]/payment-methods` | `requireClinicApi({ allowFrontDesk })` | Save a tokenized payment method. |
+| PATCH | `/api/clinic/customers/[id]/payment-methods/[pmId]` | `requireClinicApi` (not the front desk) | Set default / update a method. |
 | DELETE | `/api/clinic/customers/[id]/payment-methods/[pmId]` | `requireSuperAdminClinicApi` | Remove a payment method. |
 | POST | `/api/clinic/customers/[id]/payment-methods/[pmId]/reassign` | `requireSuperAdminClinicApi` | Reassign a card to another customer profile. |
-| POST | `/api/clinic/customers/[id]/charges` | `requireClinicApi` | One-time charge. |
-| POST | `/api/clinic/customers/[id]/subscriptions` | `requireClinicApi` | Create a subscription. |
-| POST | `/api/clinic/customers/[id]/holds` | `requireClinicApi` | Create an auth hold. |
-| POST | `/api/clinic/customers/[id]/holds/[holdId]/capture` | `requireClinicApi` | Capture a hold. |
-| POST | `/api/clinic/customers/[id]/holds/[holdId]/void` | `requireClinicApi` | Void a hold. |
-| POST | `/api/clinic/customers/[id]/invoices` | `requireClinicApi` | Generate a payment link for the customer. |
-| POST / DELETE | `/api/clinic/customers/[id]/save-card-link` | `requireClinicApi` | Create / disable a save-card link. |
+| POST | `/api/clinic/customers/[id]/charges` | `requireClinicApi({ allowFrontDesk })` + `denyProvider` | One-time charge. A future `scheduledDate` (a one-payment plan) is 403 for the front desk. |
+| POST | `/api/clinic/customers/[id]/subscriptions` | `requireClinicApi` (not the front desk) + `denyProvider` | Create a subscription. |
+| POST | `/api/clinic/customers/[id]/holds` | `requireClinicApi({ allowFrontDesk })` + `denyProvider` | Create an auth hold. |
+| POST | `/api/clinic/customers/[id]/holds/[holdId]/capture` | `requireClinicApi({ allowFrontDesk })` + `denyProvider` | Capture a hold. |
+| POST | `/api/clinic/customers/[id]/holds/[holdId]/void` | `requireClinicApi({ allowFrontDesk })` + `denyProvider` | Void a hold. |
+| POST | `/api/clinic/customers/[id]/invoices` | `requireClinicApi` (not the front desk) | Generate a payment link for the customer. |
+| POST / DELETE | `/api/clinic/customers/[id]/save-card-link` | `requireClinicApi({ allowFrontDesk })` | Create / disable a save-card link. |
 | POST | `/api/clinic/customers/[id]/notes` | `requireClinicApi` + `customerScopeWhere` | Add a note to the patient's Notes feed (encrypted; audit logs no text). |
 | DELETE | `/api/clinic/customers/[id]/notes/[noteId]` | `requireClinicApi` + `customerScopeWhere`; author or super admin | Remove a note from the feed (soft delete). |
 | POST | `/api/clinic/customers/[id]/care-credits` | `requireSuperAdminClinicApi` | Log a care-credit payment. |
@@ -154,9 +154,9 @@ Guard legend:
 | POST | `/api/clinic/schedules/[id]/reschedule` | `requireSuperAdminClinicApi` | Reschedule a schedule. |
 | POST | `/api/clinic/payment-links` | `requireClinicAdminApi` | Create a reusable payment link. |
 | DELETE | `/api/clinic/payment-links/[id]` | `requireClinicAdminApi` | Disable a payment link. |
-| GET / POST | `/api/clinic/team` | `requireClinicAdminApi` | List / add clinic team members (list includes admins who work here through a membership). |
-| PATCH / DELETE | `/api/clinic/team/[id]` | `requireClinicAdminApi` | Update / remove a team member whose home is this clinic; 403 for a login that also works at other clinics. |
-| PATCH | `/api/clinic/settings` | Clinic-scoped (`getSession`) | Update clinic settings. |
+| GET / POST | `/api/clinic/team` | `requireClinicAdminApi` | List / add clinic team members: `role` `CLINIC_ADMIN` (default) or `FRONT_DESK` (list includes those who work here through a membership, with their role here). Audit `team.member.add` (`metadata.role`). |
+| PATCH / DELETE | `/api/clinic/team/[id]` | `requireClinicAdminApi` | Update (name, email, password, `role`: clinic admin ↔ front desk, never your own) / remove a team member whose home is this clinic; 403 for a login that also works at other clinics. Audit `team.member.update`, `team.member.role_set` (`metadata.from/to`), `team.member.remove`. |
+| PATCH | `/api/clinic/settings` | `requireClinicAdminApi` | Update clinic settings. |
 | POST / DELETE | `/api/clinic/settings/logo` | `requireClinicAdminApi` | Upload / remove clinic logo. |
 
 ### `call-center/*` — call center (`SUPER_ADMIN` or `CALL_AGENT` with that clinic)
@@ -185,7 +185,7 @@ Guard: `clinicRoute()` (`src/lib/call-center/route-helpers.ts`) → 401 signed o
 | GET, POST | `/api/call-center/admin/numbers` | Super admin: search numbers / buy or attach one for a clinic. |
 | DELETE | `/api/call-center/admin/numbers/[id]` | Super admin: take a number off a clinic (stays in Telnyx). |
 | PUT | `/api/admin/users/[id]/call-center` | Super admin: set a call center user's clinics, and `isCallDirector`. |
-| PUT | `/api/admin/users/[id]/clinics` | Super admin: a clinic admin's or provider's home clinic and role, and the clinics they also work at with a role at each (`ClinicMembership`). Moving the home clinic needs `keepOldHome`. Audit: `clinic_membership.add` / `.remove` / `.role_set`, `user.home_clinic.set`. |
+| PUT | `/api/admin/users/[id]/clinics` | Super admin: a clinic admin's, provider's or front desk's home clinic and role, and the clinics they also work at with a role at each (`ClinicMembership`). Moving the home clinic needs `keepOldHome`. Audit: `clinic_membership.add` / `.remove` / `.role_set`, `user.home_clinic.set`. |
 | GET | `/api/call-center/team` | Directors: the Team report (`?day=YYYY-MM-DD`, default the last work day) plus its Slack text. |
 | GET, PUT | `/api/call-center/goals` | Directors: a month's goals for their clinics (`?month=YYYY-MM`) / save them and the daily caller goals (audited). |
 | POST | `/api/call-center/events` | Call-center users: record a whitelisted tap or error (copy buttons, desk errors, the sheet sync card, the texting script and consent box, texting page errors). |
@@ -220,7 +220,7 @@ implementor isn't on. Page: `/flash?clinic=<id>&day=YYYY-MM-DD` (guard
 | POST | `/api/public/save-card/[token]/intention` | Token | Mint a tokenization intention for save-card. |
 | POST | `/api/public/sms-consent` | Open, 5 per IP per 10 min | Record a yes or no from `/text-reminders` as an `sms_consent.*` AuditLog row; set `SmsConsent` and send the opt-in confirmation. |
 | POST | `/api/public/events` | Open, whitelisted events, 60 per IP per min | Taps and errors on the public pages (`ui.*` AuditLog rows). |
-| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows with the session's active clinic, `src/components/track.ts`), incl. `ui.clinic_switcher.open/dismiss/error` and `ui.admin_user_clinics.open/cancel/error`. |
+| POST | `/api/events` | Signed in, whitelisted events, 120 per user per min | Taps, opens and errors on signed-in pages (`ui.*` AuditLog rows with the session's active clinic, `src/components/track.ts`), incl. `ui.clinic_switcher.open/dismiss/error`, `ui.admin_user_clinics.open/cancel/error`, and the patient page's payment tools and the Team page: `ui.add_card.open/close/error`, `ui.card_link.copy/cancel/error`, `ui.charge_form.error`, `ui.holds.open/cancel/error`, `ui.clinic_team.open/cancel/role/error`, `ui.admin_users.role/error`. |
 
 ### `sheet-sync/v1/*` — the clinic's Google Sheet (`Bearer` sync key)
 See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off key; 120 requests per key per 10 min.
