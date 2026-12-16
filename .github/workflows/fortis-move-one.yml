@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       id:
-        description: "RevOS subscription or payment schedule id (c...)"
+        description: "RevOS subscription or payment schedule id (c...), or the LunarPay subscription number for lunarpay_cancel"
         required: true
         type: string
       kind:
         description: "subscription or schedule"
         required: true
         type: choice
-        options: [subscription, schedule]
+        options: [subscription, schedule, lunarpay_cancel]
         default: subscription
       dry_run:
         description: "Only check it (no move)"
@@ -49,6 +49,12 @@ jobs:
           CARD: ${{ inputs.card }}
         run: |
           set -euo pipefail
+          if [ "$KIND" = "lunarpay_cancel" ]; then
+            case "$ID" in *[!0-9]*|"") echo "not a LunarPay subscription number"; exit 1 ;; esac
+            resp=$(curl -sS --max-time 90 -X POST -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              "https://revosportal.com/api/cron/fortis-move-one?kind=lunarpay_cancel&lpId=${ID}")
+            echo "$resp"; echo "$resp" | grep -q '"ok":true'; exit 0
+          fi
           case "$ID" in c*) ;; *) echo "not an id"; exit 1 ;; esac
           q="id=${ID}&kind=${KIND}"
           if [ "$DRY" = "true" ]; then q="${q}&dryRun=1"; fi

@@ -67,7 +67,7 @@ test("a payment plan with an installment LunarPay never ran moves only with past
 
 test("the list: what LunarPay still bills, plus anything active at LunarPay with no RevOS row", async () => {
   mock.method(prisma.subscription, "findMany", async (a: { where: Record<string, unknown> }) =>
-    "processor" in a.where ? [{ id: "cmr0wa9xu002cbuaa2hk8eg2v", lunarpaySubscriptionId: 212, nextPaymentOn: new Date("2026-12-17T00:00:00Z") }] : [{ lunarpaySubscriptionId: 212 }]);
+    "processor" in a.where ? [{ id: "cmr0wa9xu002cbuaa2hk8eg2v", lunarpaySubscriptionId: 212, nextPaymentOn: new Date("2026-12-17T00:00:00Z") }] : [{ lunarpaySubscriptionId: 212, processor: "lunarpay", status: "active" }]);
   mock.method(prisma.paymentSchedule, "findMany", async (a: { where: Record<string, unknown> }) => ("processor" in a.where ? [] : []));
   mock.method(lunarpay, "listSubscriptions", async () => ({ data: [{ id: 212 }, { id: 999 }], pagination: { page: 1, pages: 1, total: 2 } }));
   mock.method(lunarpay, "listSchedules", async () => ({ data: [{ id: 77 }], pagination: { page: 1, pages: 1, total: 1 } }));
@@ -77,4 +77,31 @@ test("the list: what LunarPay still bills, plus anything active at LunarPay with
   const body = await res.json();
   assert.deepEqual(body.subscriptions, [{ id: "cmr0wa9xu002cbuaa2hk8eg2v", next: "2026-12-17" }]);
   assert.deepEqual(body.lunarpayOnly, { subscriptions: [999], schedules: [77] });
+  assert.deepEqual(body.lunarpayStillBilling, []);
+});
+
+test("cancel a LunarPay-only subscription: refused when RevOS has a row; cancelled and confirmed otherwise", async () => {
+  const count = mock.method(prisma.subscription, "count", async () => 1);
+  let res = await call("?kind=lunarpay_cancel&lpId=466");
+  assert.equal((await res.json()).result.outcome, "not_lunarpay_only");
+  count.mock.mockImplementation(async () => 0);
+  let state = "active";
+  const cancel = mock.method(lunarpay, "cancelSubscription", async () => { state = "cancelled"; return { success: true, status: "cancelled" }; });
+  mock.method(lunarpay, "getSubscription", async () => ({ data: { id: 466, status: state } }));
+  res = await call("?kind=lunarpay_cancel&lpId=466");
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).result, { lpId: 466, outcome: "cancelled" });
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal((await call("?kind=lunarpay_cancel&lpId=abc")).status, 400);
+});
+
+test("the list flags a subscription LunarPay still bills that RevOS shows cancelled or already moved", async () => {
+  mock.method(prisma.subscription, "findMany", async (a: { where: Record<string, unknown> }) =>
+    "processor" in a.where ? [] : [{ lunarpaySubscriptionId: 300, processor: "lunarpay", status: "cancelled" }, { lunarpaySubscriptionId: 301, processor: "fortis", status: "active" }]);
+  mock.method(prisma.paymentSchedule, "findMany", async () => []);
+  mock.method(lunarpay, "listSubscriptions", async () => ({ data: [{ id: 300 }, { id: 301 }], pagination: { page: 1, pages: 1, total: 2 } }));
+  mock.method(lunarpay, "listSchedules", async () => ({ data: [], pagination: { page: 1, pages: 1, total: 0 } }));
+  const { GET } = await import("../app/api/cron/fortis-move-one/route");
+  const body = await (await GET(new Request("https://revosportal.com/api/cron/fortis-move-one?list=1", { headers: { authorization: "Bearer s3cret" } }))).json();
+  assert.deepEqual(body.lunarpayStillBilling, [{ subscription: 300, revos: "lunarpay/cancelled" }, { subscription: 301, revos: "fortis/active" }]);
 });

@@ -202,6 +202,24 @@ async function cancelAndConfirmSubscription(lpId: number): Promise<"cancelled" |
   return "unknown";
 }
 
+/**
+ * A subscription active at LunarPay that RevOS has no row for (found by the
+ * move-all list, e.g. Lisa's Aug test sub 466 billing the company card):
+ * cancel it at LunarPay and confirm. Refused when RevOS does have a row (use
+ * the move or the cancel routes then).
+ */
+export async function cancelLunarPayOnlySubscription(lpId: number, actor: Actor): Promise<{ lpId: number; outcome: "cancelled" | "not_lunarpay_only" | "cancel_unconfirmed" | "error"; error?: string }> {
+  try {
+    if (await prisma.subscription.count({ where: { lunarpaySubscriptionId: lpId } })) return { lpId, outcome: "not_lunarpay_only" };
+    const state = await cancelAndConfirmSubscription(lpId);
+    if (state !== "cancelled") return { lpId, outcome: "cancel_unconfirmed" };
+    await logAudit({ actorId: actor.id, actorRole: actor.role, clinicId: null, action: "fortis_move.lunarpay_only_cancel", targetType: "LunarPaySubscription", targetId: String(lpId), metadata: { lunarpaySubscriptionId: lpId } });
+    return { lpId, outcome: "cancelled" };
+  } catch (e) {
+    return { lpId, outcome: "error", error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 async function cancelAndConfirmSchedule(lpId: number): Promise<"cancelled" | "active" | "unknown"> {
   let cancelError: unknown = null;
   try {

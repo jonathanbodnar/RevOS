@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           base="https://revosportal.com/api/cron/fortis-move-one"
           list=$(curl -sS --max-time 90 -H "$AUTH" "${base}?list=1")
-          echo "$list" | jq -c '{subscriptions: (.subscriptions|length), schedules: (.schedules|length), lunarpayOnly}'
+          echo "$list" | jq -c '{subscriptions: (.subscriptions|length), schedules: (.schedules|length), lunarpayOnly, lunarpayStillBilling}'
           dry=""; if [ "$DRY" = "true" ]; then dry="&dryRun=1"; fi
           : > results.txt
           for id in $(echo "$list" | jq -r '.subscriptions[].id'); do
