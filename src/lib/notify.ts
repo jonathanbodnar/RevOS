@@ -2,11 +2,15 @@
  * Outbound notifications (Slack, or Zapier and the like) for operational events.
  *
  * Fire-and-forget with a short timeout so a slow/down receiver never blocks or
- * breaks the payment flow. The destination is configured via
- * FAILED_PAYMENT_WEBHOOK_URL; if unset, notifications are skipped.
- *
- * A Slack incoming-webhook URL (hooks.slack.com) gets a Slack message; any
- * other URL gets the JSON event below. Either way the receiver's answer is
+ * breaks the payment flow. Destinations, first match wins:
+ *  - SLACK_BOT_TOKEN (a Slack app's xoxb- bot token) + SLACK_ALERT_CHANNEL
+ *    (e.g. #revos-support): posted with chat.postMessage. The app needs the
+ *    chat:write scope and the bot added to the channel.
+ *  - FAILED_PAYMENT_WEBHOOK_URL: a Slack incoming-webhook URL
+ *    (hooks.slack.com) gets a Slack message; any other URL gets the JSON
+ *    event below.
+ * With neither, notifications are skipped.
+ * Either way the receiver's answer is
  * returned, so the caller can record whether the alert was accepted: the
  * #revos-support alert stopped in October 2026 and nothing showed it, because
  * the reply was never looked at.
@@ -29,10 +33,12 @@ export type FailedPaymentNotification = {
 
 /** What happened to one alert. Null when no destination is configured. */
 export type AlertDelivery = {
-  channel: "slack" | "webhook";
+  channel: "slack_bot" | "slack" | "webhook";
   /** The receiver's HTTP status; 0 when it couldn't be reached in time. */
   status: number;
   accepted: boolean;
+  /** Slack's reason when a bot post was refused (not_in_channel, missing_scope, invalid_auth…). */
+  slackError?: string;
 } | null;
 
 /** A Slack incoming-webhook URL, which takes a Slack message instead of our JSON. */
@@ -65,11 +71,44 @@ export function failedPaymentSlackText(
   return lines.join("\n");
 }
 
+/**
+ * A Slack app's bot posting to one channel. Slack answers 200 with
+ * { ok: false, error } when it refuses, so `ok` is what counts.
+ */
+async function postAsSlackBot(token: string, channel: string, text: string): Promise<NonNullable<AlertDelivery>> {
+  let status = 0;
+  let ok = false;
+  let slackError: string | undefined;
+  try {
+    const res = await fetch("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ channel, text, unfurl_links: false, unfurl_media: false }),
+      signal: AbortSignal.timeout(5000),
+      cache: "no-store",
+    });
+    status = res.status;
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    ok = json?.ok === true;
+    if (!ok) slackError = json?.error ?? "no_answer";
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error("[notifyFailedPayment] Slack delivery failed", e instanceof Error ? e.message : e);
+  }
+  if (!ok && status !== 0) {
+    // eslint-disable-next-line no-console
+    console.error(`[notifyFailedPayment] Slack refused the alert: ${slackError ?? `HTTP ${status}`}`);
+  }
+  return { channel: "slack_bot", status, accepted: ok && status >= 200 && status < 300, ...(slackError ? { slackError } : {}) };
+}
+
 export async function notifyFailedPayment(
   payload: FailedPaymentNotification,
 ): Promise<AlertDelivery> {
+  const botToken = process.env.SLACK_BOT_TOKEN;
+  const botChannel = process.env.SLACK_ALERT_CHANNEL;
   const url = process.env.FAILED_PAYMENT_WEBHOOK_URL;
-  if (!url) return null;
+  if (!(botToken && botChannel) && !url) return null;
 
   // The receiver (e.g. Zapier) is generally NOT HIPAA-eligible, so no PHI
   // leaves by default: we send ids + a deep link to the patient's RevOS
@@ -81,6 +120,11 @@ export async function notifyFailedPayment(
   const profileUrl = appUrl
     ? `${appUrl.replace(/\/$/, "")}/clinic/customers/${payload.customer.id}`
     : null;
+
+  if (botToken && botChannel) {
+    return postAsSlackBot(botToken, botChannel, failedPaymentSlackText(payload, { includePii, profileUrl }));
+  }
+  if (!url) return null;
 
   const channel = isSlackWebhook(url) ? "slack" : "webhook";
   const body =
