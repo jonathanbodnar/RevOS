@@ -53,22 +53,28 @@ erDiagram
 | `ClinicMembership` | A clinic a `CLINIC_ADMIN`, `PROVIDER` or `FRONT_DESK` also works at, besides home: one login across clinics. | `@@id([userId, clinicId])`, `role` (`CLINIC_ADMIN`\|`PROVIDER`\|`FRONT_DESK` only; CHECK constraint), `createdAt`, `createdById?` (the super admin). Cascades with the user and the clinic. See [`auth-and-tenancy.md`](./auth-and-tenancy.md#one-login-across-clinics). |
 | `Clinic` | A tenant. | `slug` unique; contact fields; `isActive`; **revenue-share config** `revosDownPaymentSharePct` (def 50), `implementorFeeCents` (def 14000), `revosRecurringShareCents` (def 7500); `defaultProviderId?` → the `PROVIDER` every new patient is assigned to (`src/lib/default-provider.ts`). |
 | `Implementor` | Sales rep for attribution. | `name`, `commissionCents` (def 14000), `isActive`. |
-| `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (unique, cached), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
+| `Customer` | A patient; belongs to one clinic (nullable to survive clinic delete). | `lunarpayCustomerId?` (history: the old processor's id, before Dec 2026), name/contact, `isActive` (soft-inactive), `implementorId?`, `paymentNotes?`. Indexed on clinicId, email, phone, implementorId. |
 
 `Role` is a Prisma enum: `SUPER_ADMIN`, `CLINIC_ADMIN`, `PROVIDER`,
 `BILLING_DEPT`, `CALL_AGENT`, `IMPLEMENTOR`, `FRONT_DESK` (see [`auth-and-tenancy.md`](./auth-and-tenancy.md)).
 `User.implementorId` links an `IMPLEMENTOR` login to its `Implementor`
 (commission) record.
 
-### Payments (mirrors of LunarPay state)
+### Payments (RevOS's own records; Fortis moves the money)
+
+The `lunarpay*` columns hold LunarPay's ids for rows from before Dec 2026, when
+LunarPay sat between RevOS and Fortis. They're history: nothing reads them
+except `Charge.lunarpayChargeId`, which also keys synthetic rows. See
+[`payments.md`](./payments.md#history-lunarpay-before-dec-2026).
 
 | Model | Purpose | Notable fields |
 | --- | --- | --- |
-| `PaymentMethod` | Cached vaulted card/ACH (no raw card data). | `lunarpayPaymentMethodId` unique; `lunarpayCustomerId?` (real vault owner, preserved across reassignment); `sourceType` (`cc`\|`ach`), `lastDigits`, `expMonth/Year`, `isDefault`, `isActive`. |
-| `Charge` | One debit (or auth hold). | `lunarpayChargeId` unique; `fortisTransactionId?`; `amountCents`, `refundedCents`; `status` (`paid`\|`pending`\|`refunded`\|`failed`\|`authorized`\|`voided`); `paymentMethodType`; `description`; `paymentLinkId?`. |
-| `Subscription` | Recurring plan. | `lunarpaySubscriptionId` unique; `frequency` (`weekly`\|`monthly`\|`quarterly`\|`yearly`); `status` (`active`\|`cancelled`); `startOn?`, `nextPaymentOn?`; `paymentLinkId?`. |
-| `PaymentSchedule` | Installment plan (fixed dated payments). | `lunarpayScheduleId` unique; `status` (`active`\|`completed`\|`cancelled`); `totalAmountCents`, `paidAmountCents`; `paymentsJson` (LunarPay item snapshot). |
-| `CheckoutSession` | Hosted checkout **or reusable payment link**. | `token` + `lunarpaySessionId` + `url` unique-ish; `mode` (`payment`\|`subscription`\|`combined`\|`save_card`\|`master`); `status` (`open`\|`completed`\|`expired`); `isGlobal`; `metadataJson`. Reusable link rows stay `open` and spawn many charges/subscriptions. |
+| `PaymentMethod` | Saved card/ACH (no raw card data). | `fortisAccountVaultId` unique (the Fortis token every charge uses); history: `lunarpayPaymentMethodId` unique, `lunarpayCustomerId?`; `sourceType` (`cc`\|`ach`), `lastDigits`, `expMonth/Year`, `isDefault`, `isActive`. |
+| `Charge` | One debit (or auth hold). | `fortisTransactionId?` unique (refunds, captures and voids use it); `lunarpayChargeId` unique (history, plus `failed:<id>` declines and old `recon:*` placeholders); `amountCents`, `refundedCents`; `status` (`paid`\|`pending`\|`refunded`\|`failed`\|`authorized`\|`voided`); `paymentMethodType`; `description`; `paymentLinkId?`. |
+| `Subscription` | Recurring plan. | `processor` (`fortis` = RevOS bills it; anything else is from before Dec 2026 and billed by nobody); `frequency` (`weekly`\|`monthly`\|`quarterly`\|`yearly`); `status` (`active`\|`cancelled`); `startOn?`, `nextPaymentOn?`, `billingAnchorOn?`; `paymentLinkId?`; history: `lunarpaySubscriptionId` unique. |
+| `PaymentSchedule` | Installment plan (fixed dated payments). | `processor` (as on Subscription); `status` (`active`\|`completed`\|`cancelled`); `totalAmountCents`, `paidAmountCents`; `paymentsJson` (the items RevOS charges); history: `lunarpayScheduleId` unique. |
+| `BillingAttempt` | One try at charging a period, written before Fortis is called. | Unique on kind + target + period + attempt, so a period is never charged twice ([`fortis.md`](./fortis.md#billing-rules-srclibbillingts)). |
+| `CheckoutSession` | Payment link: one-time **or reusable**. | `token` + `lunarpaySessionId` (history) + `url` unique-ish; `mode` (`payment`\|`subscription`\|`combined`\|`save_card`\|`master`); `status` (`open`\|`completed`\|`expired`); `isGlobal`; `metadataJson`. Reusable link rows stay `open` and spawn many charges/subscriptions. |
 
 > **`status` string enums are stored as plain strings**, not Prisma enums.
 > The comments in `schema.prisma` list the accepted values; keep those and the
@@ -159,7 +165,7 @@ See [`flash-report.md`](./flash-report.md).
 - Store and compute in **cents** (`Int`). Format for humans with
   `formatMoneyCents` (`src/lib/format.ts`).
 - Parse user input with `parseMoneyInputToCents`.
-- The **only** dollar-denominated boundary is LunarPay's legacy hosted
-  `createCheckoutSession` endpoint.
+- Fortis takes and returns integer cents too, so nothing in RevOS works in
+  dollars except formatting for people.
 
 Next: [`auth-and-tenancy.md`](./auth-and-tenancy.md).

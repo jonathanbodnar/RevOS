@@ -8,8 +8,10 @@
 
 RevOS is a **multi-tenant clinic platform with integrated billing**. A single
 **super admin** company (RevOS) onboards **clinics**; each clinic manages its own
-**customers** (patients). All money moves through **one shared LunarPay merchant**
-(card data is tokenized by Fortis Elements — raw PANs never touch RevOS). On top
+**customers** (patients). All money moves through **one shared Fortis merchant
+account** (Premier Wellness's), and RevOS runs its own subscription and
+installment billing (card data is tokenized by Fortis Elements — raw PANs never
+touch RevOS). On top
 of raw payments, RevOS runs a **revenue-share reporting** engine (splitting each
 payment between RevOS and the clinic, netting out implementor commissions,
 advanced costs, and payouts) and an **InBody** body-composition integration that
@@ -24,8 +26,8 @@ ingests scan results and auto-pairs them to customers by phone number.
 | ORM / DB | Prisma → PostgreSQL (Supabase-hosted; pooled URL at runtime, direct URL for migrations) |
 | Auth | NextAuth (Credentials provider, JWT sessions), bcryptjs |
 | Validation | Zod |
-| Hosting | Railway (`ample-solace`: production = revosportal.com/main, Dev = dev.revosportal.com/dev); nightly reconcile cron via GitHub Actions (`.github/workflows/reconcile-cron.yml`) |
-| External APIs | LunarPay (payments) + Fortis Elements (card tokenization), LookinBody / InBody Web API |
+| Hosting | Railway (`ample-solace`: production = revosportal.com/main, Dev = dev.revosportal.com/dev); crons via GitHub Actions (`.github/workflows/`: `billing-cron.yml`, `nightly-cron.yml`, …) |
+| External APIs | Fortis (payments, direct) + Fortis Elements (card tokenization), LookinBody / InBody Web API, Telnyx |
 
 ## 3. Repository map
 
@@ -40,7 +42,8 @@ RevOS/
 │   ├── data-model.md        Prisma models + ER diagram + money conventions
 │   ├── auth-and-tenancy.md  Roles, sessions, impersonation, route guards
 │   ├── api-reference.md     Every page route + API route (method, guard, purpose)
-│   ├── payments.md          LunarPay client, Fortis tokenization, charges/subs/schedules/holds/links
+│   ├── fortis.md            Fortis direct, RevOS's billing rules, Admin → Fortis billing, the move off LunarPay
+│   ├── payments.md          Charges/subs/schedules/holds/links, fees, failed charges, LunarPay-era records
 │   ├── reporting.md         Revenue-share math (the clinic-balance formula lives here)
 │   ├── inbody.md            InBody ingestion, phone auto-pairing, admin tooling
 │   ├── call-center.md       Call desk, call rules, Telnyx dialer (RevOS 2.0)
@@ -57,7 +60,7 @@ RevOS/
 │   ├── app/                 App Router: pages, layouts, and /api route handlers
 │   ├── components/          Shared UI (AppShell, sidebar nav, icons, csv/copy buttons)
 │   └── lib/                 Server logic (see §5)
-└── vercel.json              Cron schedule (nightly subscription reconciliation)
+└── .github/workflows/       The schedulers (billing, nightly KPIs/retention, texts, reports)
 ```
 
 ## 4. Mental model (the four subsystems)
@@ -71,11 +74,15 @@ RevOS/
    and page refuses them unless it opts in (`allowFrontDesk`). Role checks are
    allow-lists, never "not a provider". See
    [`docs/auth-and-tenancy.md`](./docs/auth-and-tenancy.md).
-2. **Payments** — a thin REST client (`src/lib/lunarpay.ts`) over the single
-   LunarPay merchant; Fortis Elements tokenizes cards client-side. Concepts:
-   charges, refunds, subscriptions, installment schedules, auth holds, hosted
-   checkout / reusable payment links, save-card links, and "master" links. See
-   [`docs/payments.md`](./docs/payments.md).
+2. **Payments** — `src/lib/payments.ts` over the Fortis client
+   (`src/lib/fortis.ts`), Premier Wellness's one merchant account; Fortis
+   Elements tokenizes cards client-side. RevOS runs its own subscription and
+   installment billing (`src/lib/billing.ts`, a twice-daily cron). Concepts:
+   charges, refunds, subscriptions, installment schedules, auth holds,
+   one-time / reusable payment links, save-card links, and "master" links. See
+   [`docs/fortis.md`](./docs/fortis.md) and [`docs/payments.md`](./docs/payments.md).
+   (LunarPay sat in between until Dec 2026; it bills nothing now and its code is
+   gone. The `lunarpay*` columns are history.)
 3. **Reporting / revenue share** — `src/lib/reporting.ts` + `src/lib/fees.ts`
    split every real charge between RevOS and the clinic and compute the running
    balance RevOS owes each clinic. See [`docs/reporting.md`](./docs/reporting.md).
@@ -105,9 +112,11 @@ RevOS/
 | `api-guard.ts` | Route-handler guards: `requireClinicApi` / `requireClinicAdminApi` / `requireSuperAdminApi` / `requireSuperAdminClinicApi`. |
 | `route-params.ts` | `requireStringParams` — validates `[id]` path params before Prisma queries. |
 | `validators.ts` | Zod email validators. |
-| `lunarpay.ts` | LunarPay REST client (all payment endpoints). |
+| `fortis.ts` / `payments.ts` | Fortis REST client / money in RevOS terms (save a card, charge, hold, capture, void, refund; `PaymentError` kinds). Routes use `payments.ts`. |
+| `billing.ts` | RevOS's subscription and installment billing: what's due, `BillingAttempt` (never twice), the retry ladder. |
+| `fortis-migration.ts` | Admin → Fortis billing: status by processor, linking saved cards to their Fortis tokens. |
+| `payment-scan.ts` | Fortis vs RevOS, both ways, for a date range (read-only). |
 | `master-link.ts` | Constants for configurable "master" payment links. |
-| `subscription-reconcile.ts` | Self-healing backfill of recurring charges from LunarPay counters. |
 | `failed-charge.ts` | Records declined charges as `status:"failed"` (never counted as revenue). |
 | `notify.ts` | Fire-and-forget outbound webhook on failed payment. |
 | `reporting.ts` | Revenue-share economics (`calcFee`, `reverseFee`, per-transaction splits). |
@@ -136,25 +145,28 @@ RevOS/
 
 ## 6. Conventions & invariants (do not break these)
 
-- **Money is integer cents everywhere** in the DB and low-level API. Only two
-  places use dollars: the legacy `createCheckoutSession` LunarPay endpoint and
-  user-facing formatting (`formatMoneyCents`).
+- **Money is integer cents everywhere** in the DB, the low-level API and
+  Fortis. Only user-facing formatting (`formatMoneyCents`) uses dollars.
 - **Never store raw card data.** Cards are tokenized by Fortis Elements
-  client-side; the server only ever handles a `tokenizeId` → LunarPay
-  `paymentMethodId`.
+  client-side; the server only ever handles the Fortis token id
+  (`PaymentMethod.fortisAccountVaultId`), read back from Fortis.
 - **The customer-facing 3.9% + $0.39 fee is RevOS revenue** and is added on top
   of the clinic's base price. `reverseFee()` recovers the base for reporting.
+- **A period is never charged twice.** Billing writes a `BillingAttempt` before
+  Fortis is called; a charge with no answer blocks its period until someone
+  checks Fortis. Only `processor = "fortis"` rows are billed. See
+  [`docs/fortis.md`](./docs/fortis.md).
 - **Recurring charges are identified by the description marker
-  `"Subscription renewal"`** — both the webhook and the reconciler write it, and
-  the reporting page keys off `/subscription renewal/i`. Don't change this string
-  without updating all three.
-- **Reconciliation counts `successTrxns`, never `nextPaymentOn`** (the latter
-  advances on failed attempts too). See `subscription-reconcile.ts`.
+  `"Subscription renewal"`** (`RENEWAL_DESCRIPTION` in `billing.ts`), and the
+  reporting page keys off `/subscription renewal/i`. Don't change this string
+  without updating both.
+- **Refunds, captures and voids use `Charge.fortisTransactionId`.** A charge
+  from before Dec 2026 without one is refunded in the Fortis portal.
 - **Webhook handlers return HTTP 200 even on internal error** (deliveries are
   fire-and-forget; we don't want infinite sender retries). Idempotency is done
-  with deterministic charge ids.
-- **`/webhooks/*` are aliases** — `src/app/webhooks/{lunarpay,inbody}/route.ts`
-  just re-export `POST` from `src/app/api/webhooks/*`. Change the `/api/` copy.
+  with deterministic ids.
+- **`/webhooks/inbody` is an alias** — `src/app/webhooks/inbody/route.ts`
+  just re-exports `POST` from `src/app/api/webhooks/inbody`. Change the `/api/` copy.
 - **Sensitive clinic operations require super admin** even inside a clinic
   context (refunds, delete/merge customer, remove/reassign card, cancel/reschedule
   subscription or schedule, care-credit edits) via `requireSuperAdminClinicApi`.
@@ -169,7 +181,7 @@ RevOS/
 
 ```bash
 npm install
-cp .env.example .env          # fill in DB, LunarPay, InBody, NextAuth secrets
+cp .env.example .env          # fill in DB, Fortis, InBody, NextAuth secrets
 npm run db:push               # sync schema.prisma to the DB (dev)
 npm run db:seed               # create the first super admin
 npm run dev                   # http://localhost:3000/login
@@ -191,8 +203,8 @@ Full env reference and deploy notes: [`docs/operations.md`](./docs/operations.md
 ## 8. Safety notes for agents
 
 - `.env` holds live secrets and is git-ignored — never print, commit, or echo it.
-- The former unauthenticated debug endpoints (`/api/health/login-check`,
-  `/api/debug/lunarpay-intentions`) have been **removed**. `/api/health` remains
+- The former unauthenticated debug endpoints (`/api/health/login-check` and
+  the old payment processor's intentions probe) have been **removed**. `/api/health` remains
   as a liveness probe that leaks nothing. Don't reintroduce unauthenticated
   routes that touch the DB or secrets.
 - The database is a shared Postgres. Prefer `db:push` against a dev database;

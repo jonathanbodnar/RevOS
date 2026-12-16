@@ -14,8 +14,8 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
 4. [`api-reference.md`](./api-reference.md) — every page + API route with method,
    auth guard, and purpose.
 5. Subsystem deep dives:
-   - [`fortis.md`](./fortis.md) — payments since Dec 2026: Fortis direct, RevOS billing, the LunarPay move.
-   - [`payments.md`](./payments.md) — the LunarPay setup before that.
+   - [`fortis.md`](./fortis.md) — Fortis direct and RevOS billing (since Dec 2026), Admin → Fortis billing, and the history of the move off LunarPay.
+   - [`payments.md`](./payments.md) — payment concepts, fees, failed charges, and what old LunarPay-era records hold.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
    - [`payouts.md`](./payouts.md) — payout runs, invoices to clinics, implementor payroll,
      the Automations tier, clinic earnings, the clinic API and the revenue workbook import.

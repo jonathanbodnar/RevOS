@@ -17,7 +17,7 @@
  *
  * It runs right after a person cancels a plan (the cancel routes and cancel
  * requests) and nightly (/api/cron/churn) for everything else: billing's
- * auto_failed, completed installments, LunarPay's webhook and reconcilers.
+ * auto_failed and completed installments.
  * ChurnSettings.autoInactive turns it off.
  */
 import { prisma } from "../prisma";

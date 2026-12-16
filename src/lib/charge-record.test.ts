@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { payments, PaymentError } from "./payments";
@@ -8,7 +7,6 @@ import { isolatePrisma } from "./test-helpers/prisma";
 import { recordProcessorCharge } from "./charge-record";
 import { calcFee } from "./fees";
 import { POST as payLink } from "../app/api/public/payment-link/[token]/route";
-import { POST as lunarpayWebhook } from "../app/api/webhooks/lunarpay/route";
 
 const uniqueViolation = (field = "fortisTransactionId") =>
   new Prisma.PrismaClientKnownRequestError(
@@ -347,42 +345,4 @@ test("any other subscription amount is refused before the card is touched", asyn
   }
   assert.equal(charge.mock.callCount(), 0);
   assert.equal(subCreate.mock.callCount(), 0);
-});
-
-// ── The mirror race inside the webhook handler ─────────────────────────────
-
-test("webhook settles checkout's row when checkout inserts between its lookup and insert", async () => {
-  process.env.LUNARPAY_WEBHOOK_SECRET = "whsec_test";
-  const raw = JSON.stringify({
-    event: "charge.succeeded",
-    timestamp: "2026-09-22T19:16:43.400Z",
-    data: { transaction_id: 2063, customer_id: 1251, amount_cents: 155889, payment_method: "cc" },
-  });
-  const ts = "2026-09-22T19:16:43.400Z";
-  const sig = "sha256=" + crypto.createHmac("sha256", "whsec_test").update(`${ts}.${raw}`).digest("hex");
-
-  mock.method(prisma.customer, "findFirst", async () => ({ id: "customer-1", clinicId: "clinic-1" }));
-  const checkoutRow = { id: "row-1", status: "paid", description: "Master link — payer configures amounts", paymentMethodType: "cc" };
-  let lookups = 0;
-  mock.method(prisma.charge, "findUnique", async () => (lookups++ === 0 ? null : checkoutRow));
-  mock.method(prisma.charge, "create", async () => { throw uniqueViolation("lunarpayChargeId"); });
-  const update = mock.method(prisma.charge, "update", async () => ({}));
-  const audit = mock.method(prisma.auditLog, "create", async () => ({}));
-
-  const res = await lunarpayWebhook(
-    new Request("http://localhost/api/webhooks/lunarpay", {
-      method: "POST",
-      headers: { "x-lunarpay-signature": sig, "x-lunarpay-timestamp": ts },
-      body: raw,
-    }),
-  );
-
-  assert.equal(res.status, 200);
-  assert.deepEqual(update.mock.calls[0].arguments[0]?.where, { id: "row-1" });
-  assert.equal(update.mock.calls[0].arguments[0]?.data.description, "Master link — payer configures amounts");
-  const settled = audit.mock.calls
-    .map((c) => c.arguments[0]?.data)
-    .find((d) => d?.action === "charge.succeeded.webhook");
-  assert.ok(settled, "the webhook completed instead of dying on the unique constraint");
-  assert.equal(JSON.parse(String(settled.metadata)).newlySettled, false);
 });

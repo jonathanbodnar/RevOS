@@ -1,7 +1,7 @@
 /**
  * Money, in RevOS terms: save a card, charge it, hold / capture / void,
  * refund. Backed by Fortis (src/lib/fortis.ts) since Dec 2026, when Premier's
- * billing moved off LunarPay. Routes use this, never fortis.ts directly.
+ * billing moved off its old processor. Routes use this, never fortis.ts directly.
  *
  * Errors come back as PaymentError with a `kind`:
  *   declined  Fortis processed it and the card was declined. Nothing charged;
@@ -177,7 +177,7 @@ function asTxn(t: FortisTransaction, fallbackAmount: number, status: ProcessorTx
 export function fortisTransactionOf(charge: { fortisTransactionId: string | null }): string {
   if (!charge.fortisTransactionId) {
     throw new PaymentError(
-      "This charge was made through LunarPay and has no Fortis transaction on record. Handle it in the Fortis portal.",
+      "This charge is from before Dec 2026 and has no Fortis transaction on record. Handle it in the Fortis portal.",
       409,
       "rejected",
     );
@@ -271,7 +271,7 @@ export const payments = {
     return v;
   },
 
-  /** Every saved card in our location (for linking cards saved through LunarPay). */
+  /** Every saved card in our location (for linking cards saved before Dec 2026). */
   async *listVaults(): AsyncGenerator<VaultSummary> {
     for (let page = 1; page < 1000; page++) {
       let r: Awaited<ReturnType<typeof fortis.listTokens>>;
@@ -289,7 +289,7 @@ export const payments = {
    * Charge a saved card. Approved → the transaction; anything else throws.
    *
    * - If Fortis refuses the flagged request (412 or 422: validation, nothing
-   *   processed), it's sent once more without the flags (what LunarPay did
+   *   processed), it's sent once more without the flags (what the old processor did
    *   for years), so a field Fortis wants and we didn't send never stops a
    *   payment.
    * - No answer: it's looked up once by its reference; found approved →

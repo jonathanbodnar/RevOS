@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSuperAdminApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
-import { linkCardsToFortis, migrationStatus, moveBillingToFortis, moveOneSubscription, recheckMoving } from "@/lib/fortis-migration";
+import { linkCardsToFortis, migrationStatus } from "@/lib/fortis-migration";
 import { prisma } from "@/lib/prisma";
 import { fortis, FORTIS_ID } from "@/lib/fortis";
 import { runBilling, settleFoundAttempt } from "@/lib/billing";
@@ -13,17 +13,14 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /**
- * Admin → Fortis move (super admins). Every action has a dry run; the real
- * runs are safe to repeat (see src/lib/fortis-migration.ts).
+ * Admin → Fortis billing (super admins): status, link saved cards (dry run
+ * first; safe to repeat, see src/lib/fortis-migration.ts), the billing
+ * preview, settling a charge that got no answer, and the unmatched-payments
+ * scan. Audit actions keep their fortis_move.* names.
  */
 const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("status") }),
   z.object({ action: z.literal("link_cards"), dryRun: z.boolean() }),
-  z.object({ action: z.literal("move"), dryRun: z.boolean(), limit: z.number().int().min(1).max(200).default(25) }),
-  // One chosen subscription (a soft first move). It may be due as soon as 2
-  // hours out: LunarPay only charges at its nightly 02:00 UTC run, and the
-  // move confirms LunarPay's cancel before RevOS takes it.
-  z.object({ action: z.literal("move_one"), subscriptionId: z.string().min(1).max(40), dryRun: z.boolean() }),
   z.object({ action: z.literal("billing_preview") }),
   z.object({
     action: z.literal("resolve_attempt"),
@@ -31,7 +28,6 @@ const Body = z.discriminatedUnion("action", [
     outcome: z.enum(["charged", "not_charged"]),
     fortisTransactionId: z.string().regex(FORTIS_ID).optional(),
   }),
-  z.object({ action: z.literal("recheck_moving"), kind: z.enum(["subscription", "schedule"]), id: z.string().min(1).max(40) }),
   z.object({
     action: z.literal("scan"),
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -58,12 +54,6 @@ export async function POST(req: Request) {
         return NextResponse.json({ data: { ...(await migrationStatus()), fortisConfigured: payments.configured() } });
       case "link_cards":
         return NextResponse.json({ data: await linkCardsToFortis({ dryRun: body.dryRun }) });
-      case "move":
-        return NextResponse.json({ data: await moveBillingToFortis({ dryRun: body.dryRun, limit: body.limit, actor }) });
-      case "move_one":
-        return NextResponse.json({
-          data: [await moveOneSubscription(body.subscriptionId, { dryRun: body.dryRun, actor, minDaysAhead: 2 / 24 })],
-        });
       case "billing_preview":
         return NextResponse.json({ data: await runBilling({ dryRun: true }) });
       case "resolve_attempt": {
@@ -108,8 +98,6 @@ export async function POST(req: Request) {
         });
         return NextResponse.json({ data: { ok: true } });
       }
-      case "recheck_moving":
-        return NextResponse.json({ data: await recheckMoving(body.kind, body.id, actor) });
       case "scan": {
         const from = new Date(`${body.from}T00:00:00Z`);
         const to = new Date(`${body.to}T23:59:59Z`);

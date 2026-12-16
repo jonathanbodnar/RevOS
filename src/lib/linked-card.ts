@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 /**
  * The Fortis-linked card to charge for a saved card row.
  *
- * Cards saved through LunarPay were linked to their Fortis tokens (the same
+ * Cards saved before Dec 2026 were linked to their Fortis tokens (the same
  * stored cards, in Premier's own Fortis account) when RevOS moved to Fortis,
  * so nobody ever re-enters a card. The few rows left unlinked are duplicates
  * of a card already linked on the same patient (same last 4 and expiry):
@@ -36,7 +36,7 @@ type CardKey = { fortisAccountVaultId: string | null; lastDigits: string | null;
 /**
  * A patient's cards as people should see them: one row per card. A row left
  * unlinked when RevOS moved to Fortis that duplicates a linked card (same
- * last 4 and expiry, saved twice through LunarPay) is left out; charging it
+ * last 4 and expiry, saved twice before Dec 2026) is left out; charging it
  * would use the linked one anyway (linkedCard).
  */
 export function withoutLinkedDuplicates<T extends CardKey>(cards: T[]): T[] {

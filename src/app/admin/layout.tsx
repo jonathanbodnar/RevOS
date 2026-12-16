@@ -46,7 +46,7 @@ export default async function AdminLayout({
         { href: "/admin/inbody", label: "InBody", icon: "activity" },
         { href: "/admin/learning", label: "Training", icon: "book" },
         { href: "/admin/payment-links", label: "Payment links", icon: "link" },
-        { href: "/admin/fortis", label: "Fortis move", icon: "refresh" },
+        { href: "/admin/fortis", label: "Fortis billing", icon: "refresh" },
         { href: "/admin/audit", label: "Audit log", icon: "list" },
         { href: "/account/security", label: "Security", icon: "shield" },
       ];

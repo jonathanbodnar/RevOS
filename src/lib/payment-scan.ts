@@ -3,16 +3,17 @@
  * Charge rows, both ways, for a date range. Read-only.
  *
  *  - In Fortis, not in RevOS: an approved charge or refund RevOS never
- *    recorded (a lost LunarPay webhook, a charge made in the Fortis portal).
+ *    recorded (a webhook lost before Dec 2026, a charge made in the Fortis portal).
  *  - In RevOS, not in Fortis: a "paid" row with no money behind it.
- *  - Made outside RevOS / LunarPay: a Fortis transaction that didn't come
- *    through the API or Elements (trx_source_code other than 12 integration,
+ *  - Made outside RevOS: a Fortis transaction that didn't come through an API
+ *    integration or Elements (trx_source_code other than 12 integration,
  *    13 Fortis recurring, 17 Elements), e.g. the portal's virtual terminal.
- *    After the Dec 2026 LunarPay leak, these are the ones to look at first.
+ *    After the Dec 2026 processor leak, these are the ones to look at first.
  *
- * Matching: by Fortis transaction id first. Rows from LunarPay days often have
- * only LunarPay's id, so the rest match on amount, card last four and day
- * (one day either side for time zones), each Fortis transaction used once.
+ * Matching: by Fortis transaction id first. Rows from before Dec 2026 may
+ * still have only the old processor's id (lunarpayChargeId), so the rest
+ * match on amount, card last four and day (one day either side for time
+ * zones), each Fortis transaction used once.
  */
 import { prisma } from "@/lib/prisma";
 import { fortis, type FortisTransaction } from "@/lib/fortis";
@@ -129,7 +130,7 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
     }
   }
 
-  // Amount + card + day for rows that only carry LunarPay's id.
+  // Amount + card + day for rows that only carry the old processor's id.
   const loose = charges.filter((c) => !usedCharges.has(c.id) && !c.fortisTransactionId);
   for (const t of unmatchedTxns) {
     const amount = Math.round(t.transaction_amount ?? 0);

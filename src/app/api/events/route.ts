@@ -26,9 +26,11 @@ const ACTIONS = [
   "ui.swap_card.open",
   "ui.swap_card.cancel",
   "ui.swap_card.error",
-  // Admin → Fortis move: each button (detail = action, ":dry" for a dry run) and its errors.
+  // Admin → Fortis billing: each button (detail = action, ":dry" for a dry run),
+  // its errors, and a not-billed row's patient opened (detail = kind).
   "ui.admin_fortis_move.run",
   "ui.admin_fortis_move.error",
+  "ui.admin_fortis_move.open_patient",
   // Payout runs, invoices and payroll (admin) and clinic earnings: dialogs
   // opened or cancelled (detail = which), CSV downloads (detail = which),
   // and errors shown. The actions themselves are logged by their routes.

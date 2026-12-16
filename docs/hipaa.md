@@ -83,7 +83,7 @@ no-op until its var is set — but production should set all of them.
 | --- | --- | --- |
 | `FIELD_ENCRYPTION_KEY` | Encrypts PHI free-text at rest (progress notes, Notes-tab notes, payment notes, InBody raw payloads, chat logs, call-desk notes, text message bodies) and the MFA secret. | 32 bytes, hex or base64: `openssl rand -hex 32`. **Never rotate without setting `FIELD_ENCRYPTION_KEY_PREVIOUS`** — old rows become unreadable. Store a backup copy outside Railway. |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | Comma-separated key(s) rotated away from. Reads fall back to these; writes always use the primary. | Required to rotate `FIELD_ENCRYPTION_KEY` without orphaning existing rows. Keep an old key here until you have re-encrypted every row under the new one. |
-| `LUNARPAY_WEBHOOK_SECRET` / `INBODY_WEBHOOK_SECRET` | Webhook signature verification. | Endpoints now **fail closed** (503) when unset. |
+| `INBODY_WEBHOOK_SECRET` / `TELNYX_PUBLIC_KEY` | Webhook signature verification. | Endpoints now **fail closed** (503) when unset. |
 | `CRON_SECRET` | Auth for all cron routes. | Must match the GitHub Actions repo secret. |
 | `SECURITY_ALERT_WEBHOOK_URL` | Where security alerts go (Slack/on-call). | Fires on repeated login failures, impersonation start, wipe attempts, MFA disable, and an unreadable MFA secret. No PHI in the payload. |
 | `AUDIT_RETENTION_DAYS` | Purge audit logs older than N days (never the `sms_consent.*` text consent rows). | HIPAA expects **≥6 years** — suggest `2555`. Unset = keep forever. |
@@ -172,7 +172,7 @@ Every third party that can see PHI needs a signed BAA before go-live:
 | --- | --- | --- |
 | Supabase | Entire database | Sign the BAA and enable the HIPAA add-on/project controls; a regular paid plan alone is insufficient. See [Supabase's requirements](https://supabase.com/docs/guides/deployment/shared-responsibility-model#managing-healthcare-data). |
 | Railway | App runtime + env secrets | Execute Railway's HIPAA BAA add-on and meet its shared-responsibility requirements. See [Railway compliance](https://docs.railway.com/enterprise/compliance#hipaa-baa). |
-| LunarPay / Fortis | Patient name/email/phone + card | BAA with the merchant/processor. |
+| Fortis | Patient name/email/phone + card | BAA with the merchant/processor. |
 | InBody / LookinBody | Patient phone + body metrics | BAA with the vendor. |
 | Failed-payment webhook receiver (Zapier) | Nothing by default now (ids + link only) | Keep PII off it, or sign a BAA and set `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII=true`. |
 | LLM backend (if chat AI enabled) | The user's typed question | Use a BAA-covered model backend only. |

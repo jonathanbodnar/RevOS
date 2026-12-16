@@ -14,20 +14,21 @@ type Status = {
 type Stuck = {
   attempts: { id: string; kind: string; targetId: string; periodKey: string; amountCents: number; error: string | null; at: string }[];
   unconfirmedCheckouts: number;
-  moving: { kind: "subscription" | "schedule"; id: string; customerId: string; amountCents: number }[];
+  /** Active rows RevOS doesn't bill (from before Dec 2026, never moved). */
+  notBilled: { kind: "subscription" | "schedule"; id: string; customerId: string; amountCents: number; processor: string }[];
 };
 
 type Action =
   | { action: "resolve_attempt"; attemptId: string; outcome: "charged" | "not_charged"; fortisTransactionId?: string }
-  | { action: "recheck_moving"; kind: "subscription" | "schedule"; id: string }
   | { action: "link_cards"; dryRun: boolean }
-  | { action: "move"; dryRun: boolean; limit: number }
-  | { action: "move_one"; subscriptionId: string; dryRun: boolean }
   | { action: "billing_preview" }
   | { action: "scan"; from: string; to: string };
 
 const count = (rows: Status["subscriptions"], processor: string, status = "active") =>
   rows.filter((r) => r.processor === processor && r.status === status).reduce((n, r) => n + r.count, 0);
+/** Active rows with any processor but "fortis": nobody bills them. */
+const countNotBilled = (rows: Status["subscriptions"]) =>
+  rows.filter((r) => r.processor !== "fortis" && r.status === "active").reduce((n, r) => n + r.count, 0);
 
 const money = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 
@@ -51,7 +52,6 @@ export function FortisMoveClient({
   const today = new Date().toISOString().slice(0, 10);
   const [from, setFrom] = useState("2026-08-01");
   const [to, setTo] = useState(today);
-  const [oneId, setOneId] = useState("");
 
   async function run(label: string, body: Action) {
     setBusy(label);
@@ -78,11 +78,9 @@ export function FortisMoveClient({
     }
   }
 
-  const lunarpaySubs = count(status.subscriptions, "lunarpay");
-  const movingSubs = count(status.subscriptions, "moving");
   const fortisSubs = count(status.subscriptions, "fortis");
-  const lunarpayPlans = count(status.schedules, "lunarpay");
   const fortisPlans = count(status.schedules, "fortis");
+  const notBilled = countNotBilled(status.subscriptions) + countNotBilled(status.schedules);
 
   return (
     <div className="space-y-6">
@@ -99,7 +97,7 @@ export function FortisMoveClient({
         </div>
       )}
 
-      {(stuck.attempts.length > 0 || stuck.moving.length > 0 || stuck.unconfirmedCheckouts > 0) && (
+      {(stuck.attempts.length > 0 || stuck.notBilled.length > 0 || stuck.unconfirmedCheckouts > 0) && (
         <section className="card-pad space-y-3 border-red-200">
           <h2 className="font-semibold text-slate-900">Needs a person</h2>
           {stuck.unconfirmedCheckouts > 0 && (
@@ -136,14 +134,19 @@ export function FortisMoveClient({
               </button>
             </div>
           ))}
-          {stuck.moving.map((m) => (
+          {stuck.notBilled.map((m) => (
             <div key={m.id} className="flex flex-wrap items-center gap-2 text-sm border-t border-slate-100 pt-2">
               <span className="text-slate-800">
-                {m.kind} {m.id} · {money(m.amountCents)} · LunarPay&apos;s cancel wasn&apos;t confirmed; nobody bills it
+                {m.kind} {m.id} · {money(m.amountCents)} · from before Dec 2026 ({m.processor}), never moved to RevOS
+                billing: nobody bills it
               </span>
-              <button className="btn-secondary" disabled={!!busy} onClick={() => run(`Re-check ${m.id}`, { action: "recheck_moving", kind: m.kind, id: m.id })}>
-                Re-check LunarPay
-              </button>
+              <a
+                className="text-indigo-600 underline"
+                href={`/clinic/customers/${m.customerId}`}
+                onClick={() => trackEvent("ui.admin_fortis_move.open_patient", { detail: m.kind })}
+              >
+                Open the patient to cancel or restart it
+              </a>
             </div>
           ))}
         </section>
@@ -151,9 +154,8 @@ export function FortisMoveClient({
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Stat label="Subscriptions RevOS bills" value={fortisSubs} />
-        <Stat label="Still at LunarPay" value={lunarpaySubs} warn={lunarpaySubs > 0} />
-        <Stat label="Being moved" value={movingSubs} warn={movingSubs > 0} />
-        <Stat label="Plans RevOS / LunarPay" value={`${fortisPlans} / ${lunarpayPlans}`} />
+        <Stat label="Plans RevOS bills" value={fortisPlans} />
+        <Stat label="Active, billed by nobody" value={notBilled} warn={notBilled > 0} />
         <Stat label="Cards linked to Fortis" value={`${status.cards.linked} / ${status.cards.active}`} />
         <Stat label="Active subs on an unlinked card" value={status.activeSubscriptionsWithUnlinkedCard} warn={status.activeSubscriptionsWithUnlinkedCard > 0} />
         <Stat label="Last billing run" value={lastRun ? new Date(lastRun.at).toLocaleString() : "—"} />
@@ -162,8 +164,8 @@ export function FortisMoveClient({
       <section className="card-pad space-y-3">
         <h2 className="font-semibold text-slate-900">1. Link saved cards</h2>
         <p className="text-sm text-slate-500">
-          Matches each card saved through LunarPay to its Fortis vault (same last four and expiry, and the same name or
-          email). Only a single clear match is linked. Nothing is charged.
+          Matches each card saved before Dec 2026 that has no Fortis token on record to its token (same last four and
+          expiry, and the same name or email). Only a single clear match is linked. Nothing is charged.
         </p>
         <div className="flex flex-wrap gap-2">
           <button className="btn-secondary" disabled={!!busy || !configured} onClick={() => run("Link cards (dry run)", { action: "link_cards", dryRun: true })}>
@@ -176,37 +178,7 @@ export function FortisMoveClient({
       </section>
 
       <section className="card-pad space-y-3">
-        <h2 className="font-semibold text-slate-900">2. Move billing off LunarPay</h2>
-        <p className="text-sm text-slate-500">
-          For each subscription and plan LunarPay still bills: cancel it at LunarPay, confirm it&apos;s cancelled, then
-          RevOS bills it from LunarPay&apos;s next date. Anything due in the next 2 days waits for a later run. Its card
-          must be linked first.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <button className="btn-secondary" disabled={!!busy || !configured} onClick={() => run("Move (dry run)", { action: "move", dryRun: true, limit: 200 })}>
-            {busy === "Move (dry run)" ? "Checking…" : "Dry run (all)"}
-          </button>
-          <button className="btn-primary" disabled={!!busy || !configured} onClick={() => run("Move 5", { action: "move", dryRun: false, limit: 5 })}>
-            {busy === "Move 5" ? "Moving…" : "Move 5"}
-          </button>
-          <button className="btn-primary" disabled={!!busy || !configured} onClick={() => run("Move 25", { action: "move", dryRun: false, limit: 25 })}>
-            {busy === "Move 25" ? "Moving…" : "Move 25"}
-          </button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <span className="text-sm text-slate-600">Move one subscription (can be due as soon as 2 hours out):</span>
-          <input className="input w-72" placeholder="RevOS subscription id" value={oneId} onChange={(e) => setOneId(e.target.value.trim())} />
-          <button className="btn-secondary" disabled={!!busy || !configured || !oneId} onClick={() => run("Move one (dry run)", { action: "move_one", subscriptionId: oneId, dryRun: true })}>
-            {busy === "Move one (dry run)" ? "Checking…" : "Dry run"}
-          </button>
-          <button className="btn-primary" disabled={!!busy || !configured || !oneId} onClick={() => run("Move one", { action: "move_one", subscriptionId: oneId, dryRun: false })}>
-            {busy === "Move one" ? "Moving…" : "Move this one"}
-          </button>
-        </div>
-      </section>
-
-      <section className="card-pad space-y-3">
-        <h2 className="font-semibold text-slate-900">3. Check</h2>
+        <h2 className="font-semibold text-slate-900">2. Check</h2>
         <div className="flex flex-wrap items-end gap-2">
           <button className="btn-secondary" disabled={!!busy || !configured} onClick={() => run("Billing preview", { action: "billing_preview" })}>
             {busy === "Billing preview" ? "Checking…" : "What billing would charge now"}

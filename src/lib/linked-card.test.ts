@@ -5,7 +5,7 @@ import { prisma } from "./prisma";
 import { linkedCard, withoutLinkedDuplicates } from "./linked-card";
 import { isolatePrisma } from "./test-helpers/prisma";
 
-// A LunarPay card row that wasn't linked to Fortis uses the patient's linked
+// A card row saved before Dec 2026 that wasn't linked to Fortis uses the patient's linked
 // copy of the same card, so nobody is ever asked to re-enter a card.
 
 const row = (over: Partial<PaymentMethod> = {}) =>

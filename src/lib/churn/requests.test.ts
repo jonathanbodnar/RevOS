@@ -296,18 +296,18 @@ test("if billing won't stop for a plan, the request stays open and says so", asy
   const schedules = Reflect.get(prisma, "paymentSchedule") as { update: unknown };
   const stop = schedules.update;
   Reflect.set(schedules, "update", async () => {
-    throw new Error("LunarPay didn't confirm the cancel.");
+    throw new Error("The database didn't answer.");
   });
   const decision = { outcome: "cancelled" as const, plans: ["subscription:s1", "schedule:p1"], refundDecision: "none" as const, refundCents: null };
   const out = await decideCancelRequest(res.id, decision, staff, NOW);
   assert.equal(!out.ok && out.status, 502);
-  assert.match(!out.ok ? out.error : "", /LunarPay didn't confirm the cancel\. The request is still open/);
+  assert.match(!out.ok ? out.error : "", /The database didn't answer\. The request is still open/);
   const req = db.rows("cancellationRequest")[0];
   assert.deepEqual([req.status, req.decidedById, req.decidedAt], ["open", null, null], "the claim is given back");
   assert.deepEqual(req.cancelledPlans, ["subscription:s1"], "what did stop is remembered");
   assert.equal(db.rows("customer", { id: "c1" })[0].isActive, true);
 
-  // Decided again once LunarPay answers.
+  // Decided again once the database answers.
   Reflect.set(schedules, "update", stop);
   const again = await decideCancelRequest(res.id, decision, staff, NOW);
   assert.ok(again.ok);
@@ -321,7 +321,7 @@ test("a failed decision after a save attempt goes back to save attempt", async (
   assert.ok((await startSaveAttempt(res.id, staff, NOW)).ok);
   const subs = Reflect.get(prisma, "subscription") as { update: unknown };
   Reflect.set(subs, "update", async () => {
-    throw new Error("LunarPay didn't confirm the cancel.");
+    throw new Error("The database didn't answer.");
   });
   const out = await decideCancelRequest(res.id, { outcome: "cancelled", plans: ["subscription:s1"], refundDecision: "none", refundCents: null }, staff, NOW);
   assert.equal(!out.ok && out.status, 502);

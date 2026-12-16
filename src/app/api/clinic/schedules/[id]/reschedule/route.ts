@@ -70,13 +70,13 @@ export async function POST(
 
   if (schedule.processor !== "fortis") {
     return NextResponse.json(
-      { error: "This plan is still being moved to Fortis. Try again in a few minutes." },
+      { error: "RevOS doesn't bill this plan (it never moved to RevOS billing), so there is nothing to reschedule." },
       { status: 409 },
     );
   }
   if (await hasUnsettledAttempt("installment", schedule.id)) {
     return NextResponse.json(
-      { error: "A payment on this plan is waiting to be confirmed in Fortis. Resolve it on Admin → Fortis move first." },
+      { error: "A payment on this plan is waiting to be confirmed in Fortis. Resolve it on Admin → Fortis billing first." },
       { status: 409 },
     );
   }

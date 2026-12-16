@@ -39,8 +39,9 @@ export async function POST(
     return NextResponse.json({ ok: true, alreadyCancelled: true });
   }
   try {
-    // RevOS charges a Fortis plan's items, so cancelling stops the billing
-    // cron for them; one still at LunarPay is cancelled there and confirmed.
+    // RevOS is the only biller: cancelling the row stops the billing cron for
+    // its items. A plan from before Dec 2026 that never moved (processor in
+    // the audit row) is billed by nobody and is cancelled the same way.
     await cancelScheduleBilling(schedule);
     await logAudit({
       actorId: session.user.id,
@@ -52,6 +53,7 @@ export async function POST(
       metadata: {
         totalAmountCents: schedule.totalAmountCents,
         paidAmountCents: schedule.paidAmountCents,
+        processor: schedule.processor,
       },
     });
     // Their last plan ended: the patient goes inactive (src/lib/churn/inactive).

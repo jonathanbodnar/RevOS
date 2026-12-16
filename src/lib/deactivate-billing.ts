@@ -6,12 +6,11 @@
  * confirms, and only then do we cancel. Reactivating a patient deliberately
  * does NOT resume anything.
  *
- * A row LunarPay still bills (or one mid-move) is cancelled at LunarPay and
- * confirmed there first; if LunarPay won't confirm, it's left active and
- * reported, since marking it cancelled here wouldn't stop LunarPay.
+ * Rows from before Dec 2026 that never moved to RevOS billing (processor other
+ * than "fortis") aren't billed by anyone any more, so they're cancelled here
+ * the same way.
  */
 import { prisma } from "./prisma";
-import { cancelAtLunarPay } from "./fortis-migration";
 
 export type BillingToCancel = {
   subscriptions: { id: string; processor: string; amountCents: number; nextPaymentOn: Date | null }[];
@@ -42,31 +41,22 @@ export type CancelOutcome = {
 };
 
 /**
- * Stop one subscription's billing. RevOS bills a Fortis row, so cancelling
- * stops the billing cron for it; a row LunarPay still bills (or one mid-move)
- * is cancelled at LunarPay and confirmed there first (throws if it won't).
+ * Stop one subscription's billing. RevOS is the only biller, so cancelling the
+ * row stops the billing cron for it (whatever its processor).
  */
-export async function cancelSubscriptionBilling(sub: { id: string; processor: string }): Promise<void> {
-  if (sub.processor === "fortis") {
-    await prisma.subscription.update({
-      where: { id: sub.id },
-      data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "manual" },
-    });
-  } else {
-    await cancelAtLunarPay("subscription", sub.id);
-  }
+export async function cancelSubscriptionBilling(sub: { id: string }): Promise<void> {
+  await prisma.subscription.update({
+    where: { id: sub.id },
+    data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "manual" },
+  });
 }
 
 /** Stop one installment plan's future payments (same rules as a subscription). */
-export async function cancelScheduleBilling(sch: { id: string; processor: string }): Promise<void> {
-  if (sch.processor === "fortis") {
-    await prisma.paymentSchedule.update({
-      where: { id: sch.id },
-      data: { status: "cancelled" },
-    });
-  } else {
-    await cancelAtLunarPay("schedule", sch.id);
-  }
+export async function cancelScheduleBilling(sch: { id: string }): Promise<void> {
+  await prisma.paymentSchedule.update({
+    where: { id: sch.id },
+    data: { status: "cancelled" },
+  });
 }
 
 /**

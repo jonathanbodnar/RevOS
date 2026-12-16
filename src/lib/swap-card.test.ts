@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { prisma } from "./prisma";
 import { isolatePrisma } from "./test-helpers/prisma";
-import { lunarpay } from "./lunarpay";
 import { POST as swapCard } from "../app/api/clinic/subscriptions/[id]/swap-card/route";
 
 // Swapping a subscription's card (after a decline): clinic admins can, as well
@@ -83,31 +82,24 @@ test("a card saved before Fortis and not linked yet can't take the subscription"
   assert.equal(update.mock.callCount(), 0);
 });
 
-test("a subscription mid-move can't be swapped; one LunarPay still bills is moved to Fortis on the new card", async () => {
-  mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
-  mock.method(prisma.subscription, "findFirst", async () => ({ ...activeSub, processor: "moving" }));
-  const update = mock.method(prisma.subscription, "update", async () => ({}));
-  assert.equal((await swap())!.status, 409);
-  assert.equal(update.mock.callCount(), 0);
+test("a subscription RevOS doesn't bill (from before Dec 2026, never moved) is refused and recorded, nothing changes", async () => {
+  for (const processor of ["lunarpay", "moving"]) {
+    mock.restoreAll();
+    audit = mock.method(prisma.auditLog, "create", async () => ({}));
+    mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
+    mock.method(prisma.subscription, "findFirst", async () => ({ ...activeSub, processor }));
+    const card = mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "pm-new", fortisAccountVaultId: "31efa3732483237895c9a23d" }));
+    const update = mock.method(prisma.subscription, "update", async () => ({}));
 
-  mock.restoreAll();
-  audit = mock.method(prisma.auditLog, "create", async () => ({}));
-  mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
-  const lpRow = { ...activeSub, processor: "lunarpay", lunarpaySubscriptionId: 466, paymentMethod: { id: "pm-old", customerId: "cust-1", fortisAccountVaultId: null, isActive: true, lunarpayPaymentMethodId: 2048 } };
-  mock.method(prisma.subscription, "findFirst", async () => lpRow);
-  mock.method(prisma.subscription, "findUnique", async () => lpRow);
-  mock.method(prisma.paymentMethod, "findFirst", async () => ({ id: "pm-new", fortisAccountVaultId: "31efa3732483237895c9a23d" }));
-  mock.method(prisma.subscription, "updateMany", async () => ({ count: 1 }));
-  let cancelled = false;
-  mock.method(lunarpay, "cancelSubscription", async () => { cancelled = true; return {}; });
-  mock.method(lunarpay, "getSubscription", async () => ({ data: { id: 466, status: cancelled ? "cancelled" : "active", nextPaymentOn: activeSub.nextPaymentOn.toISOString(), amount: 26014, frequency: "monthly", paymentMethodId: 2048 } }));
-  const moved = mock.method(prisma.subscription, "update", async () => ({}));
-
-  const res = (await swap())!;
-  assert.equal(res.status, 200);
-  const data = (moved.mock.calls[0].arguments[0] as { data: Record<string, unknown> }).data;
-  assert.equal(data.processor, "fortis");
-  assert.equal(data.paymentMethodId, "pm-new");
+    const res = (await swap())!;
+    assert.equal(res.status, 409, processor);
+    assert.match((await res.json()).error, /doesn't bill this subscription/);
+    assert.equal(update.mock.callCount(), 0);
+    assert.equal(card.mock.callCount(), 0);
+    const row = JSON.parse(String(auditRow("subscription.swap_card.failed")?.metadata));
+    assert.equal(row.stage, "not_billed_by_revos");
+    assert.equal(row.processor, processor);
+  }
 });
 
 test("if the save fails, nothing was charged and it says so", async () => {

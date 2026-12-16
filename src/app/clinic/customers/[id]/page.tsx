@@ -144,7 +144,7 @@ export default async function CustomerDetailPage({
     },
   });
   if (!customer) notFound();
-  // One row per card: a LunarPay duplicate of a linked card isn't shown (linked-card.ts).
+  // One row per card: a pre-Dec-2026 duplicate of a linked card isn't shown (linked-card.ts).
   const cards = withoutLinkedDuplicates(customer.paymentMethods);
 
   // Transactions card rows: real charges only (holds render separately), with
