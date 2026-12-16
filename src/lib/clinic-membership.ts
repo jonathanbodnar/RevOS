@@ -46,21 +46,44 @@ export const MEMBERSHIP_ROLE_LABEL: Record<MembershipRole, string> = CLINIC_ROLE
 export type ClinicScope = { clinicId: string; role: MembershipRole };
 
 /**
+ * Thrown by the JWT callback when a session must count as signed out: the
+ * user is gone or deactivated, or their login can't be read right now (fail
+ * closed: never act on a role the database didn't just confirm). NextAuth
+ * then answers "no session", so routes return 401 and pages go to /login, and
+ * /api/auth/session clears the cookie.
+ */
+export class SessionRefused extends Error {
+  readonly reason: "gone" | "inactive" | "unreadable";
+  constructor(reason: "gone" | "inactive" | "unreadable") {
+    super(`session refused: ${reason}`);
+    this.name = "SessionRefused";
+    this.reason = reason;
+  }
+}
+
+/** The login as the database has it now. */
+type LoginRow = { isActive: boolean; role: string; clinicId: string | null };
+
+/**
  * Where a clinic admin, provider or front desk may act, read fresh from the
  * database: `want` if it is their home clinic or they still have a
  * membership there, else their home clinic (`granted: false`). Null for
- * anyone who isn't clinic staff with a home clinic.
+ * anyone who isn't clinic staff with a home clinic. `user` is their row when
+ * the caller has just read it.
  */
 export async function resolveClinicScope(
   userId: string,
   want: string | null,
+  user?: Pick<LoginRow, "role" | "clinicId"> | null,
 ): Promise<{ home: ClinicScope; active: ClinicScope; granted: boolean } | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { clinicId: true, role: true },
-  });
-  if (!user?.clinicId || !isMembershipRole(user.role)) return null;
-  const home: ClinicScope = { clinicId: user.clinicId, role: user.role };
+  const row =
+    user ??
+    (await prisma.user.findUnique({
+      where: { id: userId },
+      select: { clinicId: true, role: true },
+    }));
+  if (!row?.clinicId || !isMembershipRole(row.role)) return null;
+  const home: ClinicScope = { clinicId: row.clinicId, role: row.role };
   if (!want || want === home.clinicId) return { home, active: home, granted: true };
   const membership = await prisma.clinicMembership.findUnique({
     where: { userId_clinicId: { userId, clinicId: want } },
@@ -79,6 +102,7 @@ export type ClinicScopeToken = {
   clinicId?: string | null;
   activeClinicId?: string | null;
   activeRole?: AppRole | null;
+  impersonatingClinicId?: string | null;
 };
 
 /**
@@ -93,8 +117,44 @@ function cleanClinicId(v: unknown): string | null | "invalid" {
 }
 
 /**
- * Point the token at the clinic it may act in. The JWT callback calls this on
- * EVERY request for clinic staff (clinic admins, providers, the front desk):
+ * Re-read the login on EVERY request, for every role (the JWT callback calls
+ * this): the user must still exist and be active, and the token takes the
+ * role and home clinic the database has now. A super admin who no longer is
+ * one stops impersonating. Clinic staff then get their active clinic checked
+ * (`refreshClinicScope`). Throws `SessionRefused` (signed out) when the user
+ * is gone or deactivated, or when the database can't be read.
+ */
+export async function refreshLogin(
+  token: ClinicScopeToken,
+  opts: { switchTo?: unknown; startAt?: string | null } = {},
+): Promise<void> {
+  if (!token.uid) throw new SessionRefused("gone");
+  let user: LoginRow | null;
+  try {
+    user = await prisma.user.findUnique({
+      where: { id: token.uid },
+      select: { isActive: true, role: true, clinicId: true },
+    });
+  } catch (err) {
+    console.error("[auth] could not check the login; refusing this request", err);
+    throw new SessionRefused("unreadable");
+  }
+  if (!user) throw new SessionRefused("gone");
+  if (!user.isActive) throw new SessionRefused("inactive");
+  token.role = user.role as AppRole;
+  token.clinicId = user.clinicId;
+  if (token.role !== "SUPER_ADMIN") token.impersonatingClinicId = null;
+  if (!isMembershipRole(user.role)) {
+    token.activeClinicId = null;
+    token.activeRole = null;
+    return;
+  }
+  await refreshClinicScope(token, { ...opts, user });
+}
+
+/**
+ * Point a clinic staff token (clinic admin, provider, front desk) at the
+ * clinic it may act in, from the database (`refreshLogin` calls this):
  *  - `switchTo` (a clinic id, or null for home) is what the clinic switcher
  *    asked for through `update()`. Never trusted: a clinic they don't work at
  *    is refused, audit-logged, and the token stays where it was.
@@ -103,11 +163,12 @@ function cleanClinicId(v: unknown): string | null | "invalid" {
  *  - Otherwise the token keeps its active clinic while the membership lasts,
  *    and drops back to home the request after it is removed.
  * It also picks up a changed home clinic or role. If the database can't be
- * read, the token drops to the home clinic it carries (fail closed).
+ * read it throws `SessionRefused` (fail closed): the request is signed out
+ * rather than trusting the role the token carries.
  */
 export async function refreshClinicScope(
   token: ClinicScopeToken,
-  opts: { switchTo?: unknown; startAt?: string | null } = {},
+  opts: { switchTo?: unknown; startAt?: string | null; user?: Pick<LoginRow, "role" | "clinicId"> } = {},
 ): Promise<void> {
   if (!token.uid || !isMembershipRole(token.role)) return;
   const switching = opts.switchTo !== undefined;
@@ -126,7 +187,7 @@ export async function refreshClinicScope(
       metadata: { from: fromClinicId, malformed: asked === "invalid" },
     });
     // Ignored: stay in the clinic they were in, if they still work there.
-    await refreshClinicScope(token);
+    await refreshClinicScope(token, { user: opts.user });
   };
   if (switching && asked === "invalid") return denySwitch();
 
@@ -138,15 +199,14 @@ export async function refreshClinicScope(
 
   let scope: Awaited<ReturnType<typeof resolveClinicScope>>;
   try {
-    scope = await resolveClinicScope(token.uid, want);
+    scope = await resolveClinicScope(token.uid, want, opts.user);
   } catch (err) {
-    console.error("[clinic-membership] could not check the active clinic; using home", err);
-    scope = null;
+    console.error("[clinic-membership] could not check the active clinic; refusing this request", err);
+    throw new SessionRefused("unreadable");
   }
   if (!scope) {
-    // Unreadable, or no longer clinic staff with a home clinic:
-    // act as the home clinic and role the token carries (the pre-membership behavior).
-    token.activeClinicId = token.clinicId ?? null;
+    // Clinic staff with no home clinic (it was deleted): no clinic to act in.
+    token.activeClinicId = null;
     token.activeRole = token.role;
     return;
   }

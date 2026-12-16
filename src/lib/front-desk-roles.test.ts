@@ -19,7 +19,7 @@ import {
   homePathFor,
   patientPageParts,
 } from "./roles";
-import { staffAtClinicWhere, userClinics } from "./clinic-membership";
+import { SessionRefused, staffAtClinicWhere, userClinics } from "./clinic-membership";
 import { GET as listTeam, POST as addTeamMember } from "../app/api/clinic/team/route";
 import { DELETE as removeTeamMember, PATCH as editTeamMember } from "../app/api/clinic/team/[id]/route";
 import { POST as createUser } from "../app/api/admin/users/route";
@@ -180,6 +180,97 @@ test("making a clinic admin front desk takes their admin powers away on their ne
   db.tables.user.find((u) => u.id === "ops")!.role = "CLINIC_ADMIN";
   ({ session } = await request(token));
   assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+});
+
+// ── Deactivated, removed and changed logins, every request ──────────────────
+
+const refused = (reason: string) => (e: Error) => e.name === "SessionRefused" && e.message.includes(reason);
+const setUser = (id: string, patch: Record<string, unknown>) => Object.assign(db.tables.user.find((u) => u.id === id)!, patch);
+
+test("a deactivated clinic admin is signed out on their next request", async () => {
+  let { token, session } = await request(await signIn("boss"));
+  assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+  setUser("boss", { isActive: false });
+  // NextAuth turns a throw in the JWT callback into "no session": routes 401, pages /login.
+  await assert.rejects(request(token), refused("inactive"));
+  as(null);
+  assert.equal(((await requireClinicAdminApi()) as { error: Response }).error.status, 401);
+  // Reactivated: the same login works again.
+  setUser("boss", { isActive: true });
+  ({ token, session } = await request(token));
+  assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+});
+
+test("a refused session logs one warning line; a login that couldn't be read stays an error", () => {
+  const warn = mock.method(console, "warn", () => {});
+  const error = mock.method(console, "error", () => {});
+  authOptions.logger!.error!("JWT_SESSION_ERROR", new SessionRefused("inactive") as never);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(warn.mock.calls[0].arguments[0], "[auth] session refused: inactive");
+  authOptions.logger!.error!("JWT_SESSION_ERROR", new SessionRefused("unreadable") as never);
+  authOptions.logger!.error!("SIGNIN_OAUTH_ERROR", new Error("other") as never);
+  assert.equal(error.mock.callCount(), 2);
+});
+
+test("a deactivated front desk is signed out on their next request", async () => {
+  const { token } = await request(await signIn("desk"));
+  setUser("desk", { isActive: false });
+  await assert.rejects(request(token), refused("inactive"));
+  // And a deleted login.
+  db.tables.user.splice(db.tables.user.findIndex((u) => u.id === "desk"), 1);
+  await assert.rejects(request(token), refused("gone"));
+});
+
+test("every role is re-checked: deactivated billing, call center, implementor, provider and super admin are all signed out", async () => {
+  db.tables.user.push(
+    { id: "bill", email: "bill@x.test", role: "BILLING_DEPT", clinicId: null, isActive: true, name: null, lastClinicId: null },
+    { id: "caller", email: "caller@x.test", role: "CALL_AGENT", clinicId: null, isActive: true, name: null, lastClinicId: null },
+    { id: "imp", email: "imp@x.test", role: "IMPLEMENTOR", clinicId: null, isActive: true, name: null, lastClinicId: null },
+  );
+  for (const id of ["bill", "caller", "imp", "doc", "root"]) {
+    const { token, session } = await request(await signIn(id));
+    assert.ok(session.user.id, id);
+    setUser(id, { isActive: false });
+    await assert.rejects(request(token), refused("inactive"), id);
+  }
+});
+
+test("a removed front desk membership ends on the next request; a removed home role does too", async () => {
+  db.tables.clinicMembership.push({ userId: "desk", clinicId: "clinic-b", role: "FRONT_DESK", createdById: "root" });
+  let { token, session } = await request(await signIn("desk"), { clinicId: "clinic-b" });
+  assert.equal(session.user.effectiveClinicId, "clinic-b");
+  assert.equal(session.user.originalRole, "FRONT_DESK");
+  db.tables.clinicMembership.splice(db.tables.clinicMembership.findIndex((m) => m.userId === "desk"), 1);
+  ({ token, session } = await request(token));
+  assert.equal(session.user.effectiveClinicId, "clinic-a", "back home");
+
+  // Their role is whatever the user row says now, for any role: made billing, they lose the clinic.
+  setUser("desk", { role: "BILLING_DEPT", clinicId: null });
+  ({ session } = await request(token));
+  assert.equal(session.user.originalRole, "BILLING_DEPT");
+  assert.equal(session.user.effectiveClinicId, null);
+});
+
+test("super admins are unaffected: sign-in, impersonation and other people's deactivation leave them working", async () => {
+  let { token, session } = await request(await signIn("root"));
+  assert.equal(session.user.originalRole, "SUPER_ADMIN");
+  ({ token, session } = await request(token, { impersonatingClinicId: "clinic-a" }));
+  assert.equal(session.user.effectiveClinicId, "clinic-a");
+  assert.equal(session.user.impersonating, true);
+  setUser("boss", { isActive: false });
+  setUser("desk", { isActive: false });
+  ({ token, session } = await request(token));
+  assert.equal(session.user.effectiveClinicId, "clinic-a", "still impersonating");
+  assert.equal(session.user.originalRole, "SUPER_ADMIN");
+  as(session);
+  assert.ok(!("error" in (await requireClinicAdminApi())));
+
+  // A super admin who is no longer one stops impersonating at once.
+  setUser("root", { role: "BILLING_DEPT" });
+  ({ session } = await request(token));
+  assert.equal(session.user.originalRole, "BILLING_DEPT");
+  assert.equal(session.user.impersonating, false);
+  assert.equal(session.user.effectiveClinicId, null);
 });
 
 test("the front desk can also work at another clinic, with a role there, and switch to it", async () => {

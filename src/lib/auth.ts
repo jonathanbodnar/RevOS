@@ -7,7 +7,7 @@ import { securityAlert } from "./security-alert";
 import { decryptSecret } from "./encryption";
 import { verifyTotp } from "./totp";
 import type { AppRole } from "./roles";
-import { isMembershipRole, refreshClinicScope } from "./clinic-membership";
+import { isMembershipRole, refreshLogin, SessionRefused } from "./clinic-membership";
 
 // In-process failed-login counter, used only to ALERT on likely brute force —
 // NOT to hard-lock the account. A hard per-email lock would let anyone who
@@ -81,6 +81,19 @@ export const authOptions: NextAuthOptions = {
   // a stolen token expires the same workday rather than a month later.
   session: { strategy: "jwt", maxAge: 8 * 60 * 60, updateAge: 24 * 60 * 60 },
   pages: { signIn: "/login" },
+  // A deactivated or deleted user's session being refused (SessionRefused,
+  // thrown by the JWT callback) is expected, not a server fault: one warning
+  // line. Everything else, including a login that couldn't be read, stays an
+  // error as NextAuth logs it.
+  logger: {
+    error(code, metadata) {
+      if (code === "JWT_SESSION_ERROR" && metadata instanceof SessionRefused && metadata.reason !== "unreadable") {
+        console.warn(`[auth] session refused: ${metadata.reason}`);
+        return;
+      }
+      console.error(`[next-auth][error][${code}]`, metadata);
+    },
+  },
   providers: [
     CredentialsProvider({
       name: "Email + Password",
@@ -147,7 +160,7 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async jwt({ token, user, trigger, session }) {
       // Where clinic staff start: their last clinic, if they
-      // still work there (checked in refreshClinicScope).
+      // still work there (checked in refreshLogin).
       let startAt: string | null | undefined;
       if (user) {
         const u = user as unknown as {
@@ -174,13 +187,15 @@ export const authOptions: NextAuthOptions = {
               .impersonatingClinicId ?? null;
         }
         // Clinic staff: `update({ clinicId })` from the clinic
-        // switcher. Only a request; refreshClinicScope decides.
+        // switcher. Only a request; refreshLogin decides.
         if ("clinicId" in session) {
           switchTo = (session as { clinicId?: unknown }).clinicId;
         }
       }
-      // Every request: re-check the active clinic against the database.
-      await refreshClinicScope(token, { switchTo, startAt });
+      // Every request, every role: the user must still be active, and the role,
+      // home clinic and active clinic come from the database now. Throws
+      // (the request is signed out) when not, or when it can't be read.
+      await refreshLogin(token, { switchTo, startAt });
       return token;
     },
     async session({ session, token }): Promise<Session> {

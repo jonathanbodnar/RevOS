@@ -25,15 +25,24 @@
 --   - psql --single-transaction: the COMMIT ends psql's transaction early,
 --     which is what step 1 needs.
 -- If step 2 fails, nothing in it is applied; step 1 (an unused enum value) is
--- harmless on its own, and running the file again finishes the job.
+-- harmless on its own, and running the file again finishes the job. Before
+-- re-running in the same session, run ROLLBACK (or open a new connection):
+-- after an error the session sits in the failed transaction and refuses
+-- every statement until it ends.
+--
+-- Step 2 changes the constraint on "ClinicMembership", which needs an
+-- exclusive lock on the table. It gives up after 5 seconds rather than queue
+-- behind a long-running query (and hold up every request behind it); if it
+-- times out, ROLLBACK and run the file again.
 --
 -- Checked on a local embedded Postgres 17 (December 16, 2026), each way above
 -- (psql's two by sending the statements the way it does): main's schema, with
 -- the multi-clinic CHECK constraint, plus this file gives an empty
 -- `prisma migrate diff` to this branch's schema.prisma; a FRONT_DESK
 -- membership saves and a BILLING_DEPT one is still refused; running the file
--- twice changes nothing; and both steps in one transaction fail with the
--- error above and apply nothing. Prisma doesn't model CHECK constraints, so
+-- twice changes nothing; both steps in one transaction fail with the error
+-- above and apply nothing; and with the table held by another session, step 2
+-- gives up after 5 seconds, then ROLLBACK and a second run finish the job. Prisma doesn't model CHECK constraints, so
 -- the diff covers the enum; the queries at the end check the constraint.
 
 -- Step 1: the new role.
@@ -42,6 +51,7 @@ COMMIT;
 
 -- Step 2: memberships may be front desk too (they were clinic admin or provider only).
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE "ClinicMembership" DROP CONSTRAINT IF EXISTS "ClinicMembership_role_check";
 ALTER TABLE "ClinicMembership" ADD CONSTRAINT "ClinicMembership_role_check" CHECK ("role" IN ('CLINIC_ADMIN', 'PROVIDER', 'FRONT_DESK'));
 COMMIT;

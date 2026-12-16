@@ -52,6 +52,10 @@ What keeps each clinic's patients to its own staff:
   JWT callback checks the `ClinicMembership` row on every request. A clinic
   they don't work at is refused (`clinic_membership.switch_denied`), and a
   removed membership ends on their next request.
+- Every request, for every role, re-reads the login: a deactivated or deleted
+  user is signed out on their next request (not when their 8-hour session
+  runs out), and if the login can't be read the request is refused rather
+  than trusting the role in the token.
 - Only super admins grant or remove clinics (Admin → Users), and each change
   is audit-logged under the clinic it affects (`clinic_membership.add` /
   `.remove` / `.role_set`, `user.home_clinic.set`), so a clinic's audit log

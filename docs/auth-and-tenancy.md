@@ -66,16 +66,19 @@ a role per clinic. Code: `src/lib/clinic-membership.ts`.
   is ignored and logged as `clinic_membership.switch_denied`, and the token
   stays where it was. A granted switch is logged as `clinic_membership.switch`
   (`metadata.from/to/fromRole/toRole`), and the page goes to `/clinic`.
-- **Re-checked on every request.** The JWT callback runs on every session
-  read (each `getServerSession`, and `/api/auth/session`), and for clinic
-  staff (admins, providers, the front desk) it re-reads `User.clinicId`/`role` and the active
-  membership. Removing a membership, changing the role at a clinic, or moving
-  someone's home clinic applies on their next request; if their active
-  membership is gone they land back at home. If the database can't be read
-  the token falls back to the home clinic it carries (fail closed). Cost: one
-  or two indexed lookups per session read, for these three roles only. So
-  making a clinic admin front desk takes their admin powers away on their
-  next request.
+- **Re-checked on every request, for every role.** The JWT callback runs on
+  every session read (each `getServerSession`, and `/api/auth/session`) and
+  calls `refreshLogin`, which re-reads the user: it must still exist and be
+  active, and the token takes the role and home clinic the database has now
+  (a super admin who no longer is one stops impersonating). For clinic staff
+  (admins, providers, the front desk) it also checks the active membership.
+  So deactivating someone signs them out on their next request (routes 401,
+  pages go to `/login`, and `/api/auth/session` clears the cookie); removing
+  a membership, changing a role, or moving someone's home clinic also applies
+  on their next request, and if their active membership is gone they land
+  back at home. If the login or membership can't be read, the request is
+  signed out too (fail closed): the role the token carries is never used on
+  its own. Cost: one or two indexed lookups per session read.
 - **Last clinic.** A granted switch writes `User.lastClinicId`; sign-in starts
   there while they still work there (checked the same way), else at home.
 - **Managing it.** Super admins set a person's clinics in Admin → Users

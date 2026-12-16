@@ -219,7 +219,7 @@ test("a changed role at a clinic, or a moved home clinic, applies on the next re
   assert.equal(session.user.originalRole, "PROVIDER");
 });
 
-test("if the database can't be read, the session falls back to the home clinic in the token", async () => {
+test("if the login can't be read, the request is signed out (fail closed), never the token's role", async () => {
   const { token } = await request(await signIn("ops"), { clinicId: "clinic-b" });
   mock.method(console, "error", () => {});
   Reflect.set(prisma, "user", {
@@ -227,9 +227,16 @@ test("if the database can't be read, the session falls back to the home clinic i
       throw new Error("connection refused");
     },
   });
-  const { session } = await request(token);
-  assert.equal(session.user.effectiveClinicId, "clinic-a");
-  assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+  await assert.rejects(request(token), (e: Error) => e.name === "SessionRefused" && /unreadable/.test(e.message));
+  // Same when only the membership can't be read.
+  const users = db.tables.user;
+  Reflect.set(prisma, "user", { findUnique: async (a: { where: { id: string } }) => users.find((u) => u.id === a.where.id) ?? null });
+  Reflect.set(prisma, "clinicMembership", {
+    findUnique: async () => {
+      throw new Error("connection refused");
+    },
+  });
+  await assert.rejects(request(token), (e: Error) => e.name === "SessionRefused");
 });
 
 test("super admin impersonation is unchanged; nobody else can impersonate", async () => {
