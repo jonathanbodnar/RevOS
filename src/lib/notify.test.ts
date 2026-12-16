@@ -17,7 +17,7 @@ const payload = {
   source: "Subscription (auto)",
 };
 
-const ENV = ["FAILED_PAYMENT_WEBHOOK_URL", "FAILED_PAYMENT_WEBHOOK_INCLUDE_PII", "NEXT_PUBLIC_APP_URL"] as const;
+const ENV = ["FAILED_PAYMENT_WEBHOOK_URL", "FAILED_PAYMENT_WEBHOOK_INCLUDE_PII", "NEXT_PUBLIC_APP_URL", "SLACK_BOT_TOKEN", "SLACK_ALERT_CHANNEL"] as const;
 let saved: Record<string, string | undefined>;
 let restorePrisma: () => void;
 beforeEach(() => {
@@ -115,4 +115,43 @@ test("each failed payment records whether its alert was accepted", async () => {
   delete process.env.FAILED_PAYMENT_WEBHOOK_URL;
   await fail();
   assert.deepEqual(JSON.parse(String(alertRows()[1]!.metadata)), { sent: false, skipped: "no_channel" });
+});
+
+const slackApi = (json: unknown, status = 200) =>
+  mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(json), { status, headers: { "content-type": "application/json" } }));
+
+test("a Slack bot token posts the alert to the channel with chat.postMessage, and wins over a webhook URL", async () => {
+  process.env.SLACK_BOT_TOKEN = "xoxb-test-token";
+  process.env.SLACK_ALERT_CHANNEL = "#revos-support";
+  process.env.FAILED_PAYMENT_WEBHOOK_URL = "https://hooks.zapier.com/hooks/catch/1/abc/";
+  const f = slackApi({ ok: true, ts: "1.2" });
+
+  assert.deepEqual(await notifyFailedPayment(payload), { channel: "slack_bot", status: 200, accepted: true });
+  assert.equal(f.mock.callCount(), 1);
+  const [url, init] = f.mock.calls[0].arguments as [string, RequestInit];
+  assert.equal(url, "https://slack.com/api/chat.postMessage");
+  assert.equal((init.headers as Record<string, string>).Authorization, "Bearer xoxb-test-token");
+  const body = JSON.parse(String(init.body));
+  assert.equal(body.channel, "#revos-support");
+  assert.match(body.text, /Payment failed\* · Frisco &lt;North&gt;/);
+  assert.doesNotMatch(String(init.body), /xoxb-test-token/, "the token is only in the header");
+  assert.doesNotMatch(body.text, /Pat|pat@example|5555550123/);
+});
+
+test("Slack refusing a bot post (bot not in the channel) is recorded with Slack's reason, not as sent", async () => {
+  process.env.SLACK_BOT_TOKEN = "xoxb-test-token";
+  process.env.SLACK_ALERT_CHANNEL = "#revos-support";
+  slackApi({ ok: false, error: "not_in_channel" });
+  mock.method(console, "error", () => {});
+
+  assert.deepEqual(await notifyFailedPayment(payload), { channel: "slack_bot", status: 200, accepted: false, slackError: "not_in_channel" });
+});
+
+test("a bot token without a channel falls back to the webhook URL; neither means no alert", async () => {
+  process.env.SLACK_BOT_TOKEN = "xoxb-test-token";
+  assert.equal(await notifyFailedPayment(payload), null);
+  process.env.FAILED_PAYMENT_WEBHOOK_URL = "https://hooks.slack.com/services/T0/B0/x";
+  const f = reply(200);
+  assert.deepEqual(await notifyFailedPayment(payload), { channel: "slack", status: 200, accepted: true });
+  assert.equal(String(f.mock.calls[0].arguments[0]), "https://hooks.slack.com/services/T0/B0/x");
 });

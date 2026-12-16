@@ -42,6 +42,7 @@ Default seeded credentials come from `SUPER_ADMIN_EMAIL` /
 | `LUNARPAY_SECRET_KEY` | Server-side LunarPay key (`lp_sk_…`). |
 | `LUNARPAY_PUBLISHABLE_KEY` | Client-side key (`lp_pk_…`) for tokenization intentions. |
 | `LUNARPAY_WEBHOOK_SECRET` | Verify inbound LunarPay webhook HMAC (optional). |
+| `SLACK_BOT_TOKEN` + `SLACK_ALERT_CHANNEL` | Failed-payment alert posted to Slack by a Slack app's bot (xoxb- token with `chat:write`; add the bot to the channel). Takes precedence over the webhook URL. |
 | `FAILED_PAYMENT_WEBHOOK_URL` | Outbound webhook on payment failure (e.g. Zapier, optional). |
 | `INBODY_API_KEY` | LookinBody Web API key. |
 | `INBODY_ACCOUNT` | LookinBody account name (e.g. `revosinbody2`). |
