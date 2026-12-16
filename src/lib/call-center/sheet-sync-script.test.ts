@@ -314,7 +314,7 @@ test("setup from the editor: one run connects, sets up the status column and tur
   // The first sync ran: the row went to RevOS and got its RevOS ID.
   assert.equal(revos.pushes.at(-1)?.rows.length, 1);
   assert.equal(sheets[2].get(2, sheets[2].col("RevOS ID")), "L5550100101");
-  assert.deepEqual(revos.events, ["connect", "set_up_status", "turn_on", "setup"]);
+  assert.deepEqual(revos.events, ["connect", "set_up_status", "turn_on", "setup:v8_names_split"]);
 });
 
 test("setup again after updating the script keeps the saved key; a key RevOS turned off is asked for again", () => {
@@ -476,6 +476,29 @@ test("a Client ID column full of names (Kalós & Muse's MASTER tab) is read as t
   const again = revos.pushes.slice(before).flatMap((p) => p.rows);
   assert.equal(again.length, 3);
   assert.deepEqual([again[0].leadId, again[0].firstName, again[0].lastName, again[0].externalId], ["L5550100101", "Ana", "Test", null]);
+});
+
+test("names under Client ID next to a hidden column of real IDs (Kalós & Muse, Dec 16) are read as names", () => {
+  for (const idHeader of ["ID", "Client ID"]) {
+    const header = [idHeader, "Client ID", "Email", "Phone", "Disposition", "CC Rep", "Date Given"];
+    const master = new FakeSheet("MASTER", 1, [
+      header,
+      ["08cf0000-0000-4000-8000-000000000001", "Ana Test", "ana@example.test", 15550100101, "", "Rep A", "12/15"],
+      ["08cf0000-0000-4000-8000-000000000002", "Ben Sample", "", 15550100102, "", "Rep A", "12/15"],
+      ["08cf0000-0000-4000-8000-000000000003", "Cy Example", "", 15550100103, "", "Rep B", "12/15"],
+    ]);
+    master.hidden.add(1);
+    const revos = fakeRevos();
+    const e = env([master], revos.api);
+    e.fns.revosSetup();
+    const rows = revos.pushes.at(-1)!.rows;
+    assert.deepEqual(rows.map((r) => [r.firstName, r.lastName, r.externalId]), [
+      ["Ana", "Test", "08cf0000-0000-4000-8000-000000000001"],
+      ["Ben", "Sample", "08cf0000-0000-4000-8000-000000000002"],
+      ["Cy", "Example", "08cf0000-0000-4000-8000-000000000003"],
+    ], idHeader);
+    assert.ok(revos.events.includes("setup:v8_names_one"), revos.events.join(","));
+  }
 });
 
 test("a Client ID column of real IDs stays the CRM ID", () => {

@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 7;
+export const SCRIPT_VERSION = 8;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -17,7 +17,7 @@ export function sheetSyncBaseUrl(origin?: string | null): string {
 
 /** The script with RevOS's address filled in. */
 export function sheetSyncScript(baseUrl: string): string {
-  return SCRIPT.replace('"__REVOS_BASE_URL__"', JSON.stringify(baseUrl.replace(/\/+$/, ""))).replace(
+  return SCRIPT.replace('"__REVOS_BASE_URL__"', JSON.stringify(baseUrl.replace(/\/+$/, ""))).replaceAll(
     "__SCRIPT_VERSION__",
     String(SCRIPT_VERSION),
   );
@@ -54,6 +54,7 @@ var ID_HEADER = "RevOS ID", EDITED_HEADER = "RevOS edited";
 var PUSH_CHUNK = 400;
 // Apps Script stops a run at 6 minutes; stop early and continue next time.
 var TIME_BUDGET_MS = 4.5 * 60 * 1000;
+var VERSION = __SCRIPT_VERSION__;
 
 // Header names (any case) for each column the sync reads or writes.
 var ALIASES = {
@@ -111,7 +112,7 @@ function revosSetup() {
   if (!savedKeyWorks_() && !revosConnect(true)) return;
   if (!revosSetUpStatus()) return;
   if (revosTurnOn()) {
-    track_("setup");
+    track_("setup", setupDetail_());
     alert_("RevOS is set up and syncing every 5 minutes.\n\n" + describeColumns_());
   }
 }
@@ -157,7 +158,7 @@ function revosFindMerged() {
 /** Which column each field is read from: RevOS > Check columns. */
 function revosCheckColumns() {
   try {
-    track_("check_columns");
+    track_("check_columns", setupDetail_());
     alert_(describeColumns_());
   } catch (e) {
     alert_(e.message);
@@ -656,25 +657,50 @@ function mapColumns_(header) {
 }
 
 /**
- * An ID column ("Client ID") that holds people's names, on a tab with no other
- * name column, is read as the name column (Kalós & Muse's MASTER tab, Dec 16).
- * Names: no digits, no @, two or more words, in most of the first 200 rows.
+ * No First / Last / Name column: an ID or client column that holds people's
+ * names is read as the name column. Kalós & Muse's MASTER tab keeps names
+ * under "Client ID", next to a hidden column of real IDs (Dec 16). Names: no
+ * digits or @, two to five words, in most of the first 200 rows.
  */
+var NAMEISH_HEADER = /name|client|patient|guest|customer|contact|lead|member|\bid\b/;
+var NOT_NAME_HEADER = /e-?mail|phone|mobile|cell|date|status|disposition|\brep\b|caller|note|source|campaign|location|provider|service/;
 function namesInIdColumn_(sh, headerRow, cols) {
-  if (!cols.externalId || cols.firstName || cols.lastName || cols.fullName) return cols;
-  var n = Math.min(200, sh.getLastRow() - headerRow);
-  if (n <= 0) return cols;
-  var vals = sh.getRange(headerRow + 1, cols.externalId, n, 1).getValues(), seen = 0, names = 0;
+  if (cols.firstName || cols.lastName || cols.fullName) return cols;
+  var width = sh.getLastColumn(), n = Math.min(200, sh.getLastRow() - headerRow);
+  if (!width || n <= 0) return cols;
+  var header = sh.getRange(headerRow, 1, 1, width).getValues()[0].map(norm_);
+  var vals = sh.getRange(headerRow + 1, 1, n, width).getValues(), used = {};
+  Object.keys(cols).forEach(function (k) { if (k !== "externalId") used[cols[k]] = true; });
+  for (var col = 1; col <= width; col++) {
+    var h = header[col - 1] || "";
+    if (used[col] || !(col === cols.externalId || (NAMEISH_HEADER.test(h) && !NOT_NAME_HEADER.test(h)))) continue;
+    if (!looksLikeNames_(vals, col)) continue;
+    cols.fullName = col;
+    if (cols.externalId === col) delete cols.externalId;
+    return cols;
+  }
+  return cols;
+}
+
+function looksLikeNames_(vals, col) {
+  var seen = 0, names = 0;
   for (var i = 0; i < vals.length; i++) {
-    var t = cellText_(vals[i][0]).replace(/\s+/g, " ").trim();
+    var t = cellText_(vals[i][col - 1]).replace(/\s+/g, " ").trim();
     if (!t) continue;
     seen++;
-    if (!/[\d@]/.test(t) && /[A-Za-z\u00C0-\u024F]/.test(t) && /\S\s+\S/.test(t)) names++;
+    if (!/[\d@]/.test(t) && /[A-Za-zÀ-ɏ]/.test(t) && /\S\s+\S/.test(t) && t.split(" ").length <= 5) names++;
   }
-  if (seen < 3 || names < seen * 0.7) return cols;
-  cols.fullName = cols.externalId;
-  delete cols.externalId;
-  return cols;
+  return seen >= 3 && names >= seen * 0.7;
+}
+
+/** For RevOS's records: the script version and where names come from ("v8_names_one"). */
+function setupDetail_() {
+  try {
+    var c = findTab_().cols;
+    return "v" + VERSION + "_names_" + (c.firstName || c.lastName ? "split" : c.fullName ? "one" : "none");
+  } catch (e) {
+    return "v" + VERSION;
+  }
 }
 
 /** Add the missing sync columns at the end; never moves or deletes anything. */
