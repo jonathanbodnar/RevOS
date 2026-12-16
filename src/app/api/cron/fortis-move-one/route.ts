@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { payments } from "@/lib/payments";
 import { lunarpay } from "@/lib/lunarpay";
-import { moveOneSchedule, moveOneSubscription } from "@/lib/fortis-migration";
+import { cancelLunarPayOnlySubscription, moveOneSchedule, moveOneSubscription } from "@/lib/fortis-migration";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -20,6 +20,8 @@ const CUID = /^c[a-z0-9]{20,32}$/;
  *   LunarPay, refuses anything LunarPay charges within 2 hours, confirms
  *   LunarPay's cancel before RevOS takes it, and writes fortis_move.* audit
  *   rows (actor role WORKFLOW).
+ * POST ?kind=lunarpay_cancel&lpId=<LunarPay subscription id>     cancel a subscription
+ *   active at LunarPay that RevOS has no row for (from the list below).
  * GET ?list=1   what's still billed by LunarPay: RevOS's rows, plus anything
  *   active at LunarPay that RevOS has no row for.
  *
@@ -38,6 +40,13 @@ export async function POST(req: Request) {
   const denied = authed(req);
   if (denied) return denied;
   const url = new URL(req.url);
+  if (url.searchParams.get("kind") === "lunarpay_cancel") {
+    const lpId = Number(url.searchParams.get("lpId"));
+    if (!Number.isInteger(lpId) || lpId <= 0) return NextResponse.json({ ok: false, error: "Pass lpId=<LunarPay subscription id>." }, { status: 400 });
+    const result = await cancelLunarPayOnlySubscription(lpId, { id: null, role: "WORKFLOW" });
+    const ok = result.outcome === "cancelled";
+    return NextResponse.json({ ok, result }, { status: ok ? 200 : 409 });
+  }
   const id = url.searchParams.get("id") ?? "";
   const kind = url.searchParams.get("kind") === "schedule" ? "schedule" : "subscription";
   const card = url.searchParams.get("card");
@@ -84,15 +93,22 @@ export async function GET(req: Request) {
     }),
   ]);
   let lunarpayOnly: { subscriptions: number[]; schedules: number[] } | { error: string };
+  // Active at LunarPay but RevOS's row says otherwise (cancelled, or already moved):
+  // LunarPay would still bill these.
+  let lunarpayStillBilling: { subscription: number; revos: string }[] | { schedule: number; revos: string }[] | Record<string, unknown> = [];
   try {
     const [lpSubs, lpScheds] = await Promise.all([
       allActive((page) => lunarpay.listSubscriptions({ status: "active", page })),
       allActive((page) => lunarpay.listSchedules({ status: "active", page })),
     ]);
     const known = await Promise.all([
-      prisma.subscription.findMany({ where: { lunarpaySubscriptionId: { in: lpSubs.map((s) => s.id) } }, select: { lunarpaySubscriptionId: true } }),
-      prisma.paymentSchedule.findMany({ where: { lunarpayScheduleId: { in: lpScheds.map((s) => s.id) } }, select: { lunarpayScheduleId: true } }),
+      prisma.subscription.findMany({ where: { lunarpaySubscriptionId: { in: lpSubs.map((s) => s.id) } }, select: { lunarpaySubscriptionId: true, processor: true, status: true } }),
+      prisma.paymentSchedule.findMany({ where: { lunarpayScheduleId: { in: lpScheds.map((s) => s.id) } }, select: { lunarpayScheduleId: true, processor: true, status: true } }),
     ]);
+    lunarpayStillBilling = [
+      ...known[0].filter((r) => !(r.processor === "lunarpay" && r.status === "active")).map((r) => ({ subscription: r.lunarpaySubscriptionId!, revos: `${r.processor}/${r.status}` })),
+      ...known[1].filter((r) => !(r.processor === "lunarpay" && r.status === "active")).map((r) => ({ schedule: r.lunarpayScheduleId!, revos: `${r.processor}/${r.status}` })),
+    ] as never;
     const subIds = new Set(known[0].map((r) => r.lunarpaySubscriptionId));
     const schedIds = new Set(known[1].map((r) => r.lunarpayScheduleId));
     lunarpayOnly = {
@@ -107,5 +123,6 @@ export async function GET(req: Request) {
     subscriptions: subs.map((s) => ({ id: s.id, next: s.nextPaymentOn?.toISOString().slice(0, 10) ?? null })),
     schedules: schedules.map((s) => ({ id: s.id })),
     lunarpayOnly,
+    lunarpayStillBilling,
   });
 }
