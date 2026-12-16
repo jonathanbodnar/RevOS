@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { formatDate } from "@/lib/format";
 import { toCsv } from "@/lib/csv";
 import { DownloadCsvButton } from "@/components/download-csv-button";
-import { customerScopeWhere } from "@/lib/roles";
+import { canAdministerClinic, customerScopeWhere, patientPageParts } from "@/lib/roles";
 import { cardLastFour, cardMatchLabel, customersByCard, type CardMatch } from "@/lib/card-search";
 import { logAudit } from "@/lib/audit";
 import { logPageView } from "@/lib/page-view";
@@ -16,7 +16,11 @@ export default async function CustomersPage({
 }: {
   searchParams: Promise<{ q?: string; showInactive?: string }>;
 }) {
-  const { session, clinicId } = await requireClinicContext();
+  // The front desk's home: every patient at the clinic, to find one and take
+  // their payment. No "+ Add customer" and no CSV export for them.
+  const { session, clinicId } = await requireClinicContext({ allowFrontDesk: true });
+  const role = session.user.originalRole;
+  const view = patientPageParts(role).view;
   const sp = await searchParams;
   const q = (sp.q || "").trim();
   const showInactive = sp.showInactive === "1";
@@ -53,6 +57,7 @@ export default async function CustomersPage({
   const customers = [...found.filter((c) => cardMatches.has(c.id)), ...found.filter((c) => !cardMatches.has(c.id))];
 
   await logPageView(session, "ui.clinic_customers.view", { targetType: "Clinic", targetId: clinicId, clinicId }, {
+    view,
     searched: !!q,
     byCard: !!last4,
     cardMatches: cardMatches.size,
@@ -72,7 +77,8 @@ export default async function CustomersPage({
     });
   }
 
-  const csv = toCsv(
+  // The patient list as a file is an export; the front desk only looks people up.
+  const csv = view === "front_desk" ? null : toCsv(
     [
       "Name",
       "Email",
@@ -123,8 +129,8 @@ export default async function CustomersPage({
           >
             {showInactive ? "Hide inactive" : "Show inactive"}
           </Link>
-          <DownloadCsvButton csv={csv} filename="customers.csv" />
-          {session.user.originalRole !== "PROVIDER" && (
+          {csv !== null && <DownloadCsvButton csv={csv} filename="customers.csv" />}
+          {canAdministerClinic(role) && (
             <Link href="/clinic/customers/new" className="btn-primary">
               + Add customer
             </Link>

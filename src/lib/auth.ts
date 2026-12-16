@@ -36,9 +36,10 @@ function recordLoginFail(email: string): number {
  * currently scoped to in the JWT so their view behaves like a clinic-admin
  * of that clinic, without losing the ability to step back out.
  *
- * A clinic admin or provider who works at several clinics acts in one at a
- * time (the active clinic, picked in the clinic switcher), with their role
- * THERE as `role`/`originalRole` — see src/lib/clinic-membership.ts.
+ * Clinic staff (a clinic admin, provider or front desk) who work at several
+ * clinics act in one at a time (the active clinic, picked in the clinic
+ * switcher), with their role THERE as `role`/`originalRole` — see
+ * src/lib/clinic-membership.ts.
  */
 declare module "next-auth" {
   interface Session {
@@ -47,7 +48,7 @@ declare module "next-auth" {
       email: string;
       name?: string | null;
       // The role every guard checks: the role at the active clinic for a
-      // clinic admin or provider; the stored role for everyone else.
+      // clinic admin, provider or front desk; the stored role for everyone else.
       role: AppRole;
       // The HOME clinic and role (User.clinicId / User.role).
       clinicId: string | null;
@@ -68,7 +69,7 @@ declare module "next-auth/jwt" {
     role?: AppRole;
     clinicId?: string | null;
     impersonatingClinicId?: string | null;
-    // Clinic admins and providers: the clinic they act in and their role
+    // Clinic staff (admins, providers, front desk): the clinic they act in and their role
     // there. Re-checked against the database on every request.
     activeClinicId?: string | null;
     activeRole?: AppRole | null;
@@ -145,7 +146,7 @@ export const authOptions: NextAuthOptions = {
   ],
   callbacks: {
     async jwt({ token, user, trigger, session }) {
-      // Where a clinic admin or provider starts: their last clinic, if they
+      // Where clinic staff start: their last clinic, if they
       // still work there (checked in refreshClinicScope).
       let startAt: string | null | undefined;
       if (user) {
@@ -172,7 +173,7 @@ export const authOptions: NextAuthOptions = {
             (session as { impersonatingClinicId?: string | null })
               .impersonatingClinicId ?? null;
         }
-        // Clinic admins and providers: `update({ clinicId })` from the clinic
+        // Clinic staff: `update({ clinicId })` from the clinic
         // switcher. Only a request; refreshClinicScope decides.
         if ("clinicId" in session) {
           switchTo = (session as { clinicId?: unknown }).clinicId;
@@ -185,7 +186,7 @@ export const authOptions: NextAuthOptions = {
     async session({ session, token }): Promise<Session> {
       const homeRole = (token.role as AppRole) || "CLINIC_ADMIN";
       const ownClinicId = (token.clinicId as string | null) ?? null;
-      // Clinic admins and providers act in their active clinic with their
+      // Clinic staff act in their active clinic with their
       // role there; the jwt callback just checked both against the database.
       const clinicUser = isMembershipRole(homeRole);
       const role: AppRole =

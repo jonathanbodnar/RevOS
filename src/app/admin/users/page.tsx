@@ -9,6 +9,7 @@ const ROLE_LABEL: Record<string, string> = {
   SUPER_ADMIN: "Super admin",
   CLINIC_ADMIN: "Clinic admin",
   PROVIDER: "Provider",
+  FRONT_DESK: "Front desk",
   BILLING_DEPT: "Billing dept",
   CALL_AGENT: "Call center",
   IMPLEMENTOR: "Implementor",
@@ -50,6 +51,7 @@ export default async function AdminUsersPage() {
   await logPageView(session, "ui.admin_users.view", null, {
     users: users.length,
     multiClinic: users.filter((u) => u.clinicMemberships.length > 0).length,
+    frontDesk: users.filter((u) => u.role === "FRONT_DESK" || u.clinicMemberships.some((m) => m.role === "FRONT_DESK")).length,
   });
 
   return (
@@ -57,14 +59,16 @@ export default async function AdminUsersPage() {
       <div>
         <h2 className="text-xl font-semibold text-slate-900">Users</h2>
         <p className="text-sm text-slate-500 mt-0.5">
-          Clinic admins, providers, the billing department, the call center
-          and implementors. Providers see only the patients assigned to them;
-          billing sees cross-clinic reporting; call center users work leads
-          for the clinics you pick; implementors fill in the daily flash
-          report for the clinics you pick. A clinic admin or provider who
-          works at more than one clinic keeps one login: add the other clinics
-          under their clinic, with their role at each, and they switch between
-          them in the sidebar.
+          Clinic admins, providers, the front desk, the billing department,
+          the call center and implementors. Providers see only the patients
+          assigned to them; the front desk adds and runs patients&apos; cards
+          (no refunds, plans or settings); billing sees cross-clinic
+          reporting; call center users work leads for the clinics you pick;
+          implementors fill in the daily flash report for the clinics you
+          pick. A clinic admin, provider or front desk who works at more than
+          one clinic keeps one login: add the other clinics under their
+          clinic, with their role at each, and they switch between them in
+          the sidebar.
         </p>
       </div>
       <UsersClient

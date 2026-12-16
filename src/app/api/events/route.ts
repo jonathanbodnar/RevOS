@@ -75,6 +75,36 @@ const ACTIONS = [
   "ui.admin_flow_settings.error",
   // Patient profile → the Texts card opened.
   "ui.customer_texts.open",
+  // Patient profile → "+ Add card" opened / closed without saving, and errors
+  // shown in it; a saved card is logged by its route as payment_method.create.
+  "ui.add_card.open",
+  "ui.add_card.close",
+  "ui.add_card.error",
+  // Patient profile → the save-card link copied, "Regenerate" cancelled, and
+  // errors; the links are logged by their route as save_card_link.create/.rotate.
+  "ui.card_link.copy",
+  "ui.card_link.cancel",
+  "ui.card_link.error",
+  // Patient profile → one-time charge errors; charges are logged by their route.
+  "ui.charge_form.error",
+  // Patient profile → holds: "+ Place hold" opened, a hold form, capture or
+  // void dismissed (detail = which), and errors; the holds themselves are
+  // logged by their routes as hold.place/.capture/.void.
+  "ui.holds.open",
+  "ui.holds.cancel",
+  "ui.holds.error",
+  // Clinic → Team: the add or edit form opened / cancelled, a remove not
+  // confirmed (detail = add|edit|remove), a role picked (detail =
+  // "add:FRONT_DESK"), and errors. Changes are logged by the team routes
+  // (team.member.add/.update/.role_set/.remove).
+  "ui.clinic_team.open",
+  "ui.clinic_team.cancel",
+  "ui.clinic_team.role",
+  "ui.clinic_team.error",
+  // Admin → Users → Add a user: a role picked (detail = the role), and errors;
+  // the user is logged by its route as user.create.
+  "ui.admin_users.role",
+  "ui.admin_users.error",
 ] as const;
 
 const Body = z.object({

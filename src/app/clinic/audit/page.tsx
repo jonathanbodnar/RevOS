@@ -1,5 +1,4 @@
-import { redirect } from "next/navigation";
-import { requireClinicContext } from "@/lib/session";
+import { requireClinicAdminContext } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { formatDate } from "@/lib/format";
 
@@ -7,11 +6,11 @@ export const dynamic = "force-dynamic";
 
 /**
  * Clinic-scoped audit log. Clinic admins (and super admins impersonating) see
- * their own clinic's activity only. Providers don't get audit access.
+ * their own clinic's activity only. Providers and the front desk don't get
+ * audit access.
  */
 export default async function ClinicAuditPage() {
-  const { session, clinicId } = await requireClinicContext();
-  if (session.user.originalRole === "PROVIDER") redirect("/clinic");
+  const { clinicId } = await requireClinicAdminContext();
 
   const logs = await prisma.auditLog.findMany({
     // "ui.*" rows are page views and taps recorded for telemetry (stamped with

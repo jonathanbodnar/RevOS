@@ -46,7 +46,23 @@ export type AppEvent =
   | "ui.admin_flow_settings.reset"
   | "ui.admin_flow_settings.preview"
   | "ui.admin_flow_settings.error"
-  | "ui.customer_texts.open";
+  | "ui.customer_texts.open"
+  | "ui.add_card.open"
+  | "ui.add_card.close"
+  | "ui.add_card.error"
+  | "ui.card_link.copy"
+  | "ui.card_link.cancel"
+  | "ui.card_link.error"
+  | "ui.charge_form.error"
+  | "ui.holds.open"
+  | "ui.holds.cancel"
+  | "ui.holds.error"
+  | "ui.clinic_team.open"
+  | "ui.clinic_team.cancel"
+  | "ui.clinic_team.role"
+  | "ui.clinic_team.error"
+  | "ui.admin_users.role"
+  | "ui.admin_users.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

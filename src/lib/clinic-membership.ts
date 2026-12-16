@@ -1,12 +1,13 @@
 /**
  * One login across clinics (Lisa's request, December 2026).
  *
- * A CLINIC_ADMIN or PROVIDER has a HOME clinic and role (`User.clinicId`,
- * `User.role`) and may also work at other clinics through `ClinicMembership`
- * rows, with a role per clinic: Amber is a provider at several clinics; ops
- * staff manage several. The session acts in one clinic at a time, the ACTIVE
- * clinic, and the person's role there is the role every guard reads
- * (`session.user.originalRole`; see the session callback in auth.ts).
+ * A CLINIC_ADMIN, PROVIDER or FRONT_DESK has a HOME clinic and role
+ * (`User.clinicId`, `User.role`) and may also work at other clinics through
+ * `ClinicMembership` rows, with a role per clinic: Amber is a provider at
+ * several clinics; ops staff manage several. The session acts in one clinic
+ * at a time, the ACTIVE clinic, and the person's role there is the role every
+ * guard reads (`session.user.originalRole`; see the session callback in
+ * auth.ts).
  *
  * Switching goes through NextAuth `update({ clinicId })`. The JWT callback
  * never trusts that id: `refreshClinicScope` re-reads the database on every
@@ -19,29 +20,36 @@
  */
 import { prisma } from "./prisma";
 import { logAudit } from "./audit";
-import type { AppRole } from "./roles";
+import {
+  CLINIC_ROLE_LABEL,
+  CLINIC_STAFF_ROLES,
+  isClinicStaffRole,
+  type AppRole,
+  type ClinicStaffRole,
+} from "./roles";
 
-/** The roles a person can hold at a clinic, at home or through a membership. */
-export const MEMBERSHIP_ROLES = ["CLINIC_ADMIN", "PROVIDER"] as const;
-export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
+/**
+ * The roles a person can hold at a clinic, at home or through a membership.
+ * The front desk is one of them, so a changed role (say a clinic admin made
+ * front desk) is re-read on their next request like any other.
+ */
+export const MEMBERSHIP_ROLES = CLINIC_STAFF_ROLES;
+export type MembershipRole = ClinicStaffRole;
 
 export function isMembershipRole(role: unknown): role is MembershipRole {
-  return role === "CLINIC_ADMIN" || role === "PROVIDER";
+  return isClinicStaffRole(role);
 }
 
-export const MEMBERSHIP_ROLE_LABEL: Record<MembershipRole, string> = {
-  CLINIC_ADMIN: "Clinic admin",
-  PROVIDER: "Provider",
-};
+export const MEMBERSHIP_ROLE_LABEL: Record<MembershipRole, string> = CLINIC_ROLE_LABEL;
 
 /** A clinic and the person's role there. */
 export type ClinicScope = { clinicId: string; role: MembershipRole };
 
 /**
- * Where a clinic admin or provider may act, read fresh from the database:
- * `want` if it is their home clinic or they still have a membership there,
- * else their home clinic (`granted: false`). Null for anyone who isn't a
- * clinic admin or provider with a home clinic.
+ * Where a clinic admin, provider or front desk may act, read fresh from the
+ * database: `want` if it is their home clinic or they still have a
+ * membership there, else their home clinic (`granted: false`). Null for
+ * anyone who isn't clinic staff with a home clinic.
  */
 export async function resolveClinicScope(
   userId: string,
@@ -86,7 +94,7 @@ function cleanClinicId(v: unknown): string | null | "invalid" {
 
 /**
  * Point the token at the clinic it may act in. The JWT callback calls this on
- * EVERY request for clinic admins and providers:
+ * EVERY request for clinic staff (clinic admins, providers, the front desk):
  *  - `switchTo` (a clinic id, or null for home) is what the clinic switcher
  *    asked for through `update()`. Never trusted: a clinic they don't work at
  *    is refused, audit-logged, and the token stays where it was.
@@ -136,7 +144,7 @@ export async function refreshClinicScope(
     scope = null;
   }
   if (!scope) {
-    // Unreadable, or no longer a clinic admin/provider with a home clinic:
+    // Unreadable, or no longer clinic staff with a home clinic:
     // act as the home clinic and role the token carries (the pre-membership behavior).
     token.activeClinicId = token.clinicId ?? null;
     token.activeRole = token.role;
@@ -178,7 +186,7 @@ export async function refreshClinicScope(
 /** One clinic in a person's switcher. */
 export type UserClinic = { id: string; name: string; role: MembershipRole; home: boolean };
 
-/** Every clinic a clinic admin or provider works at: home first, then the rest by name. */
+/** Every clinic a clinic admin, provider or front desk works at: home first, then the rest by name. */
 export async function userClinics(userId: string): Promise<UserClinic[]> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -199,12 +207,14 @@ export async function userClinics(userId: string): Promise<UserClinic[]> {
 }
 
 /**
- * Prisma `where` for the people who hold `role` at a clinic: at home there,
- * or through a membership. Spread into a `user.findMany` (add `isActive`).
+ * Prisma `where` for the people who hold `role` (or any of several roles) at
+ * a clinic: at home there, or through a membership. Spread into a
+ * `user.findMany` (add `isActive`).
  */
-export function staffAtClinicWhere(clinicId: string, role: MembershipRole) {
+export function staffAtClinicWhere(clinicId: string, role: MembershipRole | readonly MembershipRole[]) {
+  const match = typeof role === "string" ? role : { in: [...role] };
   return {
-    OR: [{ clinicId, role }, { clinicMemberships: { some: { clinicId, role } } }],
+    OR: [{ clinicId, role: match }, { clinicMemberships: { some: { clinicId, role: match } } }],
   };
 }
 

@@ -3,6 +3,7 @@ import { AppShell } from "@/components/app-shell";
 import { ClinicSwitcher } from "@/components/clinic-switcher";
 import { prisma } from "@/lib/prisma";
 import { isMembershipRole, userClinics } from "@/lib/clinic-membership";
+import { clinicNavFor } from "@/lib/roles";
 import { ImpersonationBanner } from "../admin/impersonation-banner";
 
 export const dynamic = "force-dynamic";
@@ -12,43 +13,26 @@ export default async function ClinicLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { session, clinicId } = await requireClinicContext();
+  // The front desk gets the layout; each page decides on its own whether
+  // they may see it (only the patient list and patient pages say yes).
+  const { session, clinicId } = await requireClinicContext({ allowFrontDesk: true });
   const clinic = await prisma.clinic.findUnique({ where: { id: clinicId } });
   // `originalRole` is the role at the ACTIVE clinic: someone who is an admin
   // at one clinic and a provider at another gets the provider workspace here.
-  const isProvider = session.user.originalRole === "PROVIDER";
-  // Clinic admins and providers who work at more than one clinic get a
-  // switcher (super admins switch by impersonating instead).
+  const role = session.user.originalRole;
+  const isProvider = role === "PROVIDER";
+  const isFrontDesk = role === "FRONT_DESK";
+  // Clinic staff who work at more than one clinic get a switcher (super
+  // admins switch by impersonating instead).
   const clinics =
     !session.user.impersonating && isMembershipRole(session.user.homeRole)
       ? await userClinics(session.user.id)
       : [];
 
   // Providers get a clinical-only workspace: their assigned patients and
-  // training. No billing tables, clinic-wide payment links, team, or settings.
-  const nav = isProvider
-    ? [
-        { href: "/clinic", label: "Overview", icon: "home" as const },
-        { href: "/clinic/customers", label: "My patients", icon: "users" as const },
-        { href: "/clinic/learn", label: "Training", icon: "book" as const },
-      ]
-    : [
-        { href: "/clinic", label: "Overview", icon: "home" as const },
-        { href: "/clinic/customers", label: "Customers", icon: "users" as const },
-        { href: "/clinic/bookings", label: "Bookings to enter", icon: "calendar" as const },
-        { href: "/clinic/reports", label: "At-risk patients", icon: "target" as const },
-        { href: "/clinic/leaderboard", label: "Leaderboard", icon: "trophy" as const },
-        { href: "/clinic/charges", label: "Transactions", icon: "receipt" as const },
-        { href: "/clinic/earnings", label: "Earnings", icon: "receipt" as const },
-        { href: "/clinic/subscriptions", label: "Subscriptions", icon: "refresh" as const },
-        { href: "/clinic/installments", label: "Installments", icon: "calendar" as const },
-        { href: "/clinic/invoices", label: "Payment links", icon: "link" as const },
-        { href: "/clinic/learn", label: "Training", icon: "book" as const },
-        { href: "/clinic/audit", label: "Audit log", icon: "list" as const },
-        { href: "/clinic/team", label: "Team", icon: "user" as const },
-        { href: "/clinic/settings", label: "Settings", icon: "settings" as const },
-        { href: "/clinic/api", label: "API", icon: "link" as const },
-      ];
+  // training. The front desk gets the patient list only. No billing tables,
+  // clinic-wide payment links, team, or settings for either.
+  const nav = clinicNavFor(role);
 
   return (
     <AppShell
@@ -58,7 +42,9 @@ export default async function ClinicLayout({
           ? "Super admin view — all actions audit-logged"
           : isProvider
             ? "Provider workspace"
-            : "Clinic workspace"
+            : isFrontDesk
+              ? "Front desk: add and run patients' cards"
+              : "Clinic workspace"
       }
       nav={nav}
       session={session}
@@ -69,6 +55,9 @@ export default async function ClinicLayout({
         ) : undefined
       }
       banner={<ImpersonationBanner impersonating={session.user.impersonating} />}
+      // The assistant answers from training and clinic-wide counts, neither
+      // of which is the front desk's.
+      hideChat={isFrontDesk}
     >
       {children}
     </AppShell>

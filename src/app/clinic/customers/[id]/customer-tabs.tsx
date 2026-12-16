@@ -6,7 +6,9 @@ import { createContext, useCallback, useContext, useState } from "react";
 /**
  * Client-side tab switcher for the customer profile. All tab contents are
  * server-rendered and passed in as nodes; we just toggle visibility so state
- * is preserved and there's no refetch when switching tabs.
+ * is preserved and there's no refetch when switching tabs. A tab passed as
+ * null isn't offered (the front desk gets no clinical tabs); with Overview
+ * alone there's no tab bar at all.
  */
 const TAB_IDS = ["overview", "notes", "chart", "inbody"] as const;
 type TabId = (typeof TAB_IDS)[number];
@@ -35,16 +37,18 @@ export function CustomerTabs({
   initialTab,
 }: {
   overview: React.ReactNode;
-  notes: React.ReactNode;
-  chart: React.ReactNode;
-  inbody: React.ReactNode;
+  /** null: the role doesn't get this tab. */
+  notes: React.ReactNode | null;
+  chart: React.ReactNode | null;
+  inbody: React.ReactNode | null;
   notesCount: number;
   inbodyCount: number;
   /** Tab to open first, e.g. from a `?tab=inbody` link. Unknown values fall back to Overview. */
   initialTab?: string;
 }) {
+  const content: Record<TabId, React.ReactNode | null> = { overview, notes, chart, inbody };
   const [active, setActive] = useState<TabId>(
-    isTabId(initialTab) ? initialTab : "overview",
+    isTabId(initialTab) && content[initialTab] !== null ? initialTab : "overview",
   );
   const [badgeOverrides, setBadgeOverrides] = useState<
     Partial<Record<TabId, number>>
@@ -55,16 +59,18 @@ export function CustomerTabs({
     );
   }, []);
 
-  const tabs: { id: TabId; label: string; badge?: number }[] = [
-    { id: "overview", label: "Overview" },
-    { id: "notes", label: "Notes", badge: badgeOverrides.notes ?? notesCount },
-    { id: "chart", label: "Program chart" },
-    { id: "inbody", label: "InBody", badge: badgeOverrides.inbody ?? inbodyCount },
-  ];
+  const tabs = (
+    [
+      { id: "overview", label: "Overview" },
+      { id: "notes", label: "Notes", badge: badgeOverrides.notes ?? notesCount },
+      { id: "chart", label: "Program chart" },
+      { id: "inbody", label: "InBody", badge: badgeOverrides.inbody ?? inbodyCount },
+    ] as { id: TabId; label: string; badge?: number }[]
+  ).filter((t) => content[t.id] !== null);
 
   return (
     <div>
-      <div className="flex gap-1 border-b border-slate-200 mb-6">
+      <div className={tabs.length > 1 ? "flex gap-1 border-b border-slate-200 mb-6" : "hidden"}>
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -89,10 +95,11 @@ export function CustomerTabs({
       </div>
 
       <SetBadgeContext.Provider value={setBadge}>
-        <div className={active === "overview" ? "" : "hidden"}>{overview}</div>
-        <div className={active === "notes" ? "" : "hidden"}>{notes}</div>
-        <div className={active === "chart" ? "" : "hidden"}>{chart}</div>
-        <div className={active === "inbody" ? "" : "hidden"}>{inbody}</div>
+        {tabs.map((t) => (
+          <div key={t.id} className={active === t.id ? "" : "hidden"}>
+            {content[t.id]}
+          </div>
+        ))}
       </SetBadgeContext.Provider>
     </div>
   );
