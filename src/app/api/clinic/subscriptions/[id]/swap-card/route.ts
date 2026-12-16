@@ -18,7 +18,8 @@ import { logAudit } from "@/lib/audit";
  * Providers can't. Rescheduling and cancelling stay with super admins.
  */
 const Body = z.object({
-  paymentMethodId: z.string().min(1),
+  // A payment method id (cuid); capped so a bad request never lands in the audit log at length.
+  paymentMethodId: z.string().min(1).max(40),
 });
 
 export async function POST(

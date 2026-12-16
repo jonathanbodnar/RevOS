@@ -61,17 +61,27 @@ export async function POST(
       { status: 400 },
     );
   }
+  if (schedule.processor !== "fortis") {
+    // From before Dec 2026 and never moved: nobody bills it. Recorded like
+    // swap-card's refusal.
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: "installment_schedule.reschedule.failed",
+      targetType: "PaymentSchedule",
+      targetId: schedule.id,
+      metadata: { stage: "not_billed_by_revos", processor: schedule.processor },
+    });
+    return NextResponse.json(
+      { error: "RevOS doesn't bill this plan (it never moved to RevOS billing), so there is nothing to reschedule." },
+      { status: 409 },
+    );
+  }
   if (!schedule.paymentMethodId) {
     return NextResponse.json(
       { error: "Schedule has no payment method." },
       { status: 400 },
-    );
-  }
-
-  if (schedule.processor !== "fortis") {
-    return NextResponse.json(
-      { error: "RevOS doesn't bill this plan (it never moved to RevOS billing), so there is nothing to reschedule." },
-      { status: 409 },
     );
   }
   if (await hasUnsettledAttempt("installment", schedule.id)) {

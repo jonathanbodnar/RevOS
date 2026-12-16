@@ -55,6 +55,17 @@ export async function POST(
     );
   }
   if (sub.processor !== "fortis") {
+    // From before Dec 2026 and never moved: nobody bills it. Recorded like
+    // swap-card's refusal.
+    await logAudit({
+      actorId: session.user.id,
+      actorRole: session.user.originalRole,
+      clinicId,
+      action: "subscription.reschedule.failed",
+      targetType: "Subscription",
+      targetId: sub.id,
+      metadata: { stage: "not_billed_by_revos", processor: sub.processor },
+    });
     return NextResponse.json(
       { error: "RevOS doesn't bill this subscription (it never moved to RevOS billing). Cancel it, then restart it on a card." },
       { status: 409 },

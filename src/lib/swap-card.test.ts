@@ -102,6 +102,21 @@ test("a subscription RevOS doesn't bill (from before Dec 2026, never moved) is r
   }
 });
 
+test("an over-long payment method id is refused before anything is read or recorded", async () => {
+  mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
+  const find = mock.method(prisma.subscription, "findFirst", async () => activeSub);
+  const res = await swapCard(
+    new Request("http://localhost/api/clinic/subscriptions/sub-1/swap-card", {
+      method: "POST",
+      body: JSON.stringify({ paymentMethodId: "x".repeat(41) }),
+    }),
+    { params: Promise.resolve({ id: "sub-1" }) },
+  );
+  assert.equal(res!.status, 400);
+  assert.equal(find.mock.callCount(), 0);
+  assert.equal(audit.mock.callCount(), 0);
+});
+
 test("if the save fails, nothing was charged and it says so", async () => {
   mock.method(nextAuth, "getServerSession", async () => as("CLINIC_ADMIN"));
   mock.method(prisma.subscription, "findFirst", async () => activeSub);

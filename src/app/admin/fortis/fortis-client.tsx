@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { trackEvent } from "@/components/track";
+import { OpenCustomerLink } from "../transactions/open-customer-link";
+import type { ClinicOption } from "../customers/assign-clinic";
 
 type Status = {
   subscriptions: { processor: string; status: string; count: number }[];
@@ -15,7 +17,16 @@ type Stuck = {
   attempts: { id: string; kind: string; targetId: string; periodKey: string; amountCents: number; error: string | null; at: string }[];
   unconfirmedCheckouts: number;
   /** Active rows RevOS doesn't bill (from before Dec 2026, never moved). */
-  notBilled: { kind: "subscription" | "schedule"; id: string; customerId: string; amountCents: number; processor: string }[];
+  notBilled: {
+    kind: "subscription" | "schedule";
+    id: string;
+    customerId: string;
+    /** The clinic to open the patient in (the row's, else the patient's); null: pick one. */
+    clinicId: string | null;
+    customerClinicId: string | null;
+    amountCents: number;
+    processor: string;
+  }[];
 };
 
 type Action =
@@ -37,12 +48,14 @@ export function FortisMoveClient({
   status,
   unknownAttempts,
   stuck,
+  clinics,
   lastRun,
 }: {
   configured: boolean;
   status: Status;
   unknownAttempts: number;
   stuck: Stuck;
+  clinics: ClinicOption[];
   lastRun: { at: string; metadata: string | null } | null;
 }) {
   const router = useRouter();
@@ -140,13 +153,17 @@ export function FortisMoveClient({
                 {m.kind} {m.id} · {money(m.amountCents)} · from before Dec 2026 ({m.processor}), never moved to RevOS
                 billing: nobody bills it
               </span>
-              <a
-                className="text-indigo-600 underline"
-                href={`/clinic/customers/${m.customerId}`}
-                onClick={() => trackEvent("ui.admin_fortis_move.open_patient", { detail: m.kind })}
-              >
-                Open the patient to cancel or restart it
-              </a>
+              {/* Opens the patient's clinic first (impersonation, audit-logged), then the profile; a row
+                  with no clinic gets the clinic picker. The tap is recorded either way. */}
+              <span onClickCapture={() => trackEvent("ui.admin_fortis_move.open_patient", { detail: m.kind })}>
+                <OpenCustomerLink
+                  customerId={m.customerId}
+                  clinicId={m.clinicId}
+                  customerClinicId={m.customerClinicId}
+                  name="Open the patient to cancel or restart it"
+                  clinics={clinics}
+                />
+              </span>
             </div>
           ))}
         </section>
