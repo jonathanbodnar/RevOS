@@ -2,7 +2,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import type { PaymentMethod } from "@prisma/client";
 import { prisma } from "./prisma";
-import { linkedCard } from "./linked-card";
+import { linkedCard, withoutLinkedDuplicates } from "./linked-card";
 import { isolatePrisma } from "./test-helpers/prisma";
 
 // A LunarPay card row that wasn't linked to Fortis uses the patient's linked
@@ -39,4 +39,17 @@ test("no linked copy (or no last 4 to match on): null, so the route explains ins
   mock.method(prisma.paymentMethod, "findFirst", async () => null);
   assert.equal(await linkedCard(row()), null);
   assert.equal(await linkedCard(row({ lastDigits: null })), null);
+});
+
+test("one row per card: an unlinked duplicate of a linked card is hidden; other cards stay", () => {
+  const card = (id: string, vault: string | null, last: string | null, mm = "08", yy = "31") =>
+    ({ id, fortisAccountVaultId: vault, lastDigits: last, expMonth: mm, expYear: yy });
+  const shown = withoutLinkedDuplicates([
+    card("linked", "31efa3732483237895c9a23d", "5596"),
+    card("dup", null, "5596"),
+    card("other-expiry", null, "5596", "09"),
+    card("unlinked-only", null, "1111"),
+    card("no-digits", null, null),
+  ]).map((c) => c.id);
+  assert.deepEqual(shown, ["linked", "other-expiry", "unlinked-only", "no-digits"]);
 });
