@@ -1,0 +1,40 @@
+# Move ONE subscription from LunarPay to RevOS billing (Fortis): the same as
+# Admin -> Fortis move -> "Move one subscription", runnable without a browser.
+# Run it with dry_run first. It refuses a subscription due within 2 hours.
+name: Fortis move one
+
+on:
+  workflow_dispatch:
+    inputs:
+      subscription_id:
+        description: "RevOS subscription id (c...)"
+        required: true
+        type: string
+      dry_run:
+        description: "Only check it (no move)"
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: fortis-move
+  cancel-in-progress: false
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Move the subscription
+        env:
+          SUB_ID: ${{ inputs.subscription_id }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          case "$SUB_ID" in c*) ;; *) echo "not a subscription id"; exit 1 ;; esac
+          q="id=${SUB_ID}"
+          if [ "$DRY" = "true" ]; then q="${q}&dryRun=1"; fi
+          resp=$(curl -sS --max-time 90 -X POST \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/fortis-move-one?${q}")
+          echo "$resp"
+          echo "$resp" | grep -q '"ok":true'
