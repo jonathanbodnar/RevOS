@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi } from "@/lib/api-guard";
+import { canAdministerClinic } from "@/lib/roles";
 import { requireStringParams } from "@/lib/route-params";
 import { logAudit } from "@/lib/audit";
 import { staffAtClinicWhere } from "@/lib/clinic-membership";
@@ -22,8 +23,9 @@ export async function PUT(
   if ("error" in guard) return guard.error;
   const { session, clinicId } = guard;
 
-  // Providers may not manage assignments.
-  if (session.user.originalRole === "PROVIDER") {
+  // Clinic admins (and super admins) only: an allow-list, so providers, the
+  // front desk and any role added later are refused.
+  if (!canAdministerClinic(session.user.originalRole)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

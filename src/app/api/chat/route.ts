@@ -3,6 +3,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { encryptField } from "@/lib/encryption";
+import { isFrontDeskRole } from "@/lib/roles";
+import { FRONT_DESK_REFUSED } from "@/lib/api-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +54,11 @@ export async function POST(req: Request) {
   const session = await getSession();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  // The front desk gets no assistant: its answers are training and
+  // clinic-wide counts (subscriptions, at-risk flags), neither theirs.
+  if (isFrontDeskRole(session.user.originalRole)) {
+    return NextResponse.json({ error: FRONT_DESK_REFUSED }, { status: 403 });
   }
   if (rateLimited(session.user.id)) {
     return NextResponse.json(

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/session";
+import { requireClinicAdminApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
 
 const UpdateBody = z.object({
@@ -9,15 +9,11 @@ const UpdateBody = z.object({
 });
 
 export async function PATCH(req: Request) {
-  const session = await getSession();
-  const clinicId = session?.user?.effectiveClinicId;
-  if (!clinicId) {
-    return NextResponse.json({ error: "No clinic context" }, { status: 400 });
-  }
-  // Providers don't manage clinic settings.
-  if (session?.user?.originalRole === "PROVIDER") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  // Clinic admins only (and super admins in the clinic): providers, the
+  // front desk and every other role get 403.
+  const guard = await requireClinicAdminApi();
+  if ("error" in guard) return guard.error;
+  const { session, clinicId } = guard;
 
   const parsed = UpdateBody.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
