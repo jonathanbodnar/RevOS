@@ -448,7 +448,18 @@ export default async function CustomerDetailPage({
             otherCustomers={otherCustomers}
             methods={customer.paymentMethods.map((m) => ({
               id: m.id,
-              fortisLinked: !!m.fortisAccountVaultId,
+              // A duplicate row of a linked card charges through that card (linked-card.ts).
+              fortisLinked:
+                !!m.fortisAccountVaultId ||
+                customer.paymentMethods.some(
+                  (o) =>
+                    o.isActive &&
+                    !!o.fortisAccountVaultId &&
+                    !!m.lastDigits &&
+                    o.lastDigits === m.lastDigits &&
+                    o.expMonth === m.expMonth &&
+                    o.expYear === m.expYear,
+                ),
               sourceType: m.sourceType,
               lastDigits: m.lastDigits,
               nameHolder: m.nameHolder,

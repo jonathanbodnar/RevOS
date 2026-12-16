@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { linkedCard, UNLINKED_CARD_MESSAGE } from "@/lib/linked-card";
 import { z } from "zod";
 import { requireSuperAdminApi } from "@/lib/api-guard";
 import { requireStringParams } from "@/lib/route-params";
@@ -80,17 +81,16 @@ export async function POST(
     );
   }
 
-  const pm = await prisma.paymentMethod.findFirst({
+  const saved = await prisma.paymentMethod.findFirst({
     where: { id: parsed.data.paymentMethodId, customerId: old.customerId, isActive: true },
   });
-  if (!pm) {
+  if (!saved) {
     return NextResponse.json({ error: "Payment method not found" }, { status: 404 });
   }
-  if (!pm.fortisAccountVaultId) {
-    return NextResponse.json(
-      { error: "This card was saved before the move to Fortis and isn't linked yet. Add the card again." },
-      { status: 409 },
-    );
+  // A duplicate row of a linked card uses that card; nobody re-enters a card.
+  const pm = await linkedCard(saved);
+  if (!pm) {
+    return NextResponse.json({ error: UNLINKED_CARD_MESSAGE }, { status: 409 });
   }
 
   // The stored amount already includes the processing fee. Re-running calcFee
