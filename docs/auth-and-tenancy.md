@@ -76,9 +76,13 @@ a role per clinic. Code: `src/lib/clinic-membership.ts`.
   pages go to `/login`, and `/api/auth/session` clears the cookie); removing
   a membership, changing a role, or moving someone's home clinic also applies
   on their next request, and if their active membership is gone they land
-  back at home. If the login or membership can't be read, the request is
-  signed out too (fail closed): the role the token carries is never used on
-  its own. Cost: one or two indexed lookups per session read.
+  back at home. If the login or membership can't be read (a database error
+  or timeout), that request gets no session (fail closed: the role the token
+  carries is never used on its own), but the cookie and token are kept
+  (`token.unverified`), so the next request that can read the database works
+  as before: a database blip doesn't log everyone out. Only a positive answer
+  (deactivated or deleted) clears the session. Cost: one or two indexed
+  lookups per session read.
 - **Last clinic.** A granted switch writes `User.lastClinicId`; sign-in starts
   there while they still work there (checked the same way), else at home.
 - **Managing it.** Super admins set a person's clinics in Admin → Users

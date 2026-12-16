@@ -46,11 +46,15 @@ export const MEMBERSHIP_ROLE_LABEL: Record<MembershipRole, string> = CLINIC_ROLE
 export type ClinicScope = { clinicId: string; role: MembershipRole };
 
 /**
- * Thrown by the JWT callback when a session must count as signed out: the
- * user is gone or deactivated, or their login can't be read right now (fail
- * closed: never act on a role the database didn't just confirm). NextAuth
- * then answers "no session", so routes return 401 and pages go to /login, and
- * /api/auth/session clears the cookie.
+ * Why a session can't be used for this request.
+ *  - "gone" / "inactive": the database says the user no longer exists or is
+ *    deactivated. The JWT callback rethrows it, NextAuth answers "no session"
+ *    (routes 401, pages /login) and /api/auth/session clears the cookie: they
+ *    are signed out.
+ *  - "unreadable": their login or membership couldn't be read right now (fail
+ *    closed: never act on a role the database didn't just confirm). The JWT
+ *    callback refuses only this request and keeps the token, so a database
+ *    blip doesn't log everyone out (src/lib/auth.ts).
  */
 export class SessionRefused extends Error {
   readonly reason: "gone" | "inactive" | "unreadable";
@@ -121,8 +125,9 @@ function cleanClinicId(v: unknown): string | null | "invalid" {
  * this): the user must still exist and be active, and the token takes the
  * role and home clinic the database has now. A super admin who no longer is
  * one stops impersonating. Clinic staff then get their active clinic checked
- * (`refreshClinicScope`). Throws `SessionRefused` (signed out) when the user
- * is gone or deactivated, or when the database can't be read.
+ * (`refreshClinicScope`). Throws `SessionRefused`: "gone" / "inactive" when
+ * the database says so (signed out), "unreadable" when it can't be read
+ * (this request only refused).
  */
 export async function refreshLogin(
   token: ClinicScopeToken,
@@ -163,8 +168,8 @@ export async function refreshLogin(
  *  - Otherwise the token keeps its active clinic while the membership lasts,
  *    and drops back to home the request after it is removed.
  * It also picks up a changed home clinic or role. If the database can't be
- * read it throws `SessionRefused` (fail closed): the request is signed out
- * rather than trusting the role the token carries.
+ * read it throws `SessionRefused("unreadable")` (fail closed): the request is
+ * refused rather than trusting the role the token carries.
  */
 export async function refreshClinicScope(
   token: ClinicScopeToken,

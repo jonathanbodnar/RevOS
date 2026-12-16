@@ -73,6 +73,10 @@ declare module "next-auth/jwt" {
     // there. Re-checked against the database on every request.
     activeClinicId?: string | null;
     activeRole?: AppRole | null;
+    // Set when this request couldn't read the login from the database: the
+    // request gets no session, but the cookie (and this token) survive, and
+    // the next request that can read it clears the flag.
+    unverified?: boolean;
   }
 }
 
@@ -83,8 +87,9 @@ export const authOptions: NextAuthOptions = {
   pages: { signIn: "/login" },
   // A deactivated or deleted user's session being refused (SessionRefused,
   // thrown by the JWT callback) is expected, not a server fault: one warning
-  // line. Everything else, including a login that couldn't be read, stays an
-  // error as NextAuth logs it.
+  // line. Everything else stays an error as NextAuth logs it. (A login that
+  // couldn't be read never gets here: the JWT callback keeps that session and
+  // refusing-request logs its own error.)
   logger: {
     error(code, metadata) {
       if (code === "JWT_SESSION_ERROR" && metadata instanceof SessionRefused && metadata.reason !== "unreadable") {
@@ -195,10 +200,25 @@ export const authOptions: NextAuthOptions = {
       // Every request, every role: the user must still be active, and the role,
       // home clinic and active clinic come from the database now. Throws
       // (the request is signed out) when not, or when it can't be read.
-      await refreshLogin(token, { switchTo, startAt });
+      // A database blip refuses only this request: no session now (routes
+      // 401, pages /login), but the token isn't thrown away, so the user
+      // isn't logged out. Only a positive answer (inactive, deleted) throws,
+      // which signs them out and clears the cookie.
+      try {
+        await refreshLogin(token, { switchTo, startAt });
+      } catch (e) {
+        if (!(e instanceof SessionRefused) || e.reason !== "unreadable") throw e;
+        token.unverified = true;
+        return token;
+      }
+      delete token.unverified;
       return token;
     },
     async session({ session, token }): Promise<Session> {
+      // Couldn't check the login this request: answer "no session" (an empty
+      // body is what getServerSession and the client read as signed out),
+      // while the cookie keeps the token for the next request.
+      if (token.unverified) return {} as Session;
       const homeRole = (token.role as AppRole) || "CLINIC_ADMIN";
       const ownClinicId = (token.clinicId as string | null) ?? null;
       // Clinic staff act in their active clinic with their

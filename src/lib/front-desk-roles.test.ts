@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import type { Session } from "next-auth";
-import type { JWT } from "next-auth/jwt";
+import { decode, encode, type JWT } from "next-auth/jwt";
 import { NextRequest } from "next/server";
 import { prisma } from "./prisma";
 import { isolatePrisma } from "./test-helpers/prisma";
@@ -199,6 +199,76 @@ test("a deactivated clinic admin is signed out on their next request", async () 
   setUser("boss", { isActive: true });
   ({ token, session } = await request(token));
   assert.equal(session.user.originalRole, "CLINIC_ADMIN");
+});
+
+// Through NextAuth's own session handler (getServerSession with a request
+// and response, which runs what /api/auth/session runs), to see what happens
+// to the cookie. The real function, not the mocks the other tests install.
+const realGetServerSession = nextAuth.getServerSession as (...args: unknown[]) => Promise<{ user?: unknown } | null>;
+async function sessionCall(token: JWT): Promise<{ user: unknown; cookie: { value: string; cleared: boolean } | undefined; next: string | undefined }> {
+  const secret = "test-only-secret-for-session-handler";
+  const sessionToken = await encode({ token, secret });
+  let setCookie: string[] = [];
+  const res = {
+    getHeader: (name: string) => (name === "Set-Cookie" ? setCookie : undefined),
+    setHeader: (name: string, value: string[]) => {
+      if (name === "Set-Cookie") setCookie = value;
+    },
+  };
+  const req = { headers: { host: "localhost:3000" }, cookies: { "next-auth.session-token": sessionToken } };
+  const session = await realGetServerSession(req, res, { ...authOptions, secret });
+  const raw = setCookie.find((c) => c.startsWith("next-auth.session-token="));
+  const value = raw ? decodeURIComponent(raw.split(";")[0].slice("next-auth.session-token=".length)) : undefined;
+  return {
+    user: session?.user,
+    cookie: raw === undefined ? undefined : { value: value ?? "", cleared: !value || /Max-Age=0/i.test(raw) },
+    next: value || undefined,
+  };
+}
+
+test("a database blip refuses the request but keeps the cookie; the same session works after; an inactive user is signed out for good", async () => {
+  const urlBefore = process.env.NEXTAUTH_URL;
+  process.env.NEXTAUTH_URL = "http://localhost:3000";
+  const warn = mock.method(console, "warn", () => {});
+  mock.method(console, "error", () => {});
+  try {
+    const signedIn = await signIn("desk");
+    let r = await sessionCall(signedIn);
+    assert.ok(r.user, "signed in");
+    assert.equal(r.cookie?.cleared, false);
+
+    // The database can't be read: no session this request, but a cookie that
+    // still carries the login (not a cleared one).
+    const users = Reflect.get(prisma, "user");
+    Reflect.set(prisma, "user", {
+      findUnique: async () => {
+        throw new Error("timeout exceeded when trying to connect");
+      },
+    });
+    r = await sessionCall(signedIn);
+    assert.equal(r.user, undefined, "refused this request");
+    assert.equal(r.cookie?.cleared, false, "the session cookie is kept");
+    assert.ok(r.next);
+    const kept = (await decode({ token: r.next!, secret: "test-only-secret-for-session-handler" })) as JWT;
+    assert.equal(kept.uid, "desk");
+    assert.equal(kept.unverified, true);
+
+    // Back up: the token from the blip works as is.
+    Reflect.set(prisma, "user", users);
+    r = await sessionCall(kept);
+    assert.equal((r.user as { originalRole?: string })?.originalRole, "FRONT_DESK");
+    assert.equal(r.cookie?.cleared, false);
+
+    // Deactivated: signed out, and the cookie is cleared.
+    setUser("desk", { isActive: false });
+    r = await sessionCall(kept);
+    assert.equal(r.user, undefined);
+    assert.equal(r.cookie?.cleared, true, "an inactive user's cookie is cleared");
+    assert.equal(warn.mock.calls.at(-1)?.arguments[0], "[auth] session refused: inactive");
+  } finally {
+    if (urlBefore === undefined) delete process.env.NEXTAUTH_URL;
+    else process.env.NEXTAUTH_URL = urlBefore;
+  }
 });
 
 test("a refused session logs one warning line; a login that couldn't be read stays an error", () => {
