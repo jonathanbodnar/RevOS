@@ -69,13 +69,15 @@ export const ACCOUNT_DISCLOSURE = `${ACCOUNT_DISCLOSURE_BODY} ${POLICIES}`;
  * only, never marketing. Give any wording change a new version (and change
  * the campaign with it).
  */
-export const VERBAL_SCRIPT_VERSION = "2026-12-02";
+export const VERBAL_SCRIPT_VERSION = "2026-12-16";
+/** Telnyx's verbal opt-in template, filled in word for word (rejections 2026-12-02 and 2026-12-16). */
+export const NO_SALE_STATEMENT = "Your mobile information will not be sold or shared with third parties for promotional or marketing purposes.";
 export const VERBAL_OPT_IN_SCRIPT =
-  `Would you like to receive texts from ${BRAND} about your appointments? ` +
-  `By providing your mobile number, you agree to receive appointment confirmation and reminder texts from ${BRAND}. ` +
-  "Message frequency varies, usually 2 to 5 texts per appointment. Message and data rates may apply. " +
-  "Reply STOP at any time to opt out. Reply HELP for help. " +
-  "We will not sell or share your mobile information with third parties for marketing or promotional purposes. " +
+  `Would you like to receive text messages from ${BRAND} about your appointments? ` +
+  `By providing your phone number, you agree to receive SMS appointment confirmations and reminders from ${BRAND}. ` +
+  "Message frequency may vary, usually 2 to 5 messages per appointment. Standard Message and Data Rates may apply. " +
+  "Reply STOP to opt out. Reply HELP for help. " +
+  `${NO_SALE_STATEMENT} ` +
   "Consent is not a condition of purchase. Do you agree?";
 
 // The keyword replies the campaign registration quotes. Use exactly. Carriers

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { PublicShell } from "@/components/public/public-shell";
 import { logPublicView } from "@/lib/public-view";
-import { APPOINTMENT_FREQUENCY, BRAND, MARKETING_FREQUENCY } from "@/lib/sms-program";
+import { APPOINTMENT_FREQUENCY, BRAND, MARKETING_FREQUENCY, NO_SALE_STATEMENT, OPT_IN_CONFIRMATION, VERBAL_OPT_IN_SCRIPT } from "@/lib/sms-program";
 import { TextRemindersForm } from "./form";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +43,23 @@ export default async function TextRemindersPage() {
         <h2 id="signup-h" className="section-title">Sign up</h2>
         <TextRemindersForm />
       </section>
+
+      <section className="card-pad mt-6" aria-labelledby="phone-h">
+        <h2 id="phone-h" className="section-title">Signing up by phone</h2>
+        <p className="mt-2 text-sm leading-6 text-ink-muted">
+          When you book by phone, our scheduling team reads you this, word for word, and only signs you up for
+          appointment texts if you say yes:
+        </p>
+        <blockquote className="mt-3 rounded-lg border-l-4 border-emerald-300 bg-emerald-50/60 px-4 py-3 text-sm leading-6 text-ink">
+          &ldquo;{VERBAL_OPT_IN_SCRIPT}&rdquo;
+        </blockquote>
+        <p className="mt-3 text-sm leading-6 text-ink-muted">
+          We record the date, time, staff member and phone number, and text you this confirmation: &ldquo;{OPT_IN_CONFIRMATION}&rdquo;
+          A yes by phone never signs you up for offers; those need the separate box above.
+        </p>
+      </section>
+
+      <p className="mt-6 text-sm leading-6 text-ink-muted">{NO_SALE_STATEMENT}</p>
 
       <section className="mt-8 text-sm leading-6 text-ink-muted" aria-labelledby="stop-h">
         <h2 id="stop-h" className="section-title">Stopping texts</h2>
