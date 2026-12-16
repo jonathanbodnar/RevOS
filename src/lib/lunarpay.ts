@@ -13,6 +13,8 @@
 const BASE_URL = process.env.LUNARPAY_BASE_URL || "https://app.lunarpay.com";
 const SECRET_KEY = process.env.LUNARPAY_SECRET_KEY || "";
 export const PUBLISHABLE_KEY = process.env.LUNARPAY_PUBLISHABLE_KEY || "";
+/** Per call: an unanswered request fails (status 0) after this long. */
+const TIMEOUT_MS = 15_000;
 
 export class LunarPayError extends Error {
   status: number;
@@ -37,16 +39,30 @@ async function request<T>(
   }
   const reqBody = body ? JSON.stringify(body) : undefined;
   const startedAt = Date.now();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${SECRET_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: reqBody,
-    cache: "no-store",
-  });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${SECRET_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: reqBody,
+      cache: "no-store",
+      // Never wait on LunarPay forever (a hung call held a whole batch).
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    text = await res.text();
+  } catch (e) {
+    // No answer (timeout, network): status 0, like the Fortis client.
+    // eslint-disable-next-line no-console
+    console.error(`[lunarpay] ${method} ${path} → no answer (${Date.now() - startedAt}ms)`);
+    throw new LunarPayError(
+      e instanceof Error && e.name === "TimeoutError" ? "LunarPay didn't answer in time." : "Couldn't reach LunarPay.",
+      0,
+    );
+  }
   const json = text ? safeJson(text) : {};
   const elapsedMs = Date.now() - startedAt;
 
@@ -134,7 +150,7 @@ export type LPCharge = {
   paymentMethod: "cc" | "ach";
   customerId: number;
   paymentMethodId: number;
-  fortisTransactionId?: string;
+  fortisTransactionId?: string | null;
   description?: string;
   createdAt?: string;
 };
@@ -164,6 +180,10 @@ export type LPPaymentScheduleItem = {
   amount: number;
   date: string;
   status: "pending" | "paid" | "failed" | "cancelled";
+  /** LunarPay's charge id for a processed payment (RevOS's Charge.lunarpayChargeId). */
+  transactionId?: string | null;
+  /** The Fortis transaction behind it. */
+  fortisTransactionId?: string | null;
 };
 
 export type LPPaymentSchedule = {
@@ -194,6 +214,11 @@ export type LPCheckoutSession = {
 // ---------- Endpoints ----------
 
 export const lunarpay = {
+  /** True when the secret key is set (the API can be called at all). */
+  configured(): boolean {
+    return !!SECRET_KEY;
+  },
+
   // CUSTOMERS
   createCustomer(input: {
     firstName?: string;
@@ -292,6 +317,13 @@ export const lunarpay = {
     return request<{ success: boolean }>(
       "POST",
       `/api/v1/charges/${chargeId}/void`,
+    );
+  },
+  /** One charge, with the Fortis transaction behind it (fortisTransactionId). */
+  getCharge(chargeId: string) {
+    return request<{ data: LPCharge }>(
+      "GET",
+      `/api/v1/charges/${encodeURIComponent(chargeId)}`,
     );
   },
   refundCharge(chargeId: string, amount?: number) {

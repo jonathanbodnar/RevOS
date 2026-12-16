@@ -247,6 +247,7 @@ See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/cron/reconcile-subscriptions` | `Bearer CRON_SECRET` (503 if unset) | Nightly backfill of recurring charges. Scheduled by `vercel.json`. |
+| POST | `/api/cron/backfill-fortis-ids?dryRun=1\|0&limit=N&cursor=` | `Bearer CRON_SECRET` (503 if unset) | One time, before LunarPay is removed: Fortis transaction ids for Charge rows from LunarPay days, read from LunarPay and checked at Fortis, never overwriting; amount, date (±2 days) and card last four must match ([`fortis.md`](./fortis.md#before-removing-lunarpay-backfill-fortis-ids-one-time)). Dry run unless `dryRun=0`; ~55 s per batch, then a resume cursor; 503 + resume cursor on refused credentials or 429. One `fortis_backfill.write` audit row per write. Run by the **Backfill Fortis ids** workflow. |
 | GET | `/api/cron/call-center-morning-report` | `Bearer CRON_SECRET` (503 if unset) | The call center's morning report to Slack ([`call-center.md`](./call-center.md#morning-report)). `?force=1` resends. 502 if Slack rejects it. |
 | GET | `/api/cron/sms-reminders` | `Bearer CRON_SECRET` (503 if unset) | Appointment reminder texts and the text queue, every 15 minutes ([`texting.md`](./texting.md#reminders-cron)). Nothing while texting is off. |
 
