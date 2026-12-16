@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { withoutLinkedDuplicates } from "@/lib/linked-card";
 import { requireSuperAdmin } from "@/lib/session";
 import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
@@ -74,6 +75,7 @@ export default async function AdminSubscriptionsPage({
                 expMonth: true,
                 expYear: true,
                 isDefault: true,
+                fortisAccountVaultId: true,
               },
               orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
             },
@@ -293,7 +295,7 @@ export default async function AdminSubscriptionsPage({
                         amountLabel={formatMoneyCents(s.amountCents)}
                         frequency={s.frequency}
                         defaultStartOn={defaultStart(s.frequency)}
-                        cards={s.customer.paymentMethods.map((pm) => ({
+                        cards={withoutLinkedDuplicates(s.customer.paymentMethods).map((pm) => ({
                           id: pm.id,
                           label: `${pm.sourceType === "ach" ? "Bank" : "Card"} •••• ${pm.lastDigits ?? "????"}${
                             pm.expMonth && pm.expYear

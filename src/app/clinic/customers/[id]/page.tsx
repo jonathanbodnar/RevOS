@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { withoutLinkedDuplicates } from "@/lib/linked-card";
 import { notFound } from "next/navigation";
 import { requireClinicContext, isSuperAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
@@ -137,6 +138,8 @@ export default async function CustomerDetailPage({
     },
   });
   if (!customer) notFound();
+  // One row per card: a LunarPay duplicate of a linked card isn't shown (linked-card.ts).
+  const cards = withoutLinkedDuplicates(customer.paymentMethods);
 
   // Transactions card rows: real charges only (holds render separately), with
   // an optional ?tx= status filter from the card's chips.
@@ -446,20 +449,9 @@ export default async function CustomerDetailPage({
             canRemoveCard={canPerformSensitiveActions}
             canReassign={canPerformSensitiveActions}
             otherCustomers={otherCustomers}
-            methods={customer.paymentMethods.map((m) => ({
+            methods={cards.map((m) => ({
               id: m.id,
-              // A duplicate row of a linked card charges through that card (linked-card.ts).
-              fortisLinked:
-                !!m.fortisAccountVaultId ||
-                customer.paymentMethods.some(
-                  (o) =>
-                    o.isActive &&
-                    !!o.fortisAccountVaultId &&
-                    !!m.lastDigits &&
-                    o.lastDigits === m.lastDigits &&
-                    o.expMonth === m.expMonth &&
-                    o.expYear === m.expYear,
-                ),
+              fortisLinked: !!m.fortisAccountVaultId,
               sourceType: m.sourceType,
               lastDigits: m.lastDigits,
               nameHolder: m.nameHolder,
@@ -481,7 +473,7 @@ export default async function CustomerDetailPage({
                 description: c.description,
                 createdAt: c.createdAt,
               }))}
-            methods={customer.paymentMethods.map((m) => ({
+            methods={cards.map((m) => ({
               id: m.id,
               label: formatMethodLabel(m),
               sourceType: m.sourceType,
@@ -645,7 +637,7 @@ export default async function CustomerDetailPage({
                           <SwapCardButton
                             subscriptionId={s.id}
                             currentPaymentMethodId={s.paymentMethodId}
-                            methods={customer.paymentMethods.map((m) => ({
+                            methods={cards.map((m) => ({
                               id: m.id,
                               label: formatMethodLabel(m),
                             }))}
@@ -824,14 +816,14 @@ export default async function CustomerDetailPage({
           )}
           <NewChargeForm
             customerId={customer.id}
-            methods={customer.paymentMethods.map((m) => ({
+            methods={cards.map((m) => ({
               id: m.id,
               label: formatMethodLabel(m),
             }))}
           />
           <NewSubscriptionForm
             customerId={customer.id}
-            methods={customer.paymentMethods.map((m) => ({
+            methods={cards.map((m) => ({
               id: m.id,
               label: formatMethodLabel(m),
             }))}
