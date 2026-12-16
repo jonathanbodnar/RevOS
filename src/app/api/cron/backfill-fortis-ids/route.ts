@@ -19,10 +19,14 @@ const MAX_LIMIT = 100;
  *   dryRun   anything but 0 only checks (the default).
  *   limit    rows per batch, 1-100 (default 25).
  *   cursor   the previous batch's nextCursor; omit to start from the first row.
- * Answers { ok, dryRun, scanned, counts, problems, nextCursor, remaining };
- * nextCursor null means that was the last batch. 503 when LunarPay or Fortis
- * refuses our credentials (nothing past that row was touched: run the same
- * cursor again). Each batch writes one fortis_backfill.batch audit row (counts).
+ * Answers { ok, dryRun, scanned, counts, problems, written, nextCursor,
+ * remaining, stoppedEarly }; nextCursor null means that was the last batch.
+ * A batch starts no new row after ~55 s (stoppedEarly "time"; nextCursor
+ * resumes). 503 when LunarPay or Fortis refuses our credentials or rate limits
+ * us (429): { ok: false, error, cursor, written, counts }, where `cursor`
+ * resumes after the last finished row and `written` lists the writes made
+ * before the stop. Each write gets a fortis_backfill.write audit row (charge id
+ * + Fortis id); each batch one fortis_backfill.batch row (counts).
  *
  * Auth: `Authorization: Bearer $CRON_SECRET`; off without CRON_SECRET.
  */
@@ -49,8 +53,14 @@ export async function POST(req: Request) {
     const result = await backfillFortisIds({ dryRun, limit, cursor, actor: { id: null, role: "WORKFLOW" } });
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {
-    if (e instanceof BackfillStopped) return NextResponse.json({ ok: false, dryRun, error: e.message, cursor }, { status: 503 });
+    if (e instanceof BackfillStopped) {
+      return NextResponse.json(
+        { ok: false, dryRun, error: e.message, cursor: e.resumeCursor, written: e.partial?.written ?? [], counts: e.partial?.counts ?? {} },
+        { status: 503 },
+      );
+    }
+    // The details go to the server log only, never into the answer.
     console.error("[backfill-fortis-ids] failed", e);
-    return NextResponse.json({ ok: false, dryRun, error: e instanceof Error ? e.message : String(e), cursor }, { status: 500 });
+    return NextResponse.json({ ok: false, dryRun, error: "The backfill failed; see the server log. Re-run from this cursor.", cursor }, { status: 500 });
   }
 }

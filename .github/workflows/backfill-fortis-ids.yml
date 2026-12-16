@@ -48,6 +48,10 @@ jobs:
           cursor="$CURSOR"
           : > counts.jsonl
           : > problems.jsonl
+          : > written.jsonl
+          # Every write (charge id, Fortis id), also on a failed run: each is a
+          # fortis_backfill.write audit row too, so a bad one can be undone exactly.
+          show_written() { echo "--- written (charge id, Fortis transaction id)"; jq -r '"\(.chargeId) \(.fortisTransactionId)"' written.jsonl; }
           for i in $(seq 1 1000); do
             q="dryRun=${dry}&limit=${LIMIT}"
             if [ -n "$cursor" ]; then q="${q}&cursor=${cursor}"; fi
@@ -55,17 +59,25 @@ jobs:
             code=$(curl -sS --max-time 95 -o resp.json -w '%{http_code}' -X POST -H "$AUTH" "${base}?${q}" || true)
             if [ "$code" != "200" ] || ! jq -e '.ok == true' resp.json > /dev/null 2>&1; then
               echo "batch $i failed (HTTP $code):"; cat resp.json 2>/dev/null || true; echo
+              jq -c '.written[]?' resp.json >> written.jsonl 2>/dev/null || true
+              # A 503 stop (credentials, rate limit) says where to resume; else resume this batch.
+              if [ "$code" = "503" ] && jq -e 'has("cursor")' resp.json > /dev/null 2>&1; then
+                cursor=$(jq -r '.cursor // empty' resp.json)
+              fi
+              show_written
               echo "resume with cursor: ${cursor:-<empty: start>}"
               exit 1
             fi
-            jq -c '{batch: '"$i"', scanned, remaining, counts}' resp.json
+            jq -c '{batch: '"$i"', scanned, remaining, counts, stoppedEarly}' resp.json
             jq -c '.counts' resp.json >> counts.jsonl
             jq -c '.problems[]' resp.json >> problems.jsonl
+            jq -c '.written[]' resp.json >> written.jsonl
             cursor=$(jq -r '.nextCursor // empty' resp.json)
             if [ -z "$cursor" ]; then break; fi
           done
-          if [ -n "$cursor" ]; then echo "stopped after 1000 batches; resume with cursor: $cursor"; exit 1; fi
+          if [ -n "$cursor" ]; then show_written; echo "stopped after 1000 batches; resume with cursor: $cursor"; exit 1; fi
           echo "--- totals (dry run: $DRY)"
           jq -s 'reduce .[] as $c ({}; reduce ($c | to_entries[]) as $e (.; .[$e.key] += $e.value))' counts.jsonl
           echo "--- not written (charge id, why)"
           jq -r '"\(.chargeId) \(.outcome)"' problems.jsonl
+          show_written

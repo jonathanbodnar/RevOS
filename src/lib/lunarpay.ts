@@ -13,6 +13,8 @@
 const BASE_URL = process.env.LUNARPAY_BASE_URL || "https://app.lunarpay.com";
 const SECRET_KEY = process.env.LUNARPAY_SECRET_KEY || "";
 export const PUBLISHABLE_KEY = process.env.LUNARPAY_PUBLISHABLE_KEY || "";
+/** Per call: an unanswered request fails (status 0) after this long. */
+const TIMEOUT_MS = 15_000;
 
 export class LunarPayError extends Error {
   status: number;
@@ -37,16 +39,30 @@ async function request<T>(
   }
   const reqBody = body ? JSON.stringify(body) : undefined;
   const startedAt = Date.now();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${SECRET_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: reqBody,
-    cache: "no-store",
-  });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${SECRET_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: reqBody,
+      cache: "no-store",
+      // Never wait on LunarPay forever (a hung call held a whole batch).
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    text = await res.text();
+  } catch (e) {
+    // No answer (timeout, network): status 0, like the Fortis client.
+    // eslint-disable-next-line no-console
+    console.error(`[lunarpay] ${method} ${path} → no answer (${Date.now() - startedAt}ms)`);
+    throw new LunarPayError(
+      e instanceof Error && e.name === "TimeoutError" ? "LunarPay didn't answer in time." : "Couldn't reach LunarPay.",
+      0,
+    );
+  }
   const json = text ? safeJson(text) : {};
   const elapsedMs = Date.now() - startedAt;
 
