@@ -8,7 +8,7 @@
  * Bump SCRIPT_VERSION when it changes, so the page can say a sheet is behind.
  */
 
-export const SCRIPT_VERSION = 6;
+export const SCRIPT_VERSION = 7;
 
 /** RevOS's public address for the script: NEXT_PUBLIC_APP_URL, else NEXTAUTH_URL, else the request origin. */
 export function sheetSyncBaseUrl(origin?: string | null): string {
@@ -537,6 +537,7 @@ function applyLead_(tab, data, index, changed, lead, stats) {
     set(c.callback, lead.callback || "");
     fill(c.firstName, lead.firstName);
     fill(c.lastName, lead.lastName);
+    if (!c.firstName && !c.lastName) fill(c.fullName, [lead.firstName, lead.lastName].filter(Boolean).join(" "));
     fill(c.email, lead.email);
     if (c.notes && lead.newNotes.length) {
       var cur = cellText_(data[i][c.notes - 1]), add = [];
@@ -595,7 +596,7 @@ function findTab_() {
     var top = sh.getRange(1, 1, Math.min(HEADER_ROWS, last), width).getValues();
     for (var r = 0; r < top.length; r++) {
       var cols = mapColumns_(top[r]);
-      if ((cols.mobile || cols.home || cols.work) && cols.status) return { sheet: sh, headerRow: r + 1, cols: cols, width: width };
+      if ((cols.mobile || cols.home || cols.work) && cols.status) return { sheet: sh, headerRow: r + 1, cols: namesInIdColumn_(sh, r + 1, cols), width: width };
     }
     seen.push(label + ": " + describeTop_(top));
   }
@@ -654,6 +655,28 @@ function mapColumns_(header) {
   return cols;
 }
 
+/**
+ * An ID column ("Client ID") that holds people's names, on a tab with no other
+ * name column, is read as the name column (Kalós & Muse's MASTER tab, Dec 16).
+ * Names: no digits, no @, two or more words, in most of the first 200 rows.
+ */
+function namesInIdColumn_(sh, headerRow, cols) {
+  if (!cols.externalId || cols.firstName || cols.lastName || cols.fullName) return cols;
+  var n = Math.min(200, sh.getLastRow() - headerRow);
+  if (n <= 0) return cols;
+  var vals = sh.getRange(headerRow + 1, cols.externalId, n, 1).getValues(), seen = 0, names = 0;
+  for (var i = 0; i < vals.length; i++) {
+    var t = cellText_(vals[i][0]).replace(/\s+/g, " ").trim();
+    if (!t) continue;
+    seen++;
+    if (!/[\d@]/.test(t) && /[A-Za-z\u00C0-\u024F]/.test(t) && /\S\s+\S/.test(t)) names++;
+  }
+  if (seen < 3 || names < seen * 0.7) return cols;
+  cols.fullName = cols.externalId;
+  delete cols.externalId;
+  return cols;
+}
+
 /** Add the missing sync columns at the end; never moves or deletes anything. */
 function ensureColumns_(tab) {
   var sh = tab.sheet, c = tab.cols, add = [];
@@ -666,7 +689,7 @@ function ensureColumns_(tab) {
     if (need > 0) sh.insertColumnsAfter(sh.getMaxColumns(), need);
     sh.getRange(tab.headerRow, start, 1, add.length).setValues([add]);
     tab.width = sh.getLastColumn();
-    tab.cols = mapColumns_(sh.getRange(tab.headerRow, 1, 1, tab.width).getValues()[0]);
+    tab.cols = namesInIdColumn_(sh, tab.headerRow, mapColumns_(sh.getRange(tab.headerRow, 1, 1, tab.width).getValues()[0]));
     if (!c.revosId) sh.hideColumns(tab.cols.revosId);
     if (!c.edited) sh.hideColumns(tab.cols.edited);
   }

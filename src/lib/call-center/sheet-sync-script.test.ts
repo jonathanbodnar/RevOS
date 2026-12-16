@@ -445,6 +445,60 @@ test("one name column (Client Name) is split into first and last name", () => {
   assert.deepEqual([rows[1].firstName, rows[1].lastName], ["Ben", "Example Jr"]);
 });
 
+test("a Client ID column full of names (Kalós & Muse's MASTER tab) is read as the name column", () => {
+  const header = ["Client ID", "Email", "Phone", "Disposition", "CC Rep", "Date Given"];
+  const master = new FakeSheet("MASTER", 1, [
+    header,
+    ["Ana Test", "ana@example.test", 15550100101, "", "Rep A", "12/15"],
+    ["Ben Sample", "", 15550100102, "", "Rep A", "12/15"],
+    ["April \u201cDee\u201d Example", "", 15550100103, "", "Rep B", "12/15"],
+    ["Cy Nophone", "", "", "", "", ""],
+  ]);
+  const rep = new FakeSheet("Rep A", 2, [header, ["Ana Test", "", 15550100101, "", "", ""]]);
+  const revos = fakeRevos();
+  const e = env([master, rep], revos.api);
+  e.fns.revosConnect();
+  e.fns.revosSyncNow();
+  const rows = revos.pushes.at(-1)!.rows;
+  assert.deepEqual(rows.map((r) => [r.firstName, r.lastName, r.externalId]), [
+    ["Ana", "Test", null],
+    ["Ben", "Sample", null],
+    ["April", "\u201cDee\u201d Example", null],
+  ]);
+  e.fns.revosCheckColumns();
+  assert.match(String(e.alerts.at(-1)), /Name \(one column\): "Client ID", 4 of 4 rows filled/);
+
+  // Leads an older script linked without names (it read the column as a CRM
+  // ID): every row goes once more, now with the names.
+  e.props.set("REVOS_FILL", "email,externalId");
+  const before = revos.pushes.length;
+  e.fns.revosSyncNow();
+  const again = revos.pushes.slice(before).flatMap((p) => p.rows);
+  assert.equal(again.length, 3);
+  assert.deepEqual([again[0].leadId, again[0].firstName, again[0].lastName, again[0].externalId], ["L5550100101", "Ana", "Test", null]);
+});
+
+test("a Client ID column of real IDs stays the CRM ID", () => {
+  const sheet = new FakeSheet("Contacts", 1, [
+    ["Client ID", "First name", "Phone", "Status"],
+    ["08cf0000-0000-4000-8000-000000000001", "Ana", 5550100101, ""],
+  ]);
+  const ids = new FakeSheet("Leads", 2, [
+    ["Client ID", "Phone", "Status"],
+    ["08cf0000-0000-4000-8000-000000000002", 5550100102, ""],
+    ["C-7", 5550100103, ""],
+    ["Ana Test", 5550100104, ""],
+  ]);
+  for (const [sheets, want] of [[[sheet], ["08cf0000-0000-4000-8000-000000000001", "Ana"]], [[ids], ["08cf0000-0000-4000-8000-000000000002", null]]] as const) {
+    const revos = fakeRevos();
+    const e = env([...sheets], revos.api);
+    e.fns.revosConnect();
+    e.fns.revosSyncNow();
+    const r = revos.pushes.at(-1)!.rows[0];
+    assert.deepEqual([r.externalId, r.firstName], want);
+  }
+});
+
 test("when the script reads more fill-in columns than before, linked rows go once more (names, notes), then not again", () => {
   const sheets = stMarys([["Test", "Ana", "", "", "", 5550100101, "", "", "Attempt 1", "", "", "spoke 12/1"]]);
   const revos = fakeRevos();
