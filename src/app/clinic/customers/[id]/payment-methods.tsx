@@ -7,7 +7,7 @@ import { CopyButton } from "@/components/copy-button";
 
 type MethodView = {
   id: string;
-  /** False for a card saved through LunarPay that isn't linked to its Fortis vault yet. */
+  /** False only for a LunarPay card with no Fortis token and no linked copy on this patient. */
   fortisLinked: boolean;
   sourceType: string;
   lastDigits: string | null;
@@ -162,7 +162,7 @@ export function PaymentMethods({
                 </div>
                 {!m.fortisLinked && (
                   <div className="text-xs text-amber-700 mt-0.5">
-                    Saved before the move to Fortis and not linked yet: add the card again to charge it.
+                    Not connected to Fortis yet. RevOS support will connect it; the patient doesn't need to give it again.
                   </div>
                 )}
               </div>
