@@ -1,20 +1,36 @@
-# Move ONE subscription from LunarPay to RevOS billing (Fortis): the same as
-# Admin -> Fortis move -> "Move one subscription", runnable without a browser.
-# Run it with dry_run first. It refuses a subscription due within 2 hours.
+# Move ONE subscription or payment plan from LunarPay to RevOS billing (Fortis):
+# the same as Admin -> Fortis move, runnable without a browser. Dry run first.
+# It refuses anything LunarPay charges within 2 hours.
 name: Fortis move one
 
 on:
   workflow_dispatch:
     inputs:
-      subscription_id:
-        description: "RevOS subscription id (c...)"
+      id:
+        description: "RevOS subscription or payment schedule id (c...)"
         required: true
         type: string
+      kind:
+        description: "subscription or schedule"
+        required: true
+        type: choice
+        options: [subscription, schedule]
+        default: subscription
       dry_run:
         description: "Only check it (no move)"
         required: true
         type: boolean
         default: true
+      past_due:
+        description: "Schedules: also move installments already past due (never run by LunarPay)"
+        required: false
+        type: boolean
+        default: false
+      card:
+        description: "Subscriptions: RevOS payment method id to bill instead (optional)"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: fortis-move
@@ -24,15 +40,20 @@ jobs:
   move:
     runs-on: ubuntu-latest
     steps:
-      - name: Move the subscription
+      - name: Move it
         env:
-          SUB_ID: ${{ inputs.subscription_id }}
+          ID: ${{ inputs.id }}
+          KIND: ${{ inputs.kind }}
           DRY: ${{ inputs.dry_run }}
+          PAST_DUE: ${{ inputs.past_due }}
+          CARD: ${{ inputs.card }}
         run: |
           set -euo pipefail
-          case "$SUB_ID" in c*) ;; *) echo "not a subscription id"; exit 1 ;; esac
-          q="id=${SUB_ID}"
+          case "$ID" in c*) ;; *) echo "not an id"; exit 1 ;; esac
+          q="id=${ID}&kind=${KIND}"
           if [ "$DRY" = "true" ]; then q="${q}&dryRun=1"; fi
+          if [ "$PAST_DUE" = "true" ]; then q="${q}&pastDue=1"; fi
+          if [ -n "$CARD" ]; then q="${q}&card=${CARD}"; fi
           resp=$(curl -sS --max-time 90 -X POST \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://revosportal.com/api/cron/fortis-move-one?${q}")

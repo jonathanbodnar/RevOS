@@ -1,0 +1,48 @@
+# Move EVERYTHING LunarPay still bills to RevOS billing (Fortis), one at a time
+# through the same move as Admin -> Fortis move. Dry run first. Payment plans
+# move with their past-due installments (LunarPay's scheduled job stopped);
+# RevOS's next billing run charges what's due. Prints one line per item and a
+# summary; anything LunarPay bills that RevOS has no row for is listed too.
+name: Fortis move all
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check (no moves)"
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: fortis-move
+  cancel-in-progress: false
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Move all
+        env:
+          DRY: ${{ inputs.dry_run }}
+          AUTH: "Authorization: Bearer ${{ secrets.CRON_SECRET }}"
+        run: |
+          set -euo pipefail
+          base="https://revosportal.com/api/cron/fortis-move-one"
+          list=$(curl -sS --max-time 90 -H "$AUTH" "${base}?list=1")
+          echo "$list" | jq -c '{subscriptions: (.subscriptions|length), schedules: (.schedules|length), lunarpayOnly}'
+          dry=""; if [ "$DRY" = "true" ]; then dry="&dryRun=1"; fi
+          : > results.txt
+          for id in $(echo "$list" | jq -r '.subscriptions[].id'); do
+            r=$(curl -sS --max-time 90 -X POST -H "$AUTH" "${base}?id=${id}${dry}" || echo '{"result":{"outcome":"error","error":"request failed"}}')
+            echo "$r" | jq -c '.result' | tee -a results.txt
+          done
+          for id in $(echo "$list" | jq -r '.schedules[].id'); do
+            r=$(curl -sS --max-time 90 -X POST -H "$AUTH" "${base}?kind=schedule&pastDue=1&id=${id}${dry}" || echo '{"result":{"outcome":"error","error":"request failed"}}')
+            echo "$r" | jq -c '.result' | tee -a results.txt
+          done
+          echo "--- summary"
+          jq -r '"\(.kind) \(.outcome)"' results.txt | sort | uniq -c
+          # Fail (and email) on anything that needs a person: errors and unconfirmed cancels.
+          if jq -e 'select(.outcome == "error" or .outcome == "cancel_unconfirmed")' results.txt > /dev/null; then exit 1; fi
