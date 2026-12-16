@@ -108,13 +108,19 @@ test("the approved wording is used exactly", () => {
   assert.ok(name.length <= MAX_TEXT_LENGTH && name.endsWith("Reply STOP to opt out."), name);
 });
 
-test("the spoken script is Telnyx's approved wording and covers appointment texts only", () => {
-  assert.ok(VERBAL_OPT_IN_SCRIPT.startsWith("Would you like to receive texts from Premier Wellness about your appointments?"));
+test("the spoken script is Telnyx's verbal template, filled in, and covers appointment texts only", () => {
+  assert.ok(VERBAL_OPT_IN_SCRIPT.startsWith("Would you like to receive text messages from Premier Wellness about your appointments?"));
   assert.ok(VERBAL_OPT_IN_SCRIPT.endsWith("Consent is not a condition of purchase. Do you agree?"));
-  for (const part of ["usually 2 to 5 texts per appointment", "Reply STOP at any time to opt out.", "Reply HELP for help.", "We will not sell or share"]) {
+  for (const part of [
+    "By providing your phone number, you agree to receive SMS appointment confirmations and reminders from Premier Wellness.",
+    "Message frequency may vary",
+    "Standard Message and Data Rates may apply.",
+    "Reply STOP to opt out. Reply HELP for help.",
+    "Your mobile information will not be sold or shared with third parties for promotional or marketing purposes.",
+  ]) {
     assert.ok(VERBAL_OPT_IN_SCRIPT.includes(part), part);
   }
-  assert.ok(!/marketing texts|offers/i.test(VERBAL_OPT_IN_SCRIPT.replace("marketing or promotional purposes", "")));
+  assert.ok(!/marketing texts|offers/i.test(VERBAL_OPT_IN_SCRIPT.replace("promotional or marketing purposes", "")));
 });
 
 test("times are the clinic's, across a DST change, in plain characters", () => {
