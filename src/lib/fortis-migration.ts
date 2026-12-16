@@ -307,7 +307,13 @@ export async function moveOneSubscription(
   }
 }
 
-export async function moveOneSchedule(id: string, opts: { dryRun: boolean; actor: Actor; minDaysAhead?: number }): Promise<MoveResult> {
+/**
+ * `allowPastDue`: installments already past their date move too. LunarPay's
+ * scheduled-payments job stopped running (no run since at least Nov 16 2026),
+ * so a past-due item was never attempted; the cancel is confirmed before
+ * RevOS takes the plan, and RevOS's next billing run charges what's due.
+ */
+export async function moveOneSchedule(id: string, opts: { dryRun: boolean; actor: Actor; minDaysAhead?: number; allowPastDue?: boolean }): Promise<MoveResult> {
   const base = { kind: "schedule" as const, id };
   const minDaysAhead = opts.minDaysAhead ?? 2;
   try {
@@ -329,8 +335,12 @@ export async function moveOneSchedule(id: string, opts: { dryRun: boolean; actor
     const pending = items.filter((pmt) => pmt.status === "pending");
     if (pending.some((pmt) => !lpDate(`${pmt.date}T00:00:00Z`))) return { ...base, outcome: "skipped_no_next_date" };
     const soonest = pending.map((pmt) => pmt.date).sort()[0] ?? null;
-    if (soonest && new Date(`${soonest}T00:00:00Z`).getTime() - Date.now() < minDaysAhead * DAY) {
-      return { ...base, outcome: "skipped_due_soon", nextDue: soonest };
+    // With allowPastDue only an item coming up (not one already past) can be "due soon".
+    const guarded = opts.allowPastDue
+      ? pending.map((pmt) => pmt.date).filter((d) => new Date(`${d}T00:00:00Z`).getTime() >= Date.now()).sort()[0] ?? null
+      : soonest;
+    if (guarded && new Date(`${guarded}T00:00:00Z`).getTime() - Date.now() < minDaysAhead * DAY) {
+      return { ...base, outcome: "skipped_due_soon", nextDue: guarded };
     }
     const card = sched.paymentMethod;
     if (!card || card.lunarpayPaymentMethodId !== lp.paymentMethodId) {

@@ -53,3 +53,28 @@ test("due within 2 hours is refused (the same guard as the admin page), before a
   assert.equal((await res.json()).result.outcome, "skipped_due_soon");
   assert.equal(cancel.mock.callCount(), 0);
 });
+
+test("a payment plan with an installment LunarPay never ran moves only with pastDue; without it, it's 'due soon'", async () => {
+  const past = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  mock.method(prisma.paymentSchedule, "findUnique", async () => ({ id: "cmxnoj9gc001xeihht8rw4tck", processor: "lunarpay", status: "active", lunarpayScheduleId: 56, clinicId: "cl1", paymentMethod: { id: "pm1", fortisAccountVaultId: "31efa3732483237895c9a23d", isActive: true, lunarpayPaymentMethodId: 687 } }));
+  mock.method(lunarpay, "getSchedule", async () => ({ data: { id: 56, status: "active", paymentMethodId: 687, paidAmount: 0, totalAmount: 26014, payments: [{ id: 64, amount: 26014, date: past, status: "pending" }] } }));
+  const without = await call("?kind=schedule&id=cmxnoj9gc001xeihht8rw4tck&dryRun=1");
+  assert.equal((await without.json()).result.outcome, "skipped_due_soon");
+  const withPastDue = await call("?kind=schedule&pastDue=1&id=cmxnoj9gc001xeihht8rw4tck&dryRun=1");
+  assert.equal(withPastDue.status, 200);
+  assert.equal((await withPastDue.json()).result.outcome, "would_move");
+});
+
+test("the list: what LunarPay still bills, plus anything active at LunarPay with no RevOS row", async () => {
+  mock.method(prisma.subscription, "findMany", async (a: { where: Record<string, unknown> }) =>
+    "processor" in a.where ? [{ id: "cmr0wa9xu002cbuaa2hk8eg2v", lunarpaySubscriptionId: 212, nextPaymentOn: new Date("2026-12-17T00:00:00Z") }] : [{ lunarpaySubscriptionId: 212 }]);
+  mock.method(prisma.paymentSchedule, "findMany", async (a: { where: Record<string, unknown> }) => ("processor" in a.where ? [] : []));
+  mock.method(lunarpay, "listSubscriptions", async () => ({ data: [{ id: 212 }, { id: 999 }], pagination: { page: 1, pages: 1, total: 2 } }));
+  mock.method(lunarpay, "listSchedules", async () => ({ data: [{ id: 77 }], pagination: { page: 1, pages: 1, total: 1 } }));
+  const { GET } = await import("../app/api/cron/fortis-move-one/route");
+  assert.equal((await GET(new Request("https://revosportal.com/api/cron/fortis-move-one?list=1"))).status, 401);
+  const res = await GET(new Request("https://revosportal.com/api/cron/fortis-move-one?list=1", { headers: { authorization: "Bearer s3cret" } }));
+  const body = await res.json();
+  assert.deepEqual(body.subscriptions, [{ id: "cmr0wa9xu002cbuaa2hk8eg2v", next: "2026-12-17" }]);
+  assert.deepEqual(body.lunarpayOnly, { subscriptions: [999], schedules: [77] });
+});

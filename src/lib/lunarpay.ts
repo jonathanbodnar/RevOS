@@ -341,6 +341,11 @@ export const lunarpay = {
   getSubscription(id: number) {
     return request<{ data: LPSubscription }>("GET", `/api/v1/subscriptions/${id}`);
   },
+  /** One page of this merchant's subscriptions (status filter; up to 100 a page). */
+  listSubscriptions(params: { status?: string; page: number; limit?: number }) {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit ?? 100), ...(params.status ? { status: params.status } : {}) });
+    return request<{ data: LPSubscription[]; pagination?: { page: number; pages: number; total: number } }>("GET", `/api/v1/subscriptions?${q}`);
+  },
   cancelSubscription(id: number) {
     return request<{ success: boolean; status: string }>(
       "DELETE",
@@ -373,6 +378,11 @@ export const lunarpay = {
       "GET",
       `/api/v1/payment-schedules/${id}`,
     );
+  },
+  /** One page of this merchant's payment schedules (status filter; up to 100 a page). */
+  listSchedules(params: { status?: string; page: number; limit?: number }) {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit ?? 100), ...(params.status ? { status: params.status } : {}) });
+    return request<{ data: LPPaymentSchedule[]; pagination?: { page: number; pages: number; total: number } }>("GET", `/api/v1/payment-schedules?${q}`);
   },
   cancelSchedule(id: number) {
     return request<{ success?: boolean }>(
