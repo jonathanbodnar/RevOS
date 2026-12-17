@@ -1235,7 +1235,7 @@ function Card(props: {
   );
 }
 
-/** The approved spoken opt-in, shown word for word (appointment texts only). */
+/** The approved spoken opt-in, shown word for word (appointment texts; offers only after they reply YES to the confirmation text). */
 function TextsScript() {
   return (
     <div className="rounded-lg border-l-4 border-sky-300 bg-sky-50 px-4 py-3">

@@ -12,7 +12,16 @@ import { decryptField } from "../encryption";
 import { isolatePrisma } from "../test-helpers/prisma";
 import { memoryDb, type MemoryDb } from "../test-helpers/memory-db";
 import { telnyx, TelnyxError } from "../call-center/telnyx";
-import { DISCLOSURE_VERSION, OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION, VERBAL_OPT_IN_SCRIPT, VERBAL_SCRIPT_VERSION, defaultHelpText } from "../sms-program";
+import {
+  DISCLOSURE_VERSION,
+  MARKETING_OPT_IN_CONFIRMATION,
+  OPT_IN_CONFIRMATION,
+  OPT_OUT_CONFIRMATION,
+  VERBAL_OPT_IN_CONFIRMATION,
+  VERBAL_OPT_IN_SCRIPT,
+  VERBAL_SCRIPT_VERSION,
+  defaultHelpText,
+} from "../sms-program";
 import { appointmentText } from "./messages";
 import { processQueue, queueText, setTextingDeps } from "./send";
 import { handleMessagingEvent } from "./inbound";
@@ -345,7 +354,7 @@ test("the web form sets consent to exactly the boxes checked and sends the opt-i
   assert.equal(err.mock.callCount(), 1);
 });
 
-test("a spoken yes records the script, turns on appointment texts only, and sends the confirmation", async () => {
+test("a spoken yes records the script, turns on appointment texts, and sends the confirmation that asks YES for offers", async () => {
   consent(PAT, { appointments: false, marketing: true, optedOutAt: new Date("2026-11-01T00:00:00Z") });
   const r = await deskConsent({ clinicId: "clinic-a", leadId: "lead-1", staffId: "agent-1", staffRole: "CALL_AGENT" });
   assert.equal(r?.status, "sent");
@@ -356,13 +365,67 @@ test("a spoken yes records the script, turns on appointment texts only, and send
     { source: "desk:verbal", appointments: true, marketing: false, staffId: "agent-1", leadId: "lead-1", scriptVersion: VERBAL_SCRIPT_VERSION },
   );
   assert.equal(a.meta.script, VERBAL_OPT_IN_SCRIPT);
-  // An old offers yes doesn't come back after a STOP: offers need the web form again.
+  assert.equal(a.meta.confirmation, VERBAL_OPT_IN_CONFIRMATION);
+  // An old offers yes doesn't come back after a STOP: offers need a new YES.
   assert.deepEqual(
     [db.tables.smsConsent[0].appointments, db.tables.smsConsent[0].marketing, db.tables.smsConsent[0].optedOutAt, db.tables.smsConsent[0].source],
     [true, false, null, "desk:verbal"],
   );
   assert.deepEqual(db.rows("leadActivity", { leadId: "lead-1", outcome: "texts_ok" }).map((x) => x.userId), ["agent-1"]);
-  assert.equal(sent[0].text, OPT_IN_CONFIRMATION);
+  assert.equal(sent[0].text, VERBAL_OPT_IN_CONFIRMATION);
+  assert.deepEqual(outbound().map((m) => [m.kind, m.purpose]), [["optin_ask", "optin"]]);
+});
+
+test("double opt-in: YES to the confirmation after a spoken yes turns on offers, recorded, with the approved answer", async () => {
+  await deskConsent({ clinicId: "clinic-a", leadId: "lead-1", staffId: "agent-1", staffRole: "CALL_AGENT" });
+  const c = () => db.tables.smsConsent[0];
+  assert.deepEqual([c().appointments, c().marketing], [true, false], "offers wait for the YES");
+  minutes(5);
+  await inbound("Yes", "yes-1");
+  assert.deepEqual([c().appointments, c().marketing, c().source], [true, true, "sms:YES"]);
+  const a = audits("sms_consent.opt_in").at(-1)!;
+  assert.deepEqual(
+    [a.targetId, a.clinicId, a.meta.source, a.meta.marketing, a.meta.doubleOptIn, a.meta.replyMessageId, a.meta.confirmation],
+    [PAT, "clinic-a", "sms:YES", true, true, "yes-1", VERBAL_OPT_IN_CONFIRMATION],
+  );
+  assert.equal(a.meta.askMessageId, outbound({ kind: "optin_ask" })[0].id);
+  assert.equal(sent.at(-1)!.text, MARKETING_OPT_IN_CONFIRMATION);
+  assert.deepEqual(outbound({ kind: "marketing_confirm" }).map((m) => [m.purpose, m.status, m.leadId]), [["reply", "sent", "lead-1"]]);
+  assert.equal(lead().confirmedAt ?? null, null, "this YES was about offers, not the appointment");
+  // A second YES changes nothing and sends nothing.
+  const before = sent.length;
+  await inbound("YES", "yes-2");
+  assert.equal(sent.length, before);
+  assert.equal(audits("sms_consent.opt_in").length, 2);
+});
+
+test("YES after a later appointment reminder confirms the appointment; offers stay off. No YES after a STOP.", async () => {
+  await deskConsent({ clinicId: "clinic-a", leadId: "lead-1", staffId: "agent-1", staffRole: "CALL_AGENT" });
+  minutes(60);
+  await remind();
+  minutes(5);
+  await inbound("YES");
+  assert.equal(db.tables.smsConsent[0].marketing, false);
+  assert.ok(lead().confirmedAt);
+  assert.equal(sent.at(-1)!.text, apptText("confirm_reply"));
+
+  // A number that asked to stop: the offers question can't be answered with YES.
+  setup();
+  sent = [];
+  await deskConsent({ clinicId: "clinic-a", leadId: "lead-1", staffId: "agent-1", staffRole: "CALL_AGENT" });
+  await inbound("STOP");
+  await inbound("YES");
+  assert.equal(db.tables.smsConsent[0].marketing, false);
+  assert.equal(outbound({ kind: "marketing_confirm" }).length, 0);
+
+  // More than 7 days later, a YES is just a text for the desk.
+  setup();
+  sent = [];
+  await deskConsent({ clinicId: "clinic-a", leadId: "lead-1", staffId: "agent-1", staffRole: "CALL_AGENT" });
+  minutes(8 * 24 * 60);
+  await inbound("YES");
+  assert.equal(db.tables.smsConsent[0].marketing, false);
+  assert.ok(db.rows("leadActivity", { leadId: "lead-1", outcome: "sms_in" }).length >= 1);
 });
 
 test("a spoken yes that can't be recorded turns nothing on", async () => {
@@ -415,7 +478,7 @@ test("not reached on the morning of: texted instead of the front desk, only with
 test("ticking the script box on a booking records consent before the booked text", async () => {
   const r = await textsAfterOutcome({ clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT", outcome: "book", textsOk: true, apptBefore: null, apptAfter: APPT });
   assert.equal(r.append, "Texts on.");
-  assert.deepEqual(sent.map((s) => s.text), [OPT_IN_CONFIRMATION, apptText("appt_booked")]);
+  assert.deepEqual(sent.map((s) => s.text), [VERBAL_OPT_IN_CONFIRMATION, apptText("appt_booked")]);
   // Texting errors never reach the desk.
   mock.method(prisma.clinic, "findUnique", async () => {
     throw new Error("db down");

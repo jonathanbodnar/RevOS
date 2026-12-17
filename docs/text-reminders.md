@@ -29,9 +29,11 @@ Both boxes are optional: the form submits without them and records a no.
 Carriers reject forms that make text consent a condition of submitting.
 
 The boxes are separate because marketing texts need prior express written
-consent (TCPA), and this form is the only place RevOS collects it. A spoken yes
-on a booking call covers appointment texts only; never send marketing to a
-number without a web `marketing: true` record.
+consent (TCPA). Offers consent comes from this form's offers box, or from a
+YES text: a spoken yes on a booking call turns on appointment texts, and the
+confirmation text it sends asks them to reply YES for offers (Telnyx's double
+opt-in for verbal marketing consent, Dec 17 2026). The Telnyx campaign
+describes the spoken opt-in; this page shows the script and both texts.
 
 ## Consent records
 

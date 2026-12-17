@@ -6,7 +6,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildDayPlan, dayStats, touchFor, type QueueLead } from "../call-center/queue";
 import { DEFAULT_RULES } from "../call-center/rules";
-import { BRAND, OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION, VERBAL_OPT_IN_SCRIPT, defaultHelpText } from "../sms-program";
+import {
+  BRAND,
+  MARKETING_OPT_IN_CONFIRMATION,
+  OPT_IN_CONFIRMATION,
+  OPT_OUT_CONFIRMATION,
+  VERBAL_OPT_IN_CONFIRMATION,
+  VERBAL_OPT_IN_SCRIPT,
+  defaultHelpText,
+} from "../sms-program";
 import {
   MAX_TEXT_LENGTH,
   OUT_KINDS,
@@ -43,6 +51,8 @@ const APPT_KINDS: ApptTextKind[] = ["appt_booked", "appt_d2", "appt_d1", "appt_d
 function allTexts(info: ClinicTextInfo): [OutKind, string][] {
   return [
     ["optin_confirm", OPT_IN_CONFIRMATION],
+    ["optin_ask", VERBAL_OPT_IN_CONFIRMATION],
+    ["marketing_confirm", MARKETING_OPT_IN_CONFIRMATION],
     ["start", OPT_IN_CONFIRMATION],
     ["stop", OPT_OUT_CONFIRMATION],
     ["help", defaultHelpText()],
@@ -108,19 +118,25 @@ test("the approved wording is used exactly", () => {
   assert.ok(name.length <= MAX_TEXT_LENGTH && name.endsWith("Reply STOP to opt out."), name);
 });
 
-test("the spoken script is Telnyx's verbal template, filled in, and covers appointment texts only", () => {
-  assert.ok(VERBAL_OPT_IN_SCRIPT.startsWith("Would you like to receive text messages from Premier Wellness about your appointments?"));
-  assert.ok(VERBAL_OPT_IN_SCRIPT.endsWith("Consent is not a condition of purchase. Do you agree?"));
-  for (const part of [
-    "By providing your phone number, you agree to receive SMS appointment confirmations and reminders from Premier Wellness.",
-    "Message frequency may vary",
-    "Standard Message and Data Rates may apply.",
-    "Reply STOP to opt out. Reply HELP for help.",
-    "Your mobile information will not be sold or shared with third parties for promotional or marketing purposes.",
-  ]) {
-    assert.ok(VERBAL_OPT_IN_SCRIPT.includes(part), part);
-  }
-  assert.ok(!/marketing texts|offers/i.test(VERBAL_OPT_IN_SCRIPT.replace("promotional or marketing purposes", "")));
+test("the spoken script and its two texts are Telnyx's verbal marketing template (double opt-in), filled in", () => {
+  assert.equal(
+    VERBAL_OPT_IN_SCRIPT,
+    "Would you like to sign up for SMS notifications from Premier Wellness so we can send you appointment confirmations, reminders and offers? " +
+      "By providing your phone number, you agree to receive SMS appointment confirmations, reminders and marketing messages from Premier Wellness. " +
+      "Message frequency may vary. Standard Message and Data Rates may apply. Reply STOP to opt out. Reply HELP for help. " +
+      "We will not share mobile information with third parties for promotional or marketing purposes. " +
+      "Consent is not a condition of purchase. Do you agree?",
+  );
+  assert.equal(
+    VERBAL_OPT_IN_CONFIRMATION,
+    "Premier Wellness: You have agreed to receive SMS updates from Premier Wellness. Msg freq may vary. Std msg & data rates apply. " +
+      "Reply STOP to opt out, HELP for help. To confirm you also want to receive marketing messages please reply YES",
+  );
+  assert.equal(
+    MARKETING_OPT_IN_CONFIRMATION,
+    "Premier Wellness: Thanks, you've now been subscribed to SMS notifications, including promotions from Premier Wellness. " +
+      "Msg frequency varies. Msg&data rates may apply. Reply STOP to unsubscribe or HELP for help.",
+  );
 });
 
 test("times are the clinic's, across a DST change, in plain characters", () => {

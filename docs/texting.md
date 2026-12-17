@@ -95,12 +95,15 @@ fails the text for good (no automatic retry); queue it again by hand if needed.
 | Event | `SmsConsent` | AuditLog |
 | --- | --- | --- |
 | Web form (`/text-reminders`) | Exactly the boxes ticked (both unticked = both false). A yes clears an old STOP. | `sms_consent.opt_in` / `.declined` (written by the route first). |
-| Spoken yes on a call | `appointments` true, STOP cleared, `source` `desk:verbal`. Offers stay on only if they were on and not stopped. | `sms_consent.opt_in`: `source:"desk:verbal"`, staff, clinic, lead, the script and its version. Written first; if it fails, nothing changes. |
+| Spoken yes on a call | `appointments` true, STOP cleared, `source` `desk:verbal`. Offers stay on only if they were on and not stopped. Sends the confirmation that asks for YES (`optin_ask`). | `sms_consent.opt_in`: `source:"desk:verbal"`, staff, clinic, lead, the script and its version, the confirmation text. Written first; if it fails, nothing changes. |
+| YES to that confirmation | `marketing` true, `source` `sms:YES`, only when `optin_ask` is the newest text asking for a YES (last 7 days) and they haven't replied STOP. Sends the offers confirmation (`marketing_confirm`). | `sms_consent.opt_in`: `source:"sms:YES"`, `doubleOptIn`, the ask and reply message ids. |
 | STOP (and the other opt-out words) | `optedOutAt` set; flags kept. | `sms_consent.opt_out` (`source:"sms:STOP"`). |
 | START / UNSTOP | `optedOutAt` cleared; a new number (or one with no yes) gets appointment texts. | `sms_consent.opt_in` (`source:"sms:START"`). |
 
-A spoken yes covers appointment texts only. `marketing` is only ever set true
-by the web form, so offers only reach people who ticked the offers box.
+`marketing` is set true only by the web form's offers box or by a YES to the
+confirmation after a spoken yes (Telnyx's double opt-in). A YES answers the
+newest text that asked for one: the offers question or an appointment
+reminder (`YES_ASK_KINDS`).
 
 Each opt-in that turns texts on sends `optin_confirm`. People who opted in on
 the web while texting was off got a skipped confirmation, not a late one.

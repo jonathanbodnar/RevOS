@@ -26,7 +26,7 @@ import { normalizePhone } from "../phone";
 import { OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION } from "../sms-program";
 import { appointmentText, BOOKED_KINDS, classifyReply } from "./messages";
 import { clinicTextInfo } from "./appointments";
-import { optIn, optOut } from "./consent";
+import { optIn, optOut, recordMarketingYes } from "./consent";
 import { leadTextActivity, loadTextingSettings, queueText, textingNow } from "./send";
 
 type MessagePayload = {
@@ -185,7 +185,9 @@ async function onReceived(p: MessagePayload) {
     await queueText({ ...reply, kind: "help", body: settings.helpText });
     return;
   }
-  if (keyword === "yes" && (await confirmByText(phone, now))) return;
+  // YES answers the newest text that asked for one: the offers question after
+  // a spoken yes, or an appointment reminder.
+  if (keyword === "yes" && ((await recordMarketingYes({ phone, messageId: p.id, clinicId: reply.clinicId, leadId: reply.leadId })) || (await confirmByText(phone, now)))) return;
   for (const l of leads) await leadTextActivity({ leadId: l.id, outcome: "sms_in", note: text || "(empty text)", now });
 }
 
