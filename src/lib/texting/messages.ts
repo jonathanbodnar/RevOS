@@ -18,6 +18,9 @@ import { dayInTz, dow, zonedParts } from "../call-center/time";
 
 export const OUT_KINDS = [
   "optin_confirm",
+  // After a spoken yes: asks for YES before offers (double opt-in), then the answer to that YES.
+  "optin_ask",
+  "marketing_confirm",
   "appt_booked",
   "appt_d2",
   "appt_d1",
@@ -49,6 +52,8 @@ export type Purpose = (typeof PURPOSES)[number];
 /** Why each kind is sent; the purpose decides which consent, hours and caps apply. */
 export const KIND_PURPOSE: Record<OutKind, Purpose> = {
   optin_confirm: "optin",
+  optin_ask: "optin",
+  marketing_confirm: "reply",
   appt_booked: "appointments",
   appt_d2: "appointments",
   appt_d1: "appointments",
@@ -73,6 +78,8 @@ export const KIND_PURPOSE: Record<OutKind, Purpose> = {
 
 export const TEXT_KIND_LABEL: Record<TextKind, string> = {
   optin_confirm: "Opt-in confirmation",
+  optin_ask: "Opt-in confirmation (asks YES for offers)",
+  marketing_confirm: "Offers confirmed by YES",
   appt_booked: "Booked",
   appt_d2: "Reminder, 2 days before",
   appt_d1: "Reminder, day before",
@@ -104,6 +111,8 @@ export const SAVE_CARD_LINK = /https:\/\/[a-z0-9.-]+(:\d+)?\/pay\/save-card\/[A-
 export const BOOKED_KINDS = new Set<string>(["appt_booked", "appt_d2", "appt_d1", "appt_d0", "appt_moved", "appt_missed"]);
 export const APPT_KINDS = new Set<string>([...BOOKED_KINDS, "appt_cancelled"]);
 export const REMINDER_KINDS = ["appt_d2", "appt_d1", "appt_d0"] as const;
+/** Texts that ask for a YES: a YES answers the newest of them (consent.ts recordMarketingYes, inbound.ts). */
+export const YES_ASK_KINDS = new Set<string>(["optin_ask", "appt_d2", "appt_d1", "appt_d0", "appt_missed"]);
 export type ReminderKind = (typeof REMINDER_KINDS)[number];
 
 export const MAX_TEXT_LENGTH = 320;
@@ -304,7 +313,7 @@ export function offerProblems(body: string): string[] {
 export function textProblems(body: string, kind: OutKind): string[] {
   const out: string[] = [];
   if (!body.startsWith(BRAND_PREFIX)) out.push("doesn't start with the brand");
-  const ownEnding = kind === "stop" || kind === "optin_confirm" || kind === "start";
+  const ownEnding = kind === "stop" || kind === "optin_confirm" || kind === "optin_ask" || kind === "marketing_confirm" || kind === "start";
   if (!ownEnding && !body.endsWith(STOP_LINE)) out.push("doesn't end with the STOP line");
   if (body.length > MAX_TEXT_LENGTH) out.push(`too long (${body.length})`);
   if (plainText(body) !== body) out.push("has characters outside plain text");

@@ -2,9 +2,10 @@
  * Text consent: the current state per phone (SmsConsent) and the permanent
  * record (AuditLog `sms_consent.*`, never purged).
  *
- *   - Web form (/text-reminders): exactly the boxes they checked. The only
- *     source of marketing consent (prior express written consent).
- *   - Desk (spoken yes to the approved script): appointment texts only.
+ *   - Web form (/text-reminders): exactly the boxes they checked.
+ *   - Desk (spoken yes to the approved script): appointment texts, and a text
+ *     asking them to reply YES for offers.
+ *   - YES to that text (double opt-in, Telnyx's verbal marketing rule): offers.
  *   - STOP (and the other opt-out words): `optedOutAt` set, flags kept.
  *   - START / UNSTOP: `optedOutAt` cleared; a number we've never seen gets
  *     appointment texts.
@@ -12,13 +13,22 @@
  */
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
-import { OPT_IN_CONFIRMATION, OPT_IN_PATH, VERBAL_OPT_IN_SCRIPT, VERBAL_SCRIPT_VERSION } from "../sms-program";
+import {
+  MARKETING_OPT_IN_CONFIRMATION,
+  OPT_IN_CONFIRMATION,
+  OPT_IN_PATH,
+  VERBAL_OPT_IN_CONFIRMATION,
+  VERBAL_OPT_IN_SCRIPT,
+  VERBAL_SCRIPT_VERSION,
+} from "../sms-program";
 import { loadRules } from "../call-center/access";
 import { dayInTz } from "../call-center/time";
+import { YES_ASK_KINDS } from "./messages";
 import { loadTextingSettings, queueText, textingNow, type SendResult, type TextingSettings } from "./send";
 
 export const WEB_SOURCE = `web:${OPT_IN_PATH}`;
 export const DESK_SOURCE = "desk:verbal";
+export const YES_SOURCE = "sms:YES";
 
 /**
  * After the public form saved its AuditLog record: the current state is
@@ -105,8 +115,9 @@ export async function accountOptInText(input: { phone: string; clinicId: string 
 /**
  * A spoken yes to the approved script on a call. The AuditLog record is
  * written first and must save (it's the proof); then the state, a line in the
- * lead's history, and the opt-in confirmation. Marketing is never turned on
- * here, and an old marketing or account-texts yes doesn't come back after a STOP.
+ * lead's history, and the confirmation that asks them to reply YES for offers.
+ * Offers are never turned on here (only by that YES: recordMarketingYes), and
+ * an old marketing or account-texts yes doesn't come back after a STOP.
  */
 export async function recordVerbalConsent(input: {
   phone: string;
@@ -133,12 +144,14 @@ export async function recordVerbalConsent(input: {
         leadId: input.leadId,
         script: VERBAL_OPT_IN_SCRIPT,
         scriptVersion: VERBAL_SCRIPT_VERSION,
+        // Offers wait for a YES to this text (double opt-in).
+        confirmation: VERBAL_OPT_IN_CONFIRMATION,
         at: now.toISOString(),
       }),
     },
   });
   const existing = await prisma.smsConsent.findUnique({ where: { phone: input.phone } });
-  // The script covers appointment texts only: after a STOP, offers and
+  // Offers need the YES to the confirmation text: after a STOP, offers and
   // account texts stay off until they agree to those again.
   const keepMarketing = !!existing && !existing.optedOutAt && existing.marketing;
   const keepBilling = !!existing && !existing.optedOutAt && existing.billing;
@@ -160,12 +173,67 @@ export async function recordVerbalConsent(input: {
   });
   return queueText({
     phone: input.phone,
-    kind: "optin_confirm",
-    body: OPT_IN_CONFIRMATION,
+    kind: "optin_ask",
+    body: VERBAL_OPT_IN_CONFIRMATION,
     clinicId: input.clinicId,
     leadId: input.leadId,
     sentById: input.staffId,
   });
+}
+
+/**
+ * A YES to the confirmation after a spoken yes: the second step of Telnyx's
+ * double opt-in for offers. Counts only when that confirmation is the newest
+ * text asking for a YES in the last 7 days (a later appointment reminder means
+ * the YES confirms the appointment instead), and never after a STOP. Recorded
+ * like any opt-in (AuditLog first, then the state), then the approved answer.
+ * Returns whether the YES was taken as offers consent.
+ */
+export async function recordMarketingYes(input: { phone: string; messageId: string; clinicId: string | null; leadId: string | null }): Promise<boolean> {
+  const now = textingNow();
+  const [ask] = await prisma.smsMessage.findMany({
+    where: {
+      phone: input.phone,
+      direction: "out",
+      kind: { in: [...YES_ASK_KINDS] },
+      status: { in: ["sent", "delivered"] },
+      createdAt: { gte: new Date(now.getTime() - 7 * 86400_000) },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: { id: true, kind: true, clinicId: true, leadId: true },
+  });
+  if (!ask || ask.kind !== "optin_ask") return false;
+  const existing = await prisma.smsConsent.findUnique({ where: { phone: input.phone } });
+  if (!existing || existing.optedOutAt) return false;
+  if (existing.marketing) return true;
+  const clinicId = ask.clinicId ?? input.clinicId;
+  await prisma.auditLog.create({
+    data: {
+      actorRole: "PUBLIC",
+      clinicId,
+      action: "sms_consent.opt_in",
+      targetType: "Phone",
+      targetId: input.phone,
+      metadata: JSON.stringify({
+        source: YES_SOURCE,
+        appointments: existing.appointments,
+        marketing: true,
+        doubleOptIn: true,
+        askMessageId: ask.id,
+        replyMessageId: input.messageId,
+        confirmation: VERBAL_OPT_IN_CONFIRMATION,
+        at: now.toISOString(),
+      }),
+    },
+  });
+  await prisma.smsConsent.upsert({
+    where: { phone: input.phone },
+    create: { phone: input.phone, appointments: existing.appointments, marketing: true, source: YES_SOURCE },
+    update: { marketing: true, source: YES_SOURCE },
+  });
+  await queueText({ phone: input.phone, kind: "marketing_confirm", body: MARKETING_OPT_IN_CONFIRMATION, clinicId, leadId: ask.leadId ?? input.leadId });
+  return true;
 }
 
 /** STOP and friends. Returns whether this changed anything (only then is the confirmation sent). */

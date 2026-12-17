@@ -63,22 +63,32 @@ export const ACCOUNT_DISCLOSURE_BODY =
 export const ACCOUNT_DISCLOSURE = `${ACCOUNT_DISCLOSURE_BODY} ${POLICIES}`;
 
 /**
- * The spoken opt-in the scheduler reads on a booking call, word for word, as
- * approved in the Telnyx campaign. The desk shows it verbatim and the consent
- * record keeps the script and its version. A yes covers appointment texts
- * only, never marketing. Give any wording change a new version (and change
- * the campaign with it).
+ * The spoken opt-in the scheduler reads on a booking call, word for word: Telnyx's
+ * verbal template for a campaign with marketing (support article 10562019,
+ * "Verbal Consent for Marketing Use Case"), which needs a double opt-in. The
+ * spoken yes turns on appointment texts; offers start only after the person
+ * replies YES to VERBAL_OPT_IN_CONFIRMATION. The desk shows the script verbatim
+ * and the consent record keeps it and its version. Telnyx rejections:
+ * 2026-12-02, 12-16 (complete words spoken) and 12-17 (double opt-in). Give
+ * any wording change a new version (and change the campaign with it).
  */
-export const VERBAL_SCRIPT_VERSION = "2026-12-16";
-/** Telnyx's verbal opt-in template, filled in word for word (rejections 2026-12-02 and 2026-12-16). */
+export const VERBAL_SCRIPT_VERSION = "2026-12-17";
+/** The no-sale statement as the web pages show it. */
 export const NO_SALE_STATEMENT = "Your mobile information will not be sold or shared with third parties for promotional or marketing purposes.";
 export const VERBAL_OPT_IN_SCRIPT =
-  `Would you like to receive text messages from ${BRAND} about your appointments? ` +
-  `By providing your phone number, you agree to receive SMS appointment confirmations and reminders from ${BRAND}. ` +
-  "Message frequency may vary, usually 2 to 5 messages per appointment. Standard Message and Data Rates may apply. " +
-  "Reply STOP to opt out. Reply HELP for help. " +
-  `${NO_SALE_STATEMENT} ` +
+  `Would you like to sign up for SMS notifications from ${BRAND} so we can send you appointment confirmations, reminders and offers? ` +
+  `By providing your phone number, you agree to receive SMS appointment confirmations, reminders and marketing messages from ${BRAND}. ` +
+  "Message frequency may vary. Standard Message and Data Rates may apply. Reply STOP to opt out. Reply HELP for help. " +
+  "We will not share mobile information with third parties for promotional or marketing purposes. " +
   "Consent is not a condition of purchase. Do you agree?";
+/** The text after a spoken yes (Telnyx's wording): asks for YES before any offers. */
+export const VERBAL_OPT_IN_CONFIRMATION =
+  `${BRAND}: You have agreed to receive SMS updates from ${BRAND}. Msg freq may vary. Std msg & data rates apply. ` +
+  "Reply STOP to opt out, HELP for help. To confirm you also want to receive marketing messages please reply YES";
+/** The answer to that YES (Telnyx's wording): offers are on. */
+export const MARKETING_OPT_IN_CONFIRMATION =
+  `${BRAND}: Thanks, you've now been subscribed to SMS notifications, including promotions from ${BRAND}. ` +
+  "Msg frequency varies. Msg&data rates may apply. Reply STOP to unsubscribe or HELP for help.";
 
 // The keyword replies the campaign registration quotes. Use exactly. Carriers
 // check them (Telnyx rejection 611, 2026-12-07): the opt-in confirmation needs
