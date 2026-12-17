@@ -10,8 +10,9 @@ The features that _are_ implemented today are:
 - "Login as clinic" impersonation (audit-logged)
 - Clinic admin role
 - Customer CRUD scoped per clinic
-- LunarPay integration: customers, payment methods, charges, refunds,
-  subscriptions, hosted checkout (payment links)
+- Payments: payment methods, charges, refunds, subscriptions, payment links
+  (through LunarPay at first; Fortis direct with RevOS's own billing since
+  Dec 2026, see `docs/fortis.md`)
 - Customer-facing save-card link page
 - Audit log basics
 
@@ -161,25 +162,20 @@ model IntegrationIngestionError {
 
 ## 4. Payment system — post-MVP
 
-The current codebase covers the LunarPay happy path. Remaining work:
+Since Dec 2026 RevOS charges through Fortis directly and runs its own
+subscription and installment billing (`docs/fortis.md`). Remaining work:
 
 ### 4.1 Webhooks
 
-- Implement `/api/webhooks/lunarpay` to receive:
-  - `checkout.session.completed` — mark `CheckoutSession.status = completed`,
-    reconcile the new `Charge`, link `PaymentMethod` to local customer,
-    auto-create `Subscription` / `PaymentSchedule` if the session had
-    `mode=subscription|installments`.
-  - ACH settlement — update `Charge.status` from `pending` to `paid` or
-    `failed` when LunarPay settles 3–5 business days later.
-- Verify `X-LunarPay-Signature` (HMAC-SHA256 with `LUNARPAY_WEBHOOK_SECRET`).
-- Idempotency: store `(event, sessionId, transactionId)` to avoid double-
-  processing on retries.
+- Done, then retired: LunarPay's webhook recorded its charges until Dec 2026.
+  RevOS now makes every charge itself and reads Fortis's answer, so payments
+  need no inbound webhook.
+- ACH settlement (`pending` → `paid` / `failed`) isn't handled: RevOS takes
+  cards only. Add a Fortis settlement check if ACH is ever offered.
 
 ### 4.2 Payment schedules (installment plans)
 
-- LunarPay endpoint is already wrapped in `lunarpay.ts` (`createSchedule`,
-  `getSchedule`, `cancelSchedule`).
+- RevOS keeps and charges installment plans itself (`src/lib/billing.ts`).
 - UI pieces missing:
   - "New installment plan" form on the customer detail page (amount + date
     rows, up to 100).
@@ -213,7 +209,7 @@ The product spec requires auto-billing each clinic:
 
 - Manual state: `Charge.disputed=true`, `disputedAt`, `disputeReason`.
 - UI tab on customer page: Dispute list.
-- Later: wire to LunarPay / Fortis dispute feed if available.
+- Later: wire to the Fortis dispute feed if available.
 
 ### 4.7 Payment delinquency + dunning
 
@@ -381,7 +377,7 @@ The current schema is already multi-tenant, but further:
 
 ### 9.3 Secrets + config
 
-- AWS Secrets Manager for `LUNARPAY_SECRET_KEY`, DB creds, NextAuth secret.
+- AWS Secrets Manager for `FORTIS_USER_API_KEY`, DB creds, NextAuth secret.
 - No secrets in env-vars in build artifacts.
 
 ### 9.4 Logging / audit
@@ -415,7 +411,7 @@ The current schema is already multi-tenant, but further:
 ### 9.8 BAA
 
 - Sign BAA with AWS.
-- Sign BAA with LunarPay / Fortis for payments.
+- Sign BAA with Fortis for payments.
 - Sign BAA with any email / SMS / LLM vendors that might see PHI.
 
 ---
@@ -452,14 +448,14 @@ The current schema is already multi-tenant, but further:
 
 Currently no tests. To add:
 
-- **Unit**: LunarPay client mocked against a fake server fixture; pure
+- **Unit**: the Fortis client mocked against a fake server fixture; pure
   helpers (`format.ts`, `slugify`).
 - **Integration**: Next.js route handlers with a test DB and `msw` (or a
-  mock LunarPay backend).
+  mock Fortis backend).
 - **E2E**: Playwright flows for "super admin creates clinic → impersonates
   → adds customer → generates payment link".
-- **Contract**: Record/replay LunarPay webhook samples and verify our
-  handler idempotency.
+- **Contract**: Record/replay Fortis responses (approved, declined, partial,
+  no answer) and verify billing never charges a period twice.
 
 ---
 
@@ -474,17 +470,14 @@ Currently no tests. To add:
 
 ## 14. Agency / provisioning automation (optional)
 
-LunarPay has a separate **Agency API** (`lp_agency_…`) for registering
-sub-merchants and onboarding them to Fortis. RevOS currently uses a
-single merchant — not an agency. If we later want each clinic on its own
-Fortis merchant (changes risk profile but cleaner accounting), migrate to:
+RevOS uses a single Fortis merchant account (Premier Wellness's) for every
+clinic. If we later want each clinic on its own Fortis merchant (changes risk
+profile but cleaner accounting), migrate to:
 
-- Agency key in RevOS super-admin config.
-- Clinic creation triggers `POST /api/v1/agency/merchants` and stores the
-  returned `lp_sk_`/`lp_pk_` per-clinic.
+- Per-clinic Fortis locations / credentials in RevOS super-admin config.
 - Clinic onboarding flow embeds the Fortis MPA form.
-- All per-clinic API calls use that clinic's keys instead of the shared
-  merchant keys.
+- All per-clinic API calls use that clinic's credentials instead of the
+  shared merchant's.
 
 This is a significant refactor — only do it if the business model
 requires per-clinic settlement / risk separation.
@@ -493,7 +486,7 @@ requires per-clinic settlement / risk separation.
 
 ## Rough implementation order (suggestion)
 
-1. LunarPay webhooks (required for data correctness in prod).
+1. ~~Payment webhooks~~ (done; retired with the move to Fortis direct, Dec 2026).
 2. Provider role + customer assignment.
 3. Charting + InBody (core product).
 4. RevOS billing (self-charge clinics $1,500 + $250/mo).

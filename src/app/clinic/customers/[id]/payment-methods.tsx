@@ -8,7 +8,7 @@ import { trackEvent } from "@/components/track";
 
 type MethodView = {
   id: string;
-  /** False only for a LunarPay card with no Fortis token and no linked copy on this patient. */
+  /** False only for a card saved before Dec 2026 with no Fortis token and no linked copy on this patient. */
   fortisLinked: boolean;
   sourceType: string;
   lastDigits: string | null;
@@ -122,7 +122,7 @@ export function PaymentMethods({
     );
     if (!res.ok) {
       // Show what actually went wrong — a bare "Failed to remove." hid a
-      // LunarPay "not found" for weeks.
+      // processor "not found" for weeks.
       const d = (await res.json().catch(() => ({}))) as { error?: string };
       alert(d.error || "Failed to remove.");
       return;

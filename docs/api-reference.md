@@ -32,6 +32,7 @@ Guard legend:
 | `/admin/implementors` | Manage sales implementors + commissions. |
 | `/admin/inbody` | InBody test inbox: webhook URL, connection test, sync, map/refetch. |
 | `/admin/payment-links` | Global (super-admin-owned) reusable payment/master links. |
+| `/admin/fortis` | Fortis billing: what RevOS bills, charges that need a person, link saved cards, billing preview, unmatched-payments scan ([`fortis.md`](./fortis.md#admin--fortis-billing-adminfortis-super-admins)). |
 | `/admin/audit` | Audit log viewer. |
 | `/admin/flash-reports` | Implementors' daily flash reports: list, monthly summaries, outside payments, CSV (super admin and billing; guard `requireFlashReportsPage`). |
 | `/admin/flash-reports/[id]` | One flash report, read-only. |
@@ -66,8 +67,6 @@ Guard legend:
 | --- | --- |
 | `/pay/[token]` | Customer-facing hosted payment link (pay / subscribe / master). |
 | `/pay/save-card/[token]` | Customer-facing add-a-card page (Fortis Elements). |
-| `/pay/success` | Return after successful hosted checkout. |
-| `/pay/cancel` | Return after cancelled hosted checkout. |
 
 ### Public — open, Premier Wellness pages (see [`text-reminders.md`](./text-reminders.md))
 | Path | Purpose |
@@ -115,8 +114,7 @@ Guard legend:
 | POST | `/api/admin/inbody/backfill` | `requireSuperAdminApi` | Re-fetch up to 500 historical tests that still lack metrics. |
 | POST | `/api/admin/inbody/tests/[id]/map` | `requireSuperAdminApi` | Map/unmap a test to a customer. |
 | POST | `/api/admin/inbody/tests/[id]/refetch` | `requireSuperAdminApi` | Re-fetch a test's results. |
-| POST / GET | `/api/admin/lunarpay/reconcile-subscriptions` | `requireSuperAdminApi` | Manually run subscription reconciliation. |
-| POST / GET | `/api/admin/lunarpay/probe-transactions` | `requireSuperAdminApi` | Diagnostic probe of LunarPay transactions. |
+| POST | `/api/admin/fortis` | `requireSuperAdminApi` | Admin → Fortis billing actions: `status`, `link_cards` (dry run first), `billing_preview`, `resolve_attempt` (checked at Fortis first), `scan`. |
 | POST | `/api/admin/wipe-test-data` | Super admin | Destructive: wipe test data. |
 
 ### `clinic/*` — clinic workspace
@@ -235,19 +233,18 @@ See [`sheet-sync.md`](./sheet-sync.md). 401 for a missing, made-up or turned-off
 ### `webhooks/*` — external senders (`Secret`)
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/webhooks/lunarpay` | HMAC (`LUNARPAY_WEBHOOK_SECRET`) | Handle payment/charge/subscription/checkout events. |
 | POST | `/api/webhooks/inbody` | Secret header + `Account` match | Ingest a LookinBody scan notification. |
 | POST | `/api/webhooks/telnyx` | Ed25519 signature (`TELNYX_PUBLIC_KEY`, 503 if unset) | Call events for the dialer and the agents' browser phones; texting delivery reports and replies (`message.*`). |
 
-> `/webhooks/lunarpay` and `/webhooks/inbody` (no `/api` prefix) are **aliases**
-> that re-export `POST` from the `/api/webhooks/*` handlers — same behavior. They
-> exist because LunarPay / LookinBody registration examples use the shorter path.
+> `/webhooks/inbody` (no `/api` prefix) is an **alias** that re-exports `POST`
+> from `/api/webhooks/inbody` — same behavior. It exists because LookinBody
+> registration examples use the shorter path.
 
 ### `cron/*`
 | Method | Path | Guard | Purpose |
 | --- | --- | --- | --- |
-| GET | `/api/cron/reconcile-subscriptions` | `Bearer CRON_SECRET` (503 if unset) | Nightly backfill of recurring charges. Scheduled by `vercel.json`. |
-| POST | `/api/cron/backfill-fortis-ids?dryRun=1\|0&limit=N&cursor=` | `Bearer CRON_SECRET` (503 if unset) | One time, before LunarPay is removed: Fortis transaction ids for Charge rows from LunarPay days, read from LunarPay and checked at Fortis, never overwriting; amount, date (±2 days) and card last four must match ([`fortis.md`](./fortis.md#before-removing-lunarpay-backfill-fortis-ids-one-time)). Dry run unless `dryRun=0`; ~55 s per batch, then a resume cursor; 503 + resume cursor on refused credentials or 429. One `fortis_backfill.write` audit row per write. Run by the **Backfill Fortis ids** workflow. |
+| GET | `/api/cron/billing` | `Bearer CRON_SECRET` (503 if unset) | Charge the subscription periods and installments that are due, through Fortis ([`fortis.md`](./fortis.md#billing-rules-srclibbillingts)); `?dryRun=1` lists them. Billing workflow, 02:00 and 15:00 UTC. |
+| GET | `/api/cron/evaluate-kpis` / `/api/cron/retention` | `Bearer CRON_SECRET` (503 if unset) | KPI evaluation and the data retention purge; the nightly workflow (`nightly-cron.yml`, 08:00 UTC). |
 | GET | `/api/cron/call-center-morning-report` | `Bearer CRON_SECRET` (503 if unset) | The call center's morning report to Slack ([`call-center.md`](./call-center.md#morning-report)). `?force=1` resends. 502 if Slack rejects it. |
 | GET | `/api/cron/sms-reminders` | `Bearer CRON_SECRET` (503 if unset) | Appointment reminder texts and the text queue, every 15 minutes ([`texting.md`](./texting.md#reminders-cron)). Nothing while texting is off. |
 

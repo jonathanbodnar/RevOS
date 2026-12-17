@@ -1,7 +1,7 @@
 /**
  * RevOS's own billing: subscriptions and installment plans, charged through
- * Fortis. Before Dec 2026 LunarPay kept these schedules and charged them; now
- * RevOS keeps them and the daily billing cron (`/api/cron/billing`) charges
+ * Fortis. Since Dec 2026 RevOS keeps these schedules (before, the payment
+ * processor did) and the daily billing cron (`/api/cron/billing`) charges
  * whatever is due.
  *
  * The one rule: a period is never charged twice. Every try writes a
@@ -10,8 +10,9 @@
  * hit that key and skip. An answer we never got (timeout, 5xx) leaves the row
  * "unknown", which blocks the period until someone checks Fortis.
  *
- * Only rows with processor "fortis" are billed here. "lunarpay" rows are still
- * charged by LunarPay until they're moved; "moving" rows by no one.
+ * Only rows with processor "fortis" are billed, here or anywhere. A row with
+ * another processor is from before Dec 2026 and never moved: nobody bills it
+ * (Admin → Fortis billing lists any that are still active).
  */
 import type { PaymentMethod, PaymentSchedule, Prisma, Subscription } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -30,7 +31,7 @@ export type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
  * cancelled (auto_failed). Each decline is a failed Charge row + alert
  * (collections). A paid try resets the count; where billing goes next is
  * nextAfterPaid (a late payment can move the billing day). Subscriptions people cancelled themselves are never
- * touched. Installments aren't retried (LunarPay didn't either).
+ * touched. Installments aren't retried (the old processor didn't either).
  */
 export const RETRY_LADDER_DAYS = [3, 7, 14, 30] as const;
 /** Declines in a row (due day + every retry) before the subscription is cancelled. */
@@ -715,7 +716,7 @@ async function billSchedule(id: string, now: Date, dryRun: boolean): Promise<Bil
  * Attempts that never got an answer: ask Fortis for the transaction we sent
  * (by the attempt id). Found and approved → record it and settle the period,
  * exactly as if the answer had arrived. Anything else stays blocked for a
- * person (Admin → Fortis move): "not found" could also mean Fortis hasn't
+ * person (Admin → Fortis billing): "not found" could also mean Fortis hasn't
  * indexed it yet, and freeing the period on a guess is how a patient gets
  * charged twice.
  */

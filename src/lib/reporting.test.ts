@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { calcFee } from "./fees";
 import {
   downPaymentEconomics,
-  lunarpayCostCents,
+  processingCostCents,
   netChargeAmountCents,
   recurringEconomics,
   resolvePeriod,
@@ -41,8 +41,8 @@ test("refunds reduce a charge to the amount still collected", () => {
   assert.equal(netChargeAmountCents(10_000, 15_000), 0);
 });
 
-test("a fully refunded charge contributes no LunarPay cost or revenue share", () => {
-  assert.equal(lunarpayCostCents(0), 0);
+test("a fully refunded charge contributes no processing cost or revenue share", () => {
+  assert.equal(processingCostCents(0), 0);
   const economics = recurringEconomics(0, {
     revosDownPaymentSharePct: 50,
     implementorFeeCents: 14_000,
@@ -51,7 +51,7 @@ test("a fully refunded charge contributes no LunarPay cost or revenue share", ()
   assert.equal(economics.grossCents, 0);
   assert.equal(economics.revosShareCents, 0);
   assert.equal(economics.clinicShareCents, 0);
-  assert.equal(economics.lunarpayCostCents, 0);
+  assert.equal(economics.processingCostCents, 0);
 });
 
 test("the implementor commission comes out of the clinic's half: $1,500 → $610 due to the clinic", () => {

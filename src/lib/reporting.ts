@@ -5,7 +5,8 @@
  *  - Every transaction has the customer-facing processing fee (3.9% + $0.39)
  *    baked into its stored amount. `reverseFee` recovers the base price and the
  *    fee portion RevOS collected.
- *  - LunarPay charges RevOS a SECOND 3.9% + $0.39 on the gross — that's a cost.
+ *  - Processing cost: RevOS books a SECOND 3.9% + $0.39 on the gross as a cost
+ *    (`processingCostCents`, the same model as the patient fee).
  *  - Down payments: the post-fee base is split between RevOS and the clinic per
  *    the clinic's down-payment share % (default 50/50).
  *  - Recurring: RevOS takes the clinic's flat per-cycle recurring share field
@@ -17,11 +18,10 @@
  *    doesn't reduce RevOS NET. Payout lines: src/lib/payouts/rules.ts.
  *  - Advanced costs (supplements, booklets) are subtracted from RevOS net.
  *
- * NOTE: recurring subscription cron charges ARE stored as individual Charge
- * rows now — mirrored live by the LunarPay webhook and backfilled/kept current
- * by the daily reconciliation (see src/lib/subscription-reconcile.ts). Reports
- * therefore count actual recurring charges collected in the period rather than
- * projecting from active subscriptions.
+ * NOTE: recurring charges ARE stored as individual Charge rows (written by
+ * RevOS's billing run, src/lib/billing.ts, and before Dec 2026 by the old
+ * processor's webhook). Reports therefore count actual recurring charges
+ * collected in the period rather than projecting from active subscriptions.
  */
 
 import { FEE_PERCENT, FEE_FLAT_CENTS, calcFee } from "./fees";
@@ -121,8 +121,15 @@ export function reverseFee(totalCents: number): { baseCents: number; feeCents: n
   return { baseCents: base, feeCents: totalCents - base };
 }
 
-/** The fee LunarPay charges RevOS on a gross transaction (a RevOS cost). */
-export function lunarpayCostCents(grossCents: number): number {
+/**
+ * The processing cost RevOS books on a gross transaction: 3.9% + $0.39, the
+ * same model as the fee patients pay (src/lib/fees.ts). Named
+ * `lunarpayCostCents` until Dec 2026, when it was LunarPay's fee to RevOS;
+ * the math is unchanged so past and new reports compare. Not called
+ * `processingFeeCents`: that's the fee RevOS collects (revenue) on the
+ * economics below.
+ */
+export function processingCostCents(grossCents: number): number {
   if (grossCents <= 0) return 0;
   return Math.round(grossCents * FEE_PERCENT) + FEE_FLAT_CENTS;
 }
@@ -145,7 +152,7 @@ export type DownPaymentEconomics = {
   grossCents: number; // fee-included amount charged
   baseCents: number; // down payment price (fee removed)
   processingFeeCents: number; // fee RevOS collected (revenue)
-  lunarpayCostCents: number; // fee LunarPay charged RevOS (cost)
+  processingCostCents: number; // processing cost RevOS books (cost)
   revosShareCents: number; // RevOS cut of the base
   clinicShareCents: number; // clinic cut of the base
   implementorCommissionCents: number; // paid to implementor from the clinic's cut, 0 if none
@@ -160,7 +167,7 @@ export function downPaymentEconomics(
   implementorCommissionCents: number | null,
 ): DownPaymentEconomics {
   const { baseCents, feeCents } = reverseFee(grossCents);
-  const lpCost = lunarpayCostCents(grossCents);
+  const procCost = processingCostCents(grossCents);
   const pct = Math.min(100, Math.max(0, cfg.revosDownPaymentSharePct));
   const revosShare = Math.round((baseCents * pct) / 100);
   const clinicShare = baseCents - revosShare;
@@ -169,7 +176,7 @@ export function downPaymentEconomics(
     grossCents,
     baseCents,
     processingFeeCents: feeCents,
-    lunarpayCostCents: lpCost,
+    processingCostCents: procCost,
     revosShareCents: revosShare,
     clinicShareCents: clinicShare,
     implementorCommissionCents: commission,
@@ -185,7 +192,7 @@ export type RecurringEconomics = {
   grossCents: number;
   baseCents: number;
   processingFeeCents: number;
-  lunarpayCostCents: number;
+  processingCostCents: number;
   revosShareCents: number;
   clinicShareCents: number;
   revosProfitCents: number;
@@ -197,7 +204,7 @@ export function recurringEconomics(
   cfg: ClinicShareConfig,
 ): RecurringEconomics {
   const { baseCents, feeCents } = reverseFee(grossCents);
-  const lpCost = lunarpayCostCents(grossCents);
+  const procCost = processingCostCents(grossCents);
   // Recurring uses the clinic's flat per-cycle recurring share field (e.g.
   // $75 of a $250 subscription) — NOT the down-payment % split.
   const revosShare = Math.min(baseCents, cfg.revosRecurringShareCents);
@@ -206,7 +213,7 @@ export function recurringEconomics(
     grossCents,
     baseCents,
     processingFeeCents: feeCents,
-    lunarpayCostCents: lpCost,
+    processingCostCents: procCost,
     revosShareCents: revosShare,
     clinicShareCents: clinicShare,
     revosProfitCents: revosShare,

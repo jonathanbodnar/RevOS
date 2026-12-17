@@ -7,10 +7,14 @@ import { FortisMoveClient } from "./fortis-client";
 
 export const dynamic = "force-dynamic";
 
-/** Admin → Fortis move: link saved cards, move billing off LunarPay, check payments. */
-export default async function FortisMovePage() {
+/** Admin → Fortis billing: billing status, charges that need a person, link saved cards, check payments. */
+export default async function FortisBillingPage() {
   const session = await requireSuperAdmin();
-  const [status, stuckAttempts, unconfirmedCheckouts, movingSubs, movingPlans, lastRun] = await Promise.all([
+  // Active rows RevOS doesn't bill (processor other than "fortis"): rows from
+  // before Dec 2026 that never moved. Nobody bills them.
+  const notBilled = { processor: { not: "fortis" }, status: "active" };
+  const notBilledSelect = { id: true, clinicId: true, customerId: true, processor: true, customer: { select: { clinicId: true } } } as const;
+  const [status, stuckAttempts, unconfirmedCheckouts, notBilledSubs, notBilledPlans, lastRun, clinics] = await Promise.all([
     migrationStatus(),
     prisma.billingAttempt.findMany({
       where: { kind: { in: ["subscription", "installment"] }, OR: [{ status: "unknown" }, { status: "pending", createdAt: { lt: new Date(Date.now() - 15 * 60_000) } }] },
@@ -18,25 +22,33 @@ export default async function FortisMovePage() {
       take: 100,
     }),
     prisma.billingAttempt.count({ where: { kind: "checkout", status: "unconfirmed" } }),
-    prisma.subscription.findMany({ where: { processor: "moving" }, select: { id: true, customerId: true, amountCents: true, nextPaymentOn: true }, take: 100 }),
-    prisma.paymentSchedule.findMany({ where: { processor: "moving" }, select: { id: true, customerId: true, totalAmountCents: true }, take: 100 }),
+    prisma.subscription.findMany({ where: notBilled, select: { ...notBilledSelect, amountCents: true }, take: 100 }),
+    prisma.paymentSchedule.findMany({ where: notBilled, select: { ...notBilledSelect, totalAmountCents: true }, take: 100 }),
     prisma.auditLog.findFirst({ where: { action: "billing.cron" }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true } }),
+    // For the patient link's clinic picker (a row with no clinic).
+    prisma.clinic.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
+  // Opening the patient opens their clinic first (clinic pages need its context).
+  const clinicOf = (m: { clinicId: string | null; customer: { clinicId: string | null } | null }) => ({
+    clinicId: m.clinicId ?? m.customer?.clinicId ?? null,
+    customerClinicId: m.customer?.clinicId ?? null,
+  });
   const unknownAttempts = stuckAttempts.length;
   const configured = payments.configured();
   await logPageView(session, "ui.admin_fortis_move.view", null, {
     configured,
-    lunarpaySubs: status.subscriptions.filter((r) => r.processor === "lunarpay" && r.status === "active").reduce((n, r) => n + r.count, 0),
+    notBilledSubs: notBilledSubs.length,
+    notBilledPlans: notBilledPlans.length,
     unknownAttempts,
   });
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Fortis move</h1>
+        <h1 className="text-xl font-semibold text-slate-900">Fortis billing</h1>
         <p className="text-sm text-slate-500">
-          RevOS now charges through Fortis and runs its own billing. This page links cards saved through LunarPay to
-          their Fortis vaults, moves the subscriptions LunarPay still bills, and checks Fortis against RevOS.
+          RevOS charges through Fortis and runs its own billing. This page shows what RevOS bills, the charges that need a
+          person, links saved cards to their Fortis tokens, and checks Fortis against RevOS.
         </p>
       </div>
       <FortisMoveClient
@@ -46,11 +58,12 @@ export default async function FortisMovePage() {
         stuck={{
           attempts: stuckAttempts.map((a) => ({ id: a.id, kind: a.kind, targetId: a.targetId, periodKey: a.periodKey, amountCents: a.amountCents, error: a.error, at: a.createdAt.toISOString() })),
           unconfirmedCheckouts,
-          moving: [
-            ...movingSubs.map((m) => ({ kind: "subscription" as const, id: m.id, customerId: m.customerId, amountCents: m.amountCents })),
-            ...movingPlans.map((m) => ({ kind: "schedule" as const, id: m.id, customerId: m.customerId, amountCents: m.totalAmountCents })),
+          notBilled: [
+            ...notBilledSubs.map((m) => ({ kind: "subscription" as const, id: m.id, customerId: m.customerId, ...clinicOf(m), amountCents: m.amountCents, processor: m.processor })),
+            ...notBilledPlans.map((m) => ({ kind: "schedule" as const, id: m.id, customerId: m.customerId, ...clinicOf(m), amountCents: m.totalAmountCents, processor: m.processor })),
           ],
         }}
+        clinics={clinics}
         lastRun={lastRun ? { at: lastRun.createdAt.toISOString(), metadata: lastRun.metadata ?? null } : null}
       />
     </div>

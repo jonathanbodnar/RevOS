@@ -2,8 +2,8 @@
  * Fortis API client (https://api.fortis.tech/v1), Premier Wellness's merchant
  * account. Server only: it carries the API user's key.
  *
- * Request shapes follow Fortis's v1 OpenAPI spec and the calls LunarPay made
- * against this same account for years (LunarPay2 src/lib/fortis/client.ts):
+ * Request shapes follow Fortis's v1 OpenAPI spec and the calls our previous
+ * processor made against this same account for years:
  *   - auth headers developer-id / user-id / user-api-key, JSON bodies;
  *   - amounts in integer cents; ids are 24 hex characters (or a UUID);
  *   - a processed transaction answers 2xx and the result is in the body:

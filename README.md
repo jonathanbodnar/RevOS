@@ -1,7 +1,8 @@
 # RevOS
 
-A multi-tenant clinic platform with integrated LunarPay billing, a revenue-share
-reporting engine, and an InBody body-composition integration.
+A multi-tenant clinic platform with integrated billing (Fortis, with RevOS's own
+subscription and installment billing), a revenue-share reporting engine, and an
+InBody body-composition integration.
 
 > **Working in this codebase (human or AI agent)?** Start with
 > [`AGENTS.md`](./AGENTS.md), then the full context graph under
@@ -30,33 +31,30 @@ HIPAA/AWS infra), see [`FUTURE_SCOPE.md`](./FUTURE_SCOPE.md).
   - One-time charges.
   - Refunds (partial or full).
   - Subscriptions (create, cancel).
-  - Generate hosted payment links (invoices).
+  - Generate payment links (invoices).
 - Global clinic views: charges, subscriptions, payment links.
 
 **Public**
+- `/pay/[token]` — customer-facing payment link (pay / subscribe / master).
 - `/pay/save-card/[token]` — customer-facing page to add their card.
-- `/pay/success` / `/pay/cancel` — returns from LunarPay hosted checkout.
 
 ## Payment architecture
 
-All clinics charge through a **single LunarPay merchant** (one `lp_sk_` /
-`lp_pk_` pair in `.env`). LunarPay has no native "clinic" concept, so RevOS:
+All clinics charge through a **single Fortis merchant account** (Premier
+Wellness's; the `FORTIS_*` variables in `.env`). Fortis has no "clinic"
+concept, so RevOS:
 
 1. Owns the `Customer → Clinic` mapping in its own database.
-2. Tags every charge's description with `[Clinic Name] …` so the LunarPay
-   dashboard is auditable.
-3. Mirrors LunarPay payment methods, charges, subscriptions, and schedules
-   locally for fast UI and scoping.
+2. Tags staff charge descriptions with `[Clinic Name] …` so the merchant's
+   transactions are readable per clinic.
+3. Keeps payment methods, charges, subscriptions and schedules itself, and
+   runs subscription and installment billing with a twice-daily cron
+   (`src/lib/billing.ts`).
 
 Raw card data never touches RevOS. The Fortis Elements iframe collects card
-details directly to Fortis and returns a `ticket_id`; RevOS exchanges that
-for a reusable `paymentMethodId` via LunarPay.
-
-> **Note on email dedup:** LunarPay upserts customers by email under the
-> single merchant. If two clinics create customers with the same email,
-> they will share a LunarPay customer id (which is correct — same person,
-> same card). The `[Clinic]` prefix on every charge description keeps it
-> clear which clinic ran each transaction.
+details directly to Fortis and returns a token id; RevOS reads the card back
+from Fortis and charges by that token. See [`docs/fortis.md`](./docs/fortis.md).
+(Before Dec 2026 LunarPay sat between RevOS and Fortis; it bills nothing now.)
 
 ## Stack
 
@@ -75,7 +73,7 @@ npm install
 
 # 2. Create .env (copy from example)
 cp .env.example .env
-#   Edit: LUNARPAY_SECRET_KEY, LUNARPAY_PUBLISHABLE_KEY, NEXTAUTH_SECRET
+#   Edit: FORTIS_* (use the sandbox locally), NEXTAUTH_SECRET
 
 # 3. Create DB + seed super admin
 npm run db:push
@@ -97,10 +95,9 @@ Key settings:
 | --- | --- |
 | `DATABASE_URL` | Prisma connection string. Supabase Postgres pooler (port 6543). |
 | `NEXTAUTH_SECRET` | JWT signing key. Generate with `openssl rand -base64 32`. |
-| `LUNARPAY_SECRET_KEY` | Server-side LunarPay key (`lp_sk_…`). |
-| `LUNARPAY_PUBLISHABLE_KEY` | Client-side LunarPay key (`lp_pk_…`). |
-| `NEXT_PUBLIC_APP_URL` | Public URL for building hosted-checkout redirects + payment links. |
-| `NEXT_PUBLIC_FORTIS_ELEMENTS_URL` | Fortis Elements SDK URL. Confirm with LunarPay/Fortis. |
+| `FORTIS_DEVELOPER_ID` / `FORTIS_USER_ID` / `FORTIS_USER_API_KEY` / `FORTIS_LOCATION_ID` | The Fortis account every charge, saved card and refund goes through (server only). |
+| `NEXT_PUBLIC_APP_URL` | Public URL for building payment links. |
+| `NEXT_PUBLIC_FORTIS_ELEMENTS_URL` | Fortis Elements SDK URL. |
 | `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD` | Used by `npm run db:seed`. |
 
 ## Project layout
@@ -119,7 +116,8 @@ src/
       auth/                 NextAuth route
   components/               Shared UI primitives (AppShell, copy-button, etc.)
   lib/
-    lunarpay.ts             LunarPay REST client (all endpoints)
+    payments.ts / fortis.ts Money in RevOS terms / the Fortis REST client
+    billing.ts              RevOS's subscription and installment billing
     auth.ts                 NextAuth config + impersonation JWT handling
     session.ts              requireSession / requireSuperAdmin / requireClinicContext
     api-guard.ts            requireClinicApi() for route handlers
@@ -149,8 +147,7 @@ the HIPAA + AWS sections. At minimum:
 1. Switch `DATABASE_URL` to a managed Postgres (RDS) and enable encryption
    at rest.
 2. Generate a strong `NEXTAUTH_SECRET`.
-3. Add webhook handler for LunarPay events (`checkout.session.completed`,
-   subscription cycles, ACH settlement) — stubbed in `FUTURE_SCOPE.md`.
-4. Add rate-limits on public `/api/public/*` endpoints.
-5. Set up structured audit log export (CloudTrail / Datadog).
-6. Decide HIPAA posture (BAA with AWS; no PHI in LunarPay descriptions).
+3. Add rate-limits on public `/api/public/*` endpoints.
+4. Set up structured audit log export (CloudTrail / Datadog).
+5. Decide HIPAA posture (BAA with AWS; no PHI in charge descriptions sent to
+   Fortis).

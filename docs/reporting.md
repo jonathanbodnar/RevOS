@@ -12,8 +12,8 @@ Core files: `src/lib/reporting.ts`, `src/lib/fees.ts`, `src/lib/implementor.ts`,
 1. **Customer-facing fee** — the 3.9% + $0.39 added on top of the clinic's base
    price and baked into every stored charge amount. **This is RevOS revenue.**
    Recovered from a gross amount by `reverseFee()`.
-2. **LunarPay fee** — LunarPay charges RevOS a *second* 3.9% + $0.39 on the gross.
-   **This is a RevOS cost**: `lunarpayCostCents(gross) = round(gross×0.039) + 39`.
+2. **Processing cost** — RevOS books a *second* 3.9% + $0.39 on the gross (the same model as the customer fee; until Dec 2026 this was LunarPay's fee to RevOS).
+   **This is a RevOS cost**: `processingCostCents(gross) = round(gross×0.039) + 39`.
 
 `reverseFee(total)` inverts `calcFee`: estimates `base = round((total−39)/1.039)`
 then probes ±2¢ so `reverseFee(calcFee(x).total) === x` exactly, returning
@@ -32,7 +32,7 @@ then probes ±2¢ so `reverseFee(calcFee(x).total) === x` exactly, returning
 For a **down payment** of gross `g` (`downPaymentEconomics`):
 ```
 { base, fee } = reverseFee(g)
-lunarpayCost  = lunarpayCostCents(g)
+processingCost = processingCostCents(g)
 pct           = clamp(revosDownPaymentSharePct, 0, 100)
 revosShare    = round(base × pct / 100)
 clinicShare   = base − revosShare
@@ -58,9 +58,9 @@ Because the clinic already holds this cash, RevOS's share is money the clinic
 ## Charge classification
 
 A charge counts as **recurring** iff its `description` matches
-`/subscription renewal/i` — the exact marker written by the LunarPay webhook and
-the reconciler. Everything else is a **down payment**. (Keep this string in sync
-across `webhooks/lunarpay`, `subscription-reconcile.ts`, and `reports/page.tsx`.)
+`/subscription renewal/i` — the exact marker the billing run writes
+(`RENEWAL_DESCRIPTION` in `src/lib/billing.ts`; older renewals carry the same
+text). Everything else is a **down payment**. Keep it in sync with `reports/page.tsx`.
 
 ## The clinic-balance formula (key deliverable)
 
@@ -107,7 +107,7 @@ flowchart TD
 ```
 revosShareTotal = revosDownShare + revosRecurringShare + careCreditRevosShare + outsideRevosShare
 feeResidual     = processingFeeRevenue + recurringProcessingFee
-                  − lunarpayCost − recurringLunarpayCost
+                  − processingCost − recurringProcessingCost
 revosNet        = revosShareTotal + feeResidual + automationsFees − advancedCosts
 ```
 

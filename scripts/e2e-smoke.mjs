@@ -152,7 +152,7 @@ async function main() {
     phone: "555-0100",
   });
   if (custRes.status !== 201) {
-    // LunarPay will reject (placeholder key); surface but don't fail the test.
+    // Surface an unexpected status, but don't fail the smoke test on it.
     const txt = await custRes.text();
     console.log("customer create status:", custRes.status, "->", txt.slice(0, 200));
   } else {

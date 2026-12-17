@@ -217,13 +217,13 @@ model Implementor {
 }
 
 // A customer belongs to a single clinic.
-// We mirror/cache LunarPay customer id so we can call the API.
+// lunarpayCustomerId is history (LunarPay, before Dec 2026).
 model Customer {
   id       String  @id @default(cuid())
   clinicId String?
   clinic   Clinic? @relation(fields: [clinicId], references: [id], onDelete: SetNull)
 
-  // LunarPay customer id (shared merchant). Nullable until first sync.
+  // LunarPay's customer id, before the move to Fortis (history; unused).
   lunarpayCustomerId Int? @unique
 
   firstName String?
@@ -431,7 +431,7 @@ model SavedReport {
   updatedAt    DateTime @updatedAt
 }
 
-// Cached LunarPay payment method (no raw card data ever stored)
+// A saved card (no raw card data ever stored)
 model PaymentMethod {
   id                      String   @id @default(cuid())
   customerId              String
@@ -515,8 +515,8 @@ model Subscription {
   paymentLinkId String?
   paymentLink   CheckoutSession? @relation("PaymentLinkSubscriptions", fields: [paymentLinkId], references: [id], onDelete: SetNull)
 
-  // "fortis": RevOS bills it (src/lib/billing.ts). "lunarpay": LunarPay
-  // still bills it (until it's moved). "moving": being moved; nobody bills it.
+  // "fortis": RevOS bills it (src/lib/billing.ts). "lunarpay" / "moving": a
+  // row from before Dec 2026 that never moved to RevOS billing; nobody bills it.
   // RevOS always sets it; the default keeps a row nobody labelled away from
   // the billing cron.
   processor              String    @default("lunarpay")
@@ -563,8 +563,8 @@ model PaymentSchedule {
   paymentMethodId String?
   paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
 
-  // "fortis": RevOS charges each item (src/lib/billing.ts); "lunarpay":
-  // LunarPay still runs it; "moving": being moved. Default as on Subscription.
+  // "fortis": RevOS charges each item (src/lib/billing.ts); "lunarpay" /
+  // "moving": from before Dec 2026, never moved; nobody bills it. Default as on Subscription.
   processor          String  @default("lunarpay")
   lunarpayScheduleId Int?    @unique
   status             String // active | completed | cancelled

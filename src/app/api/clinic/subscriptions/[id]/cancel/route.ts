@@ -21,8 +21,9 @@ export async function POST(
     return NextResponse.json({ error: "Subscription not found" }, { status: 404 });
   }
   try {
-    // RevOS bills a Fortis row, so cancelling stops the billing cron for it;
-    // one still at LunarPay (or mid-move) is cancelled there and confirmed.
+    // RevOS is the only biller: cancelling the row stops the billing cron for
+    // it. A row from before Dec 2026 that never moved (processor in the audit
+    // row) is billed by nobody and is cancelled the same way.
     await cancelSubscriptionBilling(sub);
     await logAudit({
       actorId: session.user.id,

@@ -323,7 +323,7 @@ export default async function ReportsPage({
     downGross: 0,
     downBase: 0,
     processingFeeRevenue: 0,
-    lunarpayCost: 0,
+    processingCost: 0,
     revosDownShare: 0,
     clinicDownShare: 0,
     implementorCommission: 0,
@@ -332,7 +332,7 @@ export default async function ReportsPage({
     recurringMonthlyGross: 0,
     recurringMonthlyBase: 0,
     recurringProcessingFee: 0,
-    recurringLunarpayCost: 0,
+    recurringProcessingCost: 0,
     revosRecurringShare: 0,
     clinicRecurringShare: 0,
     advancedCosts: 0,
@@ -425,7 +425,7 @@ export default async function ReportsPage({
   const rows: Row[] = [];
 
   // "Installment payment (scheduled 2026-08-01)" / "(reconciled 2026-08-01)"
-  // markers written by the webhook and the schedule reconciler.
+  // markers on installment charges (the reconciled ones are from before Dec 2026).
   const SCHEDULED_FOR_RE = /\((?:scheduled|reconciled) (\d{4}-\d{2}-\d{2})\)/;
 
   function chargeKind(
@@ -464,17 +464,17 @@ export default async function ReportsPage({
     }[] = [];
 
     for (const ch of cust.charges) {
-      // LunarPay reports refunds against the original transaction. Revenue
+      // Refunds are recorded against the original charge. Revenue
       // share uses the amount still collected at the period's end: a refund
       // made later counts in its own month (below), so a closed month's
       // numbers don't change after the fact.
       const refundedCents = refundedAsOfEnd(ch);
       const netAmountCents = netChargeAmountCents(ch.amountCents, refundedCents);
-      // Recurring/subscription charges (real Charge rows, now backfilled +
-      // kept current by the webhook/reconciliation) are counted as ACTUAL
+      // Recurring/subscription charges (real Charge rows, written by the
+      // billing run; older ones by the old processor) are counted as ACTUAL
       // recurring revenue for the selected period — no longer projected from
       // the Subscription table. Match the exact "Subscription renewal" marker
-      // the webhook/reconciliation use, so a down payment merely described as
+      // billing writes (RENEWAL_DESCRIPTION), so a down payment merely described as
       // e.g. "Down payment + monthly subscription" is NOT misclassified.
       const isRecurring = /subscription renewal/.test(
         (ch.description || "").toLowerCase(),
@@ -485,7 +485,7 @@ export default async function ReportsPage({
         t.recurringMonthlyGross += eco.grossCents;
         t.recurringMonthlyBase += eco.baseCents;
         t.recurringProcessingFee += eco.processingFeeCents;
-        t.recurringLunarpayCost += eco.lunarpayCostCents;
+        t.recurringProcessingCost += eco.processingCostCents;
         t.revosRecurringShare += eco.revosShareCents;
         t.clinicRecurringShare += eco.clinicShareCents;
         t.refunds += refundedCents;
@@ -501,7 +501,7 @@ export default async function ReportsPage({
       t.downGross += eco.grossCents;
       t.downBase += eco.baseCents;
       t.processingFeeRevenue += eco.processingFeeCents;
-      t.lunarpayCost += eco.lunarpayCostCents;
+      t.processingCost += eco.processingCostCents;
       t.revosDownShare += eco.revosShareCents;
       t.clinicDownShare += eco.clinicShareCents;
       t.refunds += refundedCents;
@@ -686,7 +686,7 @@ export default async function ReportsPage({
         t.recurringMonthlyGross += a.grossCents - b.grossCents;
         t.recurringMonthlyBase += a.baseCents - b.baseCents;
         t.recurringProcessingFee += a.processingFeeCents - b.processingFeeCents;
-        t.recurringLunarpayCost += a.lunarpayCostCents - b.lunarpayCostCents;
+        t.recurringProcessingCost += a.processingCostCents - b.processingCostCents;
         t.revosRecurringShare += a.revosShareCents - b.revosShareCents;
         t.clinicRecurringShare += a.clinicShareCents - b.clinicShareCents;
       } else {
@@ -695,7 +695,7 @@ export default async function ReportsPage({
         t.downGross += a.grossCents - b.grossCents;
         t.downBase += a.baseCents - b.baseCents;
         t.processingFeeRevenue += a.processingFeeCents - b.processingFeeCents;
-        t.lunarpayCost += a.lunarpayCostCents - b.lunarpayCostCents;
+        t.processingCost += a.processingCostCents - b.processingCostCents;
         t.revosDownShare += a.revosShareCents - b.revosShareCents;
         t.clinicDownShare += a.clinicShareCents - b.clinicShareCents;
       }
@@ -756,8 +756,8 @@ export default async function ReportsPage({
   const feeResidual =
     t.processingFeeRevenue +
     t.recurringProcessingFee -
-    t.lunarpayCost -
-    t.recurringLunarpayCost;
+    t.processingCost -
+    t.recurringProcessingCost;
   const revosNet =
     revosShareTotal + feeResidual + t.automations - t.advancedCosts;
 
@@ -1080,7 +1080,7 @@ export default async function ReportsPage({
             <BreakdownRow label="RevOS share (50%)" value={t.revosDownShare} />
             <BreakdownRow label="Clinic share (50%)" value={t.clinicDownShare} />
             <BreakdownRow label="Processing fees (RevOS revenue)" value={t.processingFeeRevenue} />
-            <BreakdownRow label="LunarPay fees (cost)" value={-t.lunarpayCost} negative />
+            <BreakdownRow label="Processing costs" value={-t.processingCost} negative />
             <BreakdownRow label="Implementor commissions (from the clinic share)" value={-t.implementorCommission} negative />
           </div>
 
@@ -1093,7 +1093,7 @@ export default async function ReportsPage({
             <BreakdownRow label="RevOS share ($/cycle)" value={t.revosRecurringShare} />
             <BreakdownRow label="Clinic share" value={t.clinicRecurringShare} />
             <BreakdownRow label="Processing fees (RevOS revenue)" value={t.recurringProcessingFee} />
-            <BreakdownRow label="LunarPay fees (cost)" value={-t.recurringLunarpayCost} negative />
+            <BreakdownRow label="Processing costs" value={-t.recurringProcessingCost} negative />
           </div>
         </div>
 
@@ -1547,7 +1547,7 @@ export default async function ReportsPage({
 
         <p className="text-[11px] text-slate-400">
           Processing fees reflect the customer-facing 3.9% + $0.39 (RevOS revenue) and a
-          separate LunarPay 3.9% + $0.39 (cost). Recurring figures reflect actual
+          separate processing cost of 3.9% + $0.39 on the gross. Recurring figures reflect actual
           recurring charges collected in the selected period.
         </p>
       </div>

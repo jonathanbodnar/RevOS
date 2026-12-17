@@ -6,8 +6,8 @@ name: Billing
 
 on:
   schedule:
-    # 02:00 UTC = 8 PM Central: when LunarPay charged, so patients' charge
-    # times don't change. 15:00 UTC (9 AM Central) is a second pass that
+    # 02:00 UTC = 8 PM Central: when the old processor charged, so patients'
+    # charge times didn't change. 15:00 UTC (9 AM Central) is a second pass that
     # catches anything the first missed (a run never charges a period twice).
     - cron: "0 2 * * *"
     - cron: "0 15 * * *"
