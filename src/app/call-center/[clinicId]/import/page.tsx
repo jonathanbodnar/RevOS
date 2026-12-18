@@ -88,7 +88,7 @@ export default async function CallCenterImportPage({ params }: { params: Promise
         />
       </section>
 
-      <section className="space-y-4">
+      <section id="clinic-link" className="space-y-4">
         <div>
           <h3 className="section-title">Clinic link</h3>
           <p className="section-subtitle">Let the clinic connect its CRM or upload leads without a login.</p>

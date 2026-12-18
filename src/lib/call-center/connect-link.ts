@@ -164,6 +164,32 @@ export async function listConnectLinks(clinicId: string, origin?: string | null)
   });
 }
 
+export type LiveLinkView = { id: string; url: string | null; expiresAt: string | null; lastUsedAt: string | null };
+
+/**
+ * Every clinic's live link in one query (Admin → Clinics), keyed by clinic.
+ * `url` is null when the token can't be decrypted (the encryption key changed).
+ */
+export async function liveConnectLinks(origin?: string | null, now = new Date()): Promise<Map<string, LiveLinkView>> {
+  const links = await prisma.clinicConnectLink.findMany({
+    where: { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, clinicId: true, tokenEnc: true, expiresAt: true, lastUsedAt: true },
+  });
+  const byClinic = new Map<string, LiveLinkView>();
+  for (const l of links) {
+    if (byClinic.has(l.clinicId)) continue;
+    const token = decryptField(l.tokenEnc);
+    byClinic.set(l.clinicId, {
+      id: l.id,
+      url: token && !isDecryptFailure(token) && isWellFormedToken(token) ? connectLinkUrl(token, origin) : null,
+      expiresAt: l.expiresAt?.toISOString() ?? null,
+      lastUsedAt: l.lastUsedAt?.toISOString() ?? null,
+    });
+  }
+  return byClinic;
+}
+
 // ── Rate limits (in-process, per instance) ─────────────────────────────────
 
 type Limit = { max: number; windowMs: number };
