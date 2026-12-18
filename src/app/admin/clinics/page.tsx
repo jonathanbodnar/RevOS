@@ -1,19 +1,35 @@
+import { headers } from "next/headers";
 import { requireSuperAdmin } from "@/lib/session";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatDate } from "@/lib/format";
+import { liveConnectLinks } from "@/lib/call-center/connect-link";
+import { logPageView } from "@/lib/page-view";
 import { ImpersonateButton } from "./impersonate-button";
 import { DeleteClinicButton } from "./delete-clinic-button";
+import { ConnectLinkCell } from "./connect-link-cell";
+
+export const dynamic = "force-dynamic";
 
 export default async function ClinicsListPage() {
-  await requireSuperAdmin();
-  const clinics = await prisma.clinic.findMany({
-    orderBy: { createdAt: "desc" },
-    include: {
-      _count: {
-        select: { users: true, customers: true, charges: true },
+  const session = await requireSuperAdmin();
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host");
+  const origin = host ? `${h.get("x-forwarded-proto") ?? "https"}://${host}` : null;
+  const [clinics, links] = await Promise.all([
+    prisma.clinic.findMany({
+      orderBy: { createdAt: "desc" },
+      include: {
+        _count: {
+          select: { users: true, customers: true, charges: true },
+        },
       },
-    },
+    }),
+    liveConnectLinks(origin),
+  ]);
+  await logPageView(session, "ui.admin_clinics.view", null, {
+    clinics: clinics.length,
+    liveLinks: clinics.filter((c) => c.isActive && links.has(c.id)).length,
   });
 
   return (
@@ -27,7 +43,7 @@ export default async function ClinicsListPage() {
         </Link>
       </div>
 
-      <div className="card overflow-hidden">
+      <div className="card overflow-x-auto">
         <table className="table">
           <thead>
             <tr>
@@ -36,13 +52,14 @@ export default async function ClinicsListPage() {
               <th>Customers</th>
               <th>Transactions</th>
               <th>Created</th>
+              <th>Connect link</th>
               <th className="text-right pr-4">Actions</th>
             </tr>
           </thead>
           <tbody>
             {clinics.length === 0 && (
               <tr>
-                <td colSpan={6} className="text-center text-slate-500 py-10">
+                <td colSpan={7} className="text-center text-slate-500 py-10">
                   No clinics yet.{" "}
                   <Link
                     href="/admin/clinics/new"
@@ -66,6 +83,9 @@ export default async function ClinicsListPage() {
                 <td>{c._count.customers}</td>
                 <td>{c._count.charges}</td>
                 <td className="text-slate-500">{formatDate(c.createdAt)}</td>
+                <td>
+                  <ConnectLinkCell clinicId={c.id} clinicActive={c.isActive} link={links.get(c.id) ?? null} />
+                </td>
                 <td className="text-right pr-4">
                   <div className="flex items-center justify-end gap-2">
                     <Link

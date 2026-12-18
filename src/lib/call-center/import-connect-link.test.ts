@@ -19,6 +19,7 @@ import {
   isWellFormedToken,
   linkState,
   listConnectLinks,
+  liveConnectLinks,
   newConnectToken,
   rateLimited,
   requireConnectLinkApi,
@@ -136,6 +137,32 @@ test("staff list: only the live link carries its URL, rebuilt from the encrypted
     ],
   );
   assert.equal(connectLinkUrl("t", "https://a.test"), "https://revos.example.test/connect/t");
+});
+
+test("admin clinics list: each clinic's newest live link, in one query", async () => {
+  const a = newConnectToken();
+  const b = newConnectToken();
+  const findMany = mock.method(prisma.clinicConnectLink, "findMany", async () => [
+    { id: "a-new", clinicId: "clinic-a", tokenEnc: encryptField(a), expiresAt: null, lastUsedAt: NOW },
+    { id: "a-old", clinicId: "clinic-a", tokenEnc: encryptField(newConnectToken()), expiresAt: null, lastUsedAt: null },
+    { id: "b", clinicId: "clinic-b", tokenEnc: encryptField(b), expiresAt: new Date(NOW.getTime() + 86_400_000), lastUsedAt: null },
+    { id: "c", clinicId: "clinic-c", tokenEnc: "enc:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", expiresAt: null, lastUsedAt: null },
+  ]);
+  const links = await liveConnectLinks("http://ignored.test", NOW);
+  assert.equal(findMany.mock.callCount(), 1);
+  assert.deepEqual(findMany.mock.calls[0].arguments[0]?.where, {
+    revokedAt: null,
+    OR: [{ expiresAt: null }, { expiresAt: { gt: NOW } }],
+  });
+  assert.deepEqual([...links.keys()], ["clinic-a", "clinic-b", "clinic-c"]);
+  assert.deepEqual(links.get("clinic-a"), {
+    id: "a-new",
+    url: `https://revos.example.test/connect/${a}`,
+    expiresAt: null,
+    lastUsedAt: NOW.toISOString(),
+  });
+  assert.equal(links.get("clinic-b")?.url, `https://revos.example.test/connect/${b}`);
+  assert.equal(links.get("clinic-c")?.url, null, "a token that can't be decrypted has no URL");
 });
 
 test("rate limit: blocks past the max and resets after the window", () => {

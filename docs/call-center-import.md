@@ -91,6 +91,12 @@ Below the import are three more sections:
   Apps Script to paste into the sheet. See [`sheet-sync.md`](./sheet-sync.md).
 - **Clinic link**: make, copy or turn off the link.
 
+Super admins also see every clinic's link on **Admin → Clinics**, in the
+**Connect link** column: the live link with **Copy**, its end date and
+**Manage** (this tab's Clinic link section). A clinic with no live link gets
+**Make link** (30 days). An inactive clinic shows "Clinic is off", because its
+link wouldn't open. Turning a link off and 7- or 90-day links stay here.
+
 ### Clinic connect link (`/connect/<token>`)
 
 This page is RevOS-branded and shows the clinic's name. It has no app shell
@@ -402,6 +408,11 @@ legal read, before adding the keys.
 - **Views.** Each Import tab view logs `ui.call_center_import.view` (import
   count, whether a clinic link is live), and `ui.sheet_sync.view` for the
   Google Sheet sync card. Prefetches don't count.
+- **Admin → Clinics.** Each view logs `ui.admin_clinics.view` (clinic count,
+  live links). Taps in the Connect link column log
+  `ui.admin_clinics.link_copy`, `.link_open`, `.link_make` (detail
+  `new`/`replace`) and `.link_error`, with the clinic id as the target. The
+  link itself is `connect_link.create`.
 - **Clinic-link uploads can change existing leads.** A clinic-link upload can
   fill blanks, append notes, add consent and mark Do not call on the clinic's
   existing leads. It is still the clinic's own data, and the clinic attests

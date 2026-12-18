@@ -26,7 +26,7 @@ Guard legend:
 | `/admin` | Global overview / dashboard. |
 | `/admin/customers` | Cross-clinic patient search; unassigned patients get an Assign clinic picker instead of Open. |
 | `/admin/reports` | Revenue-share reporting center (filters, per-patient, clinic balances). |
-| `/admin/clinics` | List clinics (with impersonate / delete). |
+| `/admin/clinics` | List clinics (with impersonate / delete), and each clinic's connect link to copy or make ([clinic link](./call-center-import.md#clinic-connect-link-connecttoken)). |
 | `/admin/clinics/new` | Create a clinic + initial clinic admin. |
 | `/admin/clinics/[id]/edit` | Edit clinic details + revenue-share config. |
 | `/admin/implementors` | Manage sales implementors + commissions. |

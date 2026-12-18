@@ -107,6 +107,13 @@ const ACTIONS = [
   // the user is logged by its route as user.create.
   "ui.admin_users.role",
   "ui.admin_users.error",
+  // Admin → Clinics → Connect link: a clinic's link copied or opened, "Make
+  // link" tapped (detail = new|replace), and errors (target = clinic id). The
+  // link itself is logged by its route as connect_link.create.
+  "ui.admin_clinics.link_copy",
+  "ui.admin_clinics.link_open",
+  "ui.admin_clinics.link_make",
+  "ui.admin_clinics.link_error",
 ] as const;
 
 const Body = z.object({
