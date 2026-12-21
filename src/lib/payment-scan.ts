@@ -357,7 +357,7 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
       }
       // Only the newest sale it could refund: RevOS has it, it's a payment, and it has room.
       const charge = sale ? chargeOfSale.get(String(sale.id)) : undefined;
-      if (charge && (charge.status === "paid" || charge.status === "refunded") && charge.amountCents - (left.get(charge.id) ?? charge.refundedCents) >= amount) {
+      if (charge && (charge.status === "paid" || charge.status === "refunded") && charge.amountCents - charge.refundedCents >= amount) {
         result.refundsNotInRevos.push({ ...row, chargeId: charge.id, customerId: charge.customerId, fix: "record_refund", ref: charge.id });
       } else {
         result.refundsNotInRevos.push({

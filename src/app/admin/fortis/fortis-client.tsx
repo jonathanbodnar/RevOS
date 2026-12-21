@@ -386,7 +386,7 @@ function FixButtons({ row, list, ctx }: { row: Record<string, unknown>; list: st
             disabled={disabled}
             onClick={() => {
               const id = window.prompt("Patient id to record this payment on (from the patient's page address):")?.trim();
-              const kind = id ? window.prompt("Was it a sale, a renewal or an installment? (payouts split each differently)", "renewal")?.trim().toLowerCase() : null;
+              const kind = id ? window.prompt("Was it a sale, a renewal or an installment? Type one (payouts split each differently).", "")?.trim().toLowerCase() : null;
               if (id && (kind === "sale" || kind === "renewal" || kind === "installment")) {
                 ctx.onFix(key, { action: "fix_record", fortisTransactionId: fortisId, customerId: id, kind });
               } else trackEvent("ui.admin_fortis_move.dismiss", { detail: id && kind ? "fix_record:bad_kind" : "fix_record" });

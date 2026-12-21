@@ -91,7 +91,7 @@ export async function refundTimelines(charges: { id: string; amountCents: number
   const byId = new Map(charges.filter((c) => c.refundedCents > 0).map((c) => [c.id, c]));
   const out = new Map<string, RefundStep[]>();
   if (!byId.size) return out;
-  const logged = new Map<string, { at: Date; totalRefundedCents: number | null; refundedAmount: number | null }[]>();
+  const logged = new Map<string, { at: Date; totalRefundedCents: number | null; refundedAmount: number | null; fromScan?: boolean }[]>();
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   for (const part of chunks([...byId.keys()])) {
     const rows = await prisma.auditLog.findMany({
@@ -105,12 +105,20 @@ export async function refundTimelines(charges: { id: string; amountCents: number
       // The webhook carries the processor's refunded total (or says it's all refunded).
       const webhook = a.action === "charge.refunded.webhook";
       const total = webhook ? (m.fullRefund === true ? ch.amountCents : num(m.refundedCents)) : num(m.totalRefundedCents);
-      // A refund recorded later from the unmatched-payments scan is dated when Fortis made it.
-      const at = a.action === "fortis_scan.record_refund" && typeof m.refundedAt === "string" ? new Date(m.refundedAt) : a.createdAt;
-      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount) }]);
+      // A refund recorded later from the unmatched-payments scan is dated when
+      // Fortis made it, so its running total (from when it was recorded) can't be trusted.
+      const fromScan = a.action === "fortis_scan.record_refund";
+      const at = fromScan && typeof m.refundedAt === "string" ? new Date(m.refundedAt) : a.createdAt;
+      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount), fromScan }]);
     }
   }
-  for (const c of byId.values()) out.set(c.id, refundSteps(c, logged.get(c.id) ?? []));
+  for (const c of byId.values()) {
+    const entries = logged.get(c.id) ?? [];
+    // With a back-dated refund in the mix, totals recorded at the time are out of
+    // order: build the steps from each refund's own amount instead.
+    const amounts = entries.some((e) => e.fromScan) ? entries.map((e) => (e.refundedAmount != null ? { ...e, totalRefundedCents: null } : e)) : entries;
+    out.set(c.id, refundSteps(c, amounts));
+  }
   return out;
 }
 

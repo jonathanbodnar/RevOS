@@ -1,7 +1,8 @@
 # Clean up the unmatched-payments scan (Admin → Fortis billing): link RevOS
-# rows from LunarPay days to their Fortis sale, remove reconciler duplicates,
-# record Fortis refunds on their charges, and explain the sales named here.
-# Run it dry first. Safe to run again: each run rescans and fixes what's left.
+# rows from LunarPay days to the Fortis sale they provably are, remove
+# reconciler duplicates, and explain the sales named here. Recording a sale or
+# a refund needs a person (the page's buttons). Run it dry first, a month at a
+# time. Safe to run again: each run rescans and fixes what's left.
 # See src/app/api/cron/fix-unmatched/route.ts.
 name: Fix unmatched payments
 
@@ -14,10 +15,9 @@ on:
         type: boolean
         default: true
       from:
-        description: "From (YYYY-MM-DD)"
+        description: "From (YYYY-MM-DD; a month at a time)"
         required: true
         type: string
-        default: "2026-05-01"
       to:
         description: "To (YYYY-MM-DD)"
         required: true

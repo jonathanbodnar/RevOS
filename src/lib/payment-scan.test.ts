@@ -84,7 +84,10 @@ beforeEach(() => {
   mock.method(prisma.paymentMethod, "findMany", async ({ where }: { where: Row }) => cards.filter((c) => matches(c, where)));
   mock.method(prisma.customer, "findUnique", async ({ where }: { where: Row }) => ({ id: where.id, clinicId: "clinic-1" }));
   mock.method(prisma.noShowFee, "count", async () => 0);
-  mock.method(prisma, "$transaction", async (ops: Promise<unknown>[]) => Promise.all(ops));
+  // Interactive transactions run against the same in-memory rows; a throw inside rolls nothing back here, so tests check order instead.
+  mock.method(prisma, "$transaction", async (fn: ((tx: typeof prisma) => Promise<unknown>) | Promise<unknown>[]) =>
+    typeof fn === "function" ? fn(prisma) : Promise.all(fn),
+  );
   mock.method(prisma.auditLog, "findMany", async ({ where }: { where: Row }) => audits.filter((a) => matches(a, where)));
   mock.method(prisma.auditLog, "findFirst", async ({ where }: { where: Row }) => audits.find((a) => matches(a, where)) ?? null);
   mock.method(prisma.auditLog, "create", async ({ data }: { data: Row }) => (audits.push(data), data));
@@ -330,4 +333,39 @@ test("one patient paying two plans from two cards: each row links to the sale on
   ];
   const r = await scan();
   assert.deepEqual(r.linkable.map((l) => [l.chargeId, l.ref]).sort(), [["c-a", T(1)], ["c-b", T(2)]]);
+});
+
+test("a refund whose charge changed under it is refused before its audit row, so it isn't marked recorded", async () => {
+  txns = [sale(T(1), 50000, "2026-09-05T10:00:00Z", "tok-a"), refund(T(2), 20000, "2026-09-06T10:00:00Z", "tok-a")];
+  charges = [charge({ id: "c-1", amountCents: 50000, fortisTransactionId: T(1) })];
+  // Someone refunds from RevOS between the read and the write.
+  const real = prisma.charge.updateMany;
+  mock.method(prisma.charge, "updateMany", async (a: { where: Row; data: Row }) => {
+    charges[0].refundedCents = 10000;
+    return (real as unknown as (x: unknown) => Promise<{ count: number }>)(a);
+  });
+  await assert.rejects(recordRefund({ fortisTransactionId: T(2) }, actor), /changed that charge/);
+  assert.equal(audits.filter((a) => a.action === "fortis_scan.record_refund").length, 0);
+});
+
+test("payouts date a back-dated scan refund by its own amount, not by the total when it was recorded", async () => {
+  const { refundTimelines } = await import("./payouts/sources");
+  audits = [
+    { action: "charge.refund", targetType: "Charge", targetId: "c-1", createdAt: new Date("2026-12-20T15:00:00Z"), metadata: JSON.stringify({ refundedAmount: 5000, totalRefundedCents: 5000 }) },
+    {
+      action: "fortis_scan.record_refund",
+      targetType: "Charge",
+      targetId: "c-1",
+      createdAt: new Date("2026-12-22T15:00:00Z"),
+      metadata: JSON.stringify({ refundedAmount: 3000, totalRefundedCents: 8000, refundedAt: "2026-11-10T15:00:00.000Z" }),
+    },
+  ];
+  const steps = (await refundTimelines([{ id: "c-1", amountCents: 20000, refundedCents: 8000, createdAt: new Date("2026-11-01T15:00:00Z") }])).get("c-1")!;
+  assert.deepEqual(
+    steps.map((s) => [s.to - s.from, s.at.toISOString().slice(0, 10)]),
+    [
+      [3000, "2026-11-10"],
+      [5000, "2026-12-20"],
+    ],
+  );
 });

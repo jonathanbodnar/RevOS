@@ -10,7 +10,9 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 90;
 
 /** Start no new fix after this, so a run answers before Cloudflare's 100 s limit; a re-run continues. */
-const BUDGET_MS = 60_000;
+const BUDGET_MS = 45_000;
+/** Rescan after the fixes only if the run is this young (so the answer comes before 100 s). */
+const AFTER_SCAN_BY_MS = 40_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const Body = z.object({
   explain: z.object({ ids: z.array(z.string().regex(FORTIS_ID)).max(50), reason: z.string().trim().min(3).max(300) }).optional(),
@@ -40,7 +42,7 @@ const counts = (s: ScanResult) => ({
  * done here. dryRun (the default) runs every check, Fortis's included, and
  * writes nothing. Each write is one fortis_scan.* audit row, written with it
  * (src/lib/payment-fix.ts); each run, one fortis_scan.run row, even when it
- * fails part way. Run a month at a time; the fixes stop starting after 60 s
+ * fails part way. Run a month at a time; the fixes stop starting after 45 s
  * (stoppedEarly), and a re-run continues where it stopped.
  *
  * Auth: `Authorization: Bearer $CRON_SECRET`; off without CRON_SECRET.
@@ -60,6 +62,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ ok: false, error: "Invalid body." }, { status: 400 });
   if (!payments.configured()) return NextResponse.json({ ok: false, error: "Fortis isn't configured." }, { status: 503 });
 
+  const requestStarted = Date.now();
   const actor = { id: null, role: "WORKFLOW" };
   const range = { from: new Date(`${from}T00:00:00Z`), to: new Date(`${to}T23:59:59Z`) };
   const outcomes: { fix: string; id: string; ok: boolean; note?: string; result?: unknown }[] = [];
@@ -95,7 +98,8 @@ export async function POST(req: Request) {
       await attempt("explain", id, () => explainSale({ fortisTransactionId: id, reason: parsed.data.explain!.reason }, actor, dryRun));
     }
 
-    after = dryRun || stoppedEarly ? null : await scanUnmatchedPayments(range);
+    // The scan after the fixes only when there's time for it before Cloudflare's 100 s.
+    after = dryRun || stoppedEarly || Date.now() - requestStarted > AFTER_SCAN_BY_MS ? null : await scanUnmatchedPayments(range);
     return NextResponse.json({
       ok: true,
       dryRun,

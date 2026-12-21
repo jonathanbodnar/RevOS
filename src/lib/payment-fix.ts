@@ -2,8 +2,9 @@
  * Fixes for the unmatched-payments scan (src/lib/payment-scan.ts). Fortis is
  * the truth: each fix checks the transaction there first, refuses anything
  * that doesn't fit or could fit more than one way, and writes its change and
- * one fortis_scan.* audit row together (one transaction, guarded on what it
- * read), so any fix can be undone exactly and two people can't both apply it.
+ * one fortis_scan.* audit row together (one transaction: the guarded write
+ * first, and the audit row only if it changed what was read), so any fix can
+ * be undone exactly and two people can't both apply it.
  * Super admins run them from Admin → Fortis billing; the clean-up workflow
  * (/api/cron/fix-unmatched) runs link, remove duplicate and explain.
  *
@@ -13,6 +14,7 @@
  *  - recordRefund:     record a Fortis refund on the charge it refunded.
  *  - explain / unexplain: mark a Fortis sale as not a patient payment.
  */
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { fortis, FORTIS_ID, type FortisTransaction } from "@/lib/fortis";
 import { INSTALLMENT_DESCRIPTION, RENEWAL_DESCRIPTION } from "@/lib/billing";
@@ -42,8 +44,11 @@ const DAY_MS = 86_400_000;
 const cents = (t: FortisTransaction) => Math.round(t.transaction_amount ?? 0);
 const fortisAt = (t: FortisTransaction) => (t.created_ts ? new Date(t.created_ts * 1000) : null);
 
-function audit(actor: FixActor, clinicId: string | null, action: string, targetType: string, targetId: string, metadata: Record<string, unknown>) {
-  return prisma.auditLog.create({
+type Tx = Prisma.TransactionClient;
+
+/** The fix's audit row, written inside its transaction (after the guarded write succeeded). */
+function audit(tx: Tx, actor: FixActor, clinicId: string | null, action: string, targetType: string, targetId: string, metadata: Record<string, unknown>) {
+  return tx.auditLog.create({
     data: { actorId: actor.id, actorRole: actor.role, clinicId, action, targetType, targetId, metadata: JSON.stringify(metadata) },
   });
 }
@@ -95,11 +100,11 @@ export async function linkCharge(input: { chargeId: string; fortisTransactionId:
   await notRecorded(t.id);
   await notExplained(t.id);
   if (dryRun) return { chargeId: c.id, fortisTransactionId: t.id };
-  const [written] = await prisma.$transaction([
-    prisma.charge.updateMany({ where: { id: c.id, fortisTransactionId: null }, data: { fortisTransactionId: t.id } }),
-    audit(actor, c.clinicId, "fortis_scan.link", "Charge", c.id, { fortisTransactionId: t.id, amountCents: c.amountCents, lunarpayChargeId: c.lunarpayChargeId }),
-  ]);
-  if ((written as { count: number }).count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+  await prisma.$transaction(async (tx) => {
+    const written = await tx.charge.updateMany({ where: { id: c.id, fortisTransactionId: null }, data: { fortisTransactionId: t.id } });
+    if (written.count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+    await audit(tx, actor, c.clinicId, "fortis_scan.link", "Charge", c.id, { fortisTransactionId: t.id, amountCents: c.amountCents, lunarpayChargeId: c.lunarpayChargeId });
+  });
   return { chargeId: c.id, fortisTransactionId: t.id };
 }
 
@@ -131,11 +136,11 @@ export async function removeDuplicate(input: { chargeId: string }, actor: FixAct
   if (loose.length) throw new FixError(`Fortis has a sale of that amount near then that RevOS hasn't recorded (${loose.join(", ")}); link that instead.`);
   if (dryRun) return { chargeId: c.id, duplicateOf: real.id };
   const removed = { ...c, createdAt: c.createdAt.toISOString(), followUpAt: c.followUpAt?.toISOString() ?? null };
-  const [gone] = await prisma.$transaction([
-    prisma.charge.deleteMany({ where: { id: c.id, fortisTransactionId: null, status: "paid", refundedCents: 0 } }),
-    audit(actor, c.clinicId, "fortis_scan.remove_duplicate", "Charge", c.id, { duplicateOf: real.id, duplicateOfFortisId: real.fortisTransactionId, removed }),
-  ]);
-  if ((gone as { count: number }).count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+  await prisma.$transaction(async (tx) => {
+    const gone = await tx.charge.deleteMany({ where: { id: c.id, fortisTransactionId: null, status: "paid", refundedCents: 0 } });
+    if (gone.count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+    await audit(tx, actor, c.clinicId, "fortis_scan.remove_duplicate", "Charge", c.id, { duplicateOf: real.id, duplicateOfFortisId: real.fortisTransactionId, removed });
+  });
   return { chargeId: c.id, duplicateOf: real.id };
 }
 
@@ -184,8 +189,8 @@ export async function recordSale(input: { fortisTransactionId: string; customerI
     : null;
   if (card && card.customerId !== customer.id) throw new FixError("That card is saved on a different patient; record it there.");
   const amountCents = cents(t);
-  const [charge] = await prisma.$transaction([
-    prisma.charge.create({
+  const charge = await prisma.$transaction(async (tx) => {
+    const created = await tx.charge.create({
       data: {
         customerId: customer.id,
         clinicId: customer.clinicId,
@@ -197,10 +202,11 @@ export async function recordSale(input: { fortisTransactionId: string; customerI
         description: RECORD_DESCRIPTION[input.kind],
         createdAt: fortisAt(t) ?? new Date(),
       },
-    }),
-    audit(actor, customer.clinicId, "fortis_scan.record", "Charge", t.id, { fortisTransactionId: t.id, customerId: customer.id, amountCents, kind: input.kind }),
-  ]);
-  return { chargeId: (charge as { id: string }).id };
+    });
+    await audit(tx, actor, customer.clinicId, "fortis_scan.record", "Charge", created.id, { fortisTransactionId: t.id, customerId: customer.id, amountCents, kind: input.kind });
+    return created;
+  });
+  return { chargeId: charge.id };
 }
 
 /**
@@ -228,18 +234,19 @@ export async function recordRefund(input: { fortisTransactionId: string; expectC
   if (dryRun) return { chargeId: charge.id, refundedCents: charge.refundedCents + amount };
   const refundedCents = charge.refundedCents + amount;
   const status = refundedCents >= charge.amountCents ? "refunded" : charge.status;
-  const [written] = await prisma.$transaction([
-    prisma.charge.updateMany({ where: { id: charge.id, refundedCents: charge.refundedCents }, data: { refundedCents, status } }),
-    audit(actor, charge.clinicId, "fortis_scan.record_refund", "Charge", charge.id, {
+  await prisma.$transaction(async (tx) => {
+    const written = await tx.charge.updateMany({ where: { id: charge.id, refundedCents: charge.refundedCents }, data: { refundedCents, status } });
+    // Before the audit row: a refund whose cents didn't land must not read as recorded.
+    if (written.count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+    await audit(tx, actor, charge.clinicId, "fortis_scan.record_refund", "Charge", charge.id, {
       refundTransactionId: r.id,
       refundedAt: fortisAt(r)?.toISOString() ?? null,
       refundedAmount: amount,
       totalRefundedCents: refundedCents,
       chargeAmountCents: charge.amountCents,
       before: { refundedCents: charge.refundedCents, status: charge.status },
-    }),
-  ]);
-  if ((written as { count: number }).count !== 1) throw new FixError("Someone changed that charge just now; scan again.");
+    });
+  });
   return { chargeId: charge.id, refundedCents };
 }
 
@@ -251,23 +258,24 @@ export async function explainSale(input: { fortisTransactionId: string; reason: 
   await notRecorded(t.id);
   if (dryRun) return { fortisTransactionId: t.id };
   const before = await prisma.fortisTxnNote.findUnique({ where: { fortisTransactionId: t.id } });
-  await prisma.$transaction([
-    prisma.fortisTxnNote.upsert({
+  await prisma.$transaction(async (tx) => {
+    await tx.fortisTxnNote.upsert({
       where: { fortisTransactionId: t.id },
       create: { fortisTransactionId: t.id, reason, actorId: actor.id },
       update: { reason, actorId: actor.id },
-    }),
-    audit(actor, null, "fortis_scan.explain", "FortisTxnNote", t.id, { fortisTransactionId: t.id, amountCents: cents(t), reason, previousReason: before?.reason ?? null }),
-  ]);
+    });
+    await audit(tx, actor, null, "fortis_scan.explain", "FortisTxnNote", t.id, { fortisTransactionId: t.id, amountCents: cents(t), reason, previousReason: before?.reason ?? null });
+  });
   return { fortisTransactionId: t.id };
 }
 
 export async function unexplainSale(input: { fortisTransactionId: string }, actor: FixActor) {
   const note = await prisma.fortisTxnNote.findUnique({ where: { fortisTransactionId: input.fortisTransactionId } });
   if (!note) throw new FixError("That sale has no note.", 404);
-  await prisma.$transaction([
-    prisma.fortisTxnNote.deleteMany({ where: { id: note.id } }),
-    audit(actor, null, "fortis_scan.unexplain", "FortisTxnNote", note.fortisTransactionId, { fortisTransactionId: note.fortisTransactionId, reason: note.reason }),
-  ]);
+  await prisma.$transaction(async (tx) => {
+    const gone = await tx.fortisTxnNote.deleteMany({ where: { id: note.id } });
+    if (gone.count !== 1) throw new FixError("Someone removed that note just now.");
+    await audit(tx, actor, null, "fortis_scan.unexplain", "FortisTxnNote", note.fortisTransactionId, { fortisTransactionId: note.fortisTransactionId, reason: note.reason });
+  });
   return { fortisTransactionId: note.fortisTransactionId };
 }
