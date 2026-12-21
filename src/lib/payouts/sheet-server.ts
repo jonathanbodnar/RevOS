@@ -9,6 +9,7 @@ import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { PayoutError } from "./errors";
 import { adjustmentLine, periodBounds, type PayoutLineDraft } from "./rules";
+import { clinicMoves, paidAt } from "./sources";
 import { cleanValue, columnView, dueEffect, isColumnType, isEditableRow, MAX_COLUMNS, rowKeyOf, type SheetColumn } from "./sheet";
 
 type Db = Prisma.TransactionClient;
@@ -77,12 +78,16 @@ export async function sheetLines(clinicId: string, to: Date, db: Db = prisma): P
  * that then shows as paid.
  */
 export async function assertSheetLinesCurrent(tx: Db, runId: string): Promise<void> {
-  const lines = await tx.payoutLine.findMany({ where: { runId, kind: "adjustment" }, select: { lineKey: true, netCents: true } });
+  const lines = await tx.payoutLine.findMany({ where: { runId, kind: "adjustment" }, select: { lineKey: true, netCents: true, occurredOn: true } });
   if (!lines.length) return;
   const now = new Map<string, number>();
+  const dayNow = new Map<string, number>();
   const adjIds = lines.flatMap((l) => (l.lineKey.startsWith("adjustment:") ? [l.lineKey.slice(11)] : []));
   if (adjIds.length) {
-    for (const a of await tx.payoutAdjustment.findMany({ where: { id: { in: adjIds }, deletedAt: null }, select: { id: true, amountCents: true } })) now.set(`adjustment:${a.id}`, a.amountCents);
+    for (const a of await tx.payoutAdjustment.findMany({ where: { id: { in: adjIds }, deletedAt: null }, select: { id: true, amountCents: true, occurredOn: true } })) {
+      now.set(`adjustment:${a.id}`, a.amountCents);
+      dayNow.set(`adjustment:${a.id}`, a.occurredOn.getTime());
+    }
   }
   const keys = lines.flatMap((l) => (l.lineKey.startsWith("cell:") && splitCellKey(l.lineKey) ? [splitCellKey(l.lineKey)!] : []));
   if (keys.length) {
@@ -90,10 +95,14 @@ export async function assertSheetLinesCurrent(tx: Db, runId: string): Promise<vo
       where: { columnId: { in: [...new Set(keys.map((k) => k.columnId))] }, rowKey: { in: [...new Set(keys.map((k) => k.rowKey))] }, column: PAYING_COLUMN },
       select: CELL_SELECT,
     });
-    for (const c of await onLiveRows(tx, cells)) now.set(`cell:${c.columnId}:${c.rowKey}`, dueEffect(c.column.effect, c.value));
+    for (const c of await onLiveRows(tx, cells)) {
+      now.set(`cell:${c.columnId}:${c.rowKey}`, dueEffect(c.column.effect, c.value));
+      dayNow.set(`cell:${c.columnId}:${c.rowKey}`, c.occurredOn.getTime());
+    }
   }
   for (const l of lines) {
-    if (now.get(l.lineKey) !== l.netCents) throw new PayoutError("A value on the payouts sheet changed since this run was worked out. Look it over again before settling.", 409);
+    // The amount, and the day (a row moved after the run's period isn't this run's).
+    if (now.get(l.lineKey) !== l.netCents || dayNow.get(l.lineKey) !== l.occurredOn.getTime()) throw new PayoutError("A value on the payouts sheet changed since this run was worked out. Look it over again before settling.", 409);
   }
 }
 
@@ -212,6 +221,21 @@ const audit = (actor: Actor, clinicId: string | null, action: string, targetType
 const todayCentral = () => dayOf(new Date());
 
 /**
+ * A row's day: today or before, and after the clinic's last settled run (a
+ * day that run covered would count on the next open day and leave the month
+ * it was added on, so it could be added twice).
+ */
+async function checkRowDay(db: Db, clinicId: string, day: string): Promise<void> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new PayoutError("Pick a day.", 400);
+  if (day > todayCentral()) throw new PayoutError("Pick today or a day before (a run pays days that are over).", 400);
+  const last = await db.payoutRun.findFirst({ where: { clinicId, status: { in: ["paid", "invoiced", "closed"] } }, orderBy: { periodEnd: "desc" }, select: { periodEnd: true } });
+  const paidThrough = last ? dayOf(new Date(last.periodEnd.getTime() + 12 * 3_600_000)) : null;
+  if (paidThrough && day <= paidThrough) {
+    throw new PayoutError(`This clinic's runs are paid through ${paidThrough}. Date the row after that; the next run pays it.`, 400);
+  }
+}
+
+/**
  * The day and patient a row is for, from its own record, and that it's this
  * clinic's (a payment saved with the clinic or its patient, or one of the
  * clinic's runs paid it). The day decides which run pays a money value.
@@ -224,13 +248,14 @@ async function rowFacts(rowKey: string, clinicId: string): Promise<{ day: string
   if (rowKey.startsWith("charge:")) {
     const c = await prisma.charge.findUnique({ where: { id }, select: { customerId: true, createdAt: true, clinicId: true, status: true, customer: { select: { clinicId: true } } } });
     if (!c || !PAID.includes(c.status)) throw gone();
-    if (c.clinicId !== clinicId && c.customer?.clinicId !== clinicId && !(await paidHere({ chargeId: id }))) throw elsewhere();
+    // Where the patient was when they paid (they may have moved since), or a run of this clinic paid it.
+    if (paidAt(await clinicMoves(), c, c.createdAt) !== clinicId && !(await paidHere({ chargeId: id }))) throw elsewhere();
     return { day: dayOf(c.createdAt), customerId: c.customerId };
   }
   if (rowKey.startsWith("carecredit:")) {
     const c = await prisma.careCredit.findUnique({ where: { id }, select: { customerId: true, collectedOn: true, clinicId: true, customer: { select: { clinicId: true } } } });
     if (!c) throw gone();
-    if (c.clinicId !== clinicId && c.customer?.clinicId !== clinicId && !(await paidHere({ careCreditId: id }))) throw elsewhere();
+    if (paidAt(await clinicMoves(), c, c.collectedOn) !== clinicId && !(await paidHere({ careCreditId: id }))) throw elsewhere();
     return { day: dayOf(c.collectedOn), customerId: c.customerId };
   }
   if (rowKey.startsWith("outside:")) {
@@ -342,9 +367,9 @@ export async function addRow(input: { clinicId: string; day: string; description
   const description = input.description.trim().slice(0, 200);
   if (!description) throw new PayoutError("Say what it's for.", 400);
   if (!Number.isInteger(input.amountCents) || input.amountCents === 0 || Math.abs(input.amountCents) > 100_000_000) throw new PayoutError("Enter an amount (+ owed to the clinic, − owed by it).", 400);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new PayoutError("Pick a day.", 400);
-  if (input.day > todayCentral()) throw new PayoutError("Pick today or a day before (a run pays days that are over).", 400);
   const clinic = await prisma.clinic.findUnique({ where: { id: input.clinicId }, select: { id: true } });
+  if (!clinic) throw new PayoutError("No such clinic.", 404);
+  await checkRowDay(prisma, input.clinicId, input.day);
   if (!clinic) throw new PayoutError("No such clinic.", 404);
   const row = await prisma.payoutAdjustment.create({
     data: { clinicId: input.clinicId, occurredOn: periodBounds(input.day, input.day).from, description, amountCents: input.amountCents, createdById: actor.id },
@@ -376,13 +401,10 @@ export async function updateRow(id: string, input: { day?: string; description?:
     if (!Number.isInteger(input.amountCents) || input.amountCents === 0 || Math.abs(input.amountCents) > 100_000_000) throw new PayoutError("Enter an amount.", 400);
     data.amountCents = input.amountCents;
   }
-  if (input.day !== undefined) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new PayoutError("Pick a day.", 400);
-    if (input.day > todayCentral()) throw new PayoutError("Pick today or a day before (a run pays days that are over).", 400);
-    data.occurredOn = periodBounds(input.day, input.day).from;
-  }
+  if (input.day !== undefined) data.occurredOn = periodBounds(input.day, input.day).from;
   const row = await prisma.$transaction(async (tx) => {
     const r = await lockedRow(tx, id);
+    if (input.day !== undefined) await checkRowDay(tx, r.clinicId, input.day);
     await tx.payoutAdjustment.update({ where: { id }, data });
     // Values on the row follow its day.
     if (data.occurredOn) await tx.payoutSheetCell.updateMany({ where: { rowKey: `adjustment:${id}` }, data: { occurredOn: data.occurredOn as Date } });

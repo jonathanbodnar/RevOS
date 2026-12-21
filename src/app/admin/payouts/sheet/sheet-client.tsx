@@ -105,6 +105,8 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
       return { ...d, cells };
     });
     trackEvent("ui.payout_sheet.cell_edit", { detail: `${col.type}${value === null ? ":clear" : ""}` });
+    // A reload already on its way has the old value: it's dropped, and one after the save shows the server's.
+    loadSeq.current++;
     const res = await fetch("/api/admin/payouts/sheet/cells", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -115,11 +117,8 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
       const msg = d.error || "Couldn't save. Reloading.";
       setError(msg);
       trackEvent("ui.payout_sheet.error", { detail: `cell:${msg}` });
-      void load();
-    } else if (col.type === "money" && col.effect !== "none") {
-      // It changes the due: totals come from the server.
-      void load();
     }
+    void load();
   }
 
   function startEdit(pos: Pos, initial?: string) {
@@ -534,7 +533,8 @@ function ColumnForm({ onDone, onError }: { onDone: () => void; onError: (m: stri
 }
 
 function RowForm({ clinicId, month, onDone, onError }: { clinicId: string; month: string; onDone: () => void; onError: (m: string) => void }) {
-  const [day, setDay] = useState(`${month}-01`);
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  const [day, setDay] = useState(today.startsWith(month) ? today : `${month}-01`);
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);

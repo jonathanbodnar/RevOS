@@ -161,6 +161,8 @@ test("a value on a month a run already paid is paid by the next run; a row can't
   const dec = sheetOnly(await computeRunLines("A", "2026-12-01", "2026-12-14", null, NOW));
   assert.deepEqual(dec.map((l) => [l.lineKey, l.netCents]), [[`cell:${bonus.id}:charge:old`, 2_000]]);
   await assert.rejects(addRow({ clinicId: "A", day: "2099-01-01", description: "Later", amountCents: 100 }, lisa), /today or a day before/);
+  // A row dated in November (paid) would quietly count in December instead: refused, with why.
+  await assert.rejects(addRow({ clinicId: "A", day: "2026-11-20", description: "Old credit", amountCents: 100 }, lisa), /paid through 2026-11-30/);
 });
 
 test("settling refuses a run whose sheet values changed after it was worked out", async () => {
@@ -171,4 +173,13 @@ test("settling refuses a run whose sheet values changed after it was worked out"
   await assertSheetLinesCurrent(prisma, draft.runId);
   await saveCell({ columnId: bonus.id, rowKey: "charge:s1", clinicId: "A", value: "60" }, lisa);
   await assert.rejects(assertSheetLinesCurrent(prisma, draft.runId), /changed since/);
+  // A row moved to another day after the run was worked out: refused too.
+  const row = await addRow({ clinicId: "A", day: "2026-12-05", description: "Credit", amountCents: 1_000 }, lisa);
+  await saveCell({ columnId: bonus.id, rowKey: "charge:s1", clinicId: "A", value: "50" }, lisa);
+  db.payoutRuns = db.payoutRuns.filter((r) => r.id !== draft.runId);
+  db.payoutLines = db.payoutLines.filter((l) => l.runId !== draft.runId);
+  const again = saveRun(db, "A", "2026-12-01", "2026-12-14", await computeRunLines("A", "2026-12-01", "2026-12-14", null, NOW), "draft");
+  await assertSheetLinesCurrent(prisma, again.runId);
+  db.adjustments!.find((a) => a.id === row.id)!.occurredOn = periodBounds("2026-12-16", "2026-12-16").from;
+  await assert.rejects(assertSheetLinesCurrent(prisma, again.runId), /changed since/);
 });
