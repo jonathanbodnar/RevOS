@@ -1190,6 +1190,11 @@ model CallCenterSettings {
   telnyxMessagingProfileId     String?
   /// The HELP reply; null = the default from src/lib/sms-program.ts.
   smsHelpText                  String?
+  /// Slack channels for the evening reports (src/lib/evening-reports.ts): a
+  /// #name the RevOS bot was invited to, or a channel id. The call center one
+  /// also gets the morning report when no webhook is set.
+  slackImplementorChannel      String?
+  slackCallCenterChannel       String?
   updatedAt                    DateTime @updatedAt
 }
 

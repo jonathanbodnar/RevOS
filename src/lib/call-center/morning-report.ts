@@ -2,14 +2,17 @@
  * The directors' morning report: the Team report for the last work day,
  * posted to Slack by the morning cron (`/api/cron/call-center-morning-report`).
  *
- * Slack gets counts and caller names only, never patient details. Without
- * `CALL_CENTER_REPORT_SLACK_WEBHOOK_URL` nothing is sent and the report is
- * still on /call-center/team (with a Copy button).
+ * Slack gets counts and caller names only, never patient details. It goes to
+ * `CALL_CENTER_REPORT_SLACK_WEBHOOK_URL` if set, else through the RevOS bot to
+ * the call center channel set on Call center → Team. With neither nothing is
+ * sent and the report is still on /call-center/team (with a Copy button).
  */
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { isWorkDay } from "./time";
 import { buildTeamReport, teamReportText } from "./team-server";
+import { postSlackMessage } from "../notify";
+import { loadSlackChannels } from "../evening-reports";
 
 export const MORNING_REPORT_ACTION = "call_center.morning_report.send";
 
@@ -47,28 +50,37 @@ export async function runMorningReport(now: Date, opts: { force?: boolean } = {}
   if (!anything) return skip("no_activity");
   if (!opts.force && (await alreadySent(report.day))) return { day: report.day, sent: false, skipped: "already_sent" };
 
+  // A webhook if one is set, else the bot to the call center's channel (Call center → Team).
   const url = process.env.CALL_CENTER_REPORT_SLACK_WEBHOOK_URL;
-  if (!url) return skip("no_channel");
+  const botChannel = url ? null : (await loadSlackChannels()).callcenter;
+  if (!url && !(botChannel && process.env.SLACK_BOT_TOKEN)) return skip("no_channel");
 
   let status = 0;
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: teamReportText(report) }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    status = res.status;
-  } catch (e) {
-    console.error("[morning-report] Slack post failed", e instanceof Error ? e.message : e);
+  let accepted = false;
+  if (url) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: teamReportText(report) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      status = res.status;
+    } catch (e) {
+      console.error("[morning-report] Slack post failed", e instanceof Error ? e.message : e);
+    }
+    accepted = status >= 200 && status < 300;
+  } else {
+    const d = await postSlackMessage(botChannel!, teamReportText(report));
+    status = d?.status ?? 0;
+    accepted = !!d?.accepted;
   }
-  const accepted = status >= 200 && status < 300;
   await logAudit({
     actorRole: "CRON",
     action: MORNING_REPORT_ACTION,
     targetType: "CallCenterReport",
     targetId: report.day,
-    metadata: { ...base, channel: "slack", sent: accepted, accepted, status },
+    metadata: { ...base, channel: url ? "slack" : "slack_bot", sent: accepted, accepted, status },
   });
   return { day: report.day, sent: accepted, status };
 }

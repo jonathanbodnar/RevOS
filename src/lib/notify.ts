@@ -72,6 +72,16 @@ export function failedPaymentSlackText(
 }
 
 /**
+ * Post to a Slack channel (a #name the bot was invited to, or a channel id)
+ * as RevOS's bot (SLACK_BOT_TOKEN). Null when there's no token.
+ */
+export async function postSlackMessage(channel: string, text: string): Promise<NonNullable<AlertDelivery> | null> {
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (!token || !channel.trim()) return null;
+  return postAsSlackBot(token, channel.trim(), text);
+}
+
+/**
  * A Slack app's bot posting to one channel. Slack answers 200 with
  * { ok: false, error } when it refuses, so `ok` is what counts.
  */
