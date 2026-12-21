@@ -1,18 +1,18 @@
 import { NextResponse } from "next/server";
 import { submitFlashReport, timeOfDayLabel } from "@/lib/flash/server";
 import { bad, clinicCalendar, FlashReportBody, readJson } from "@/lib/flash/route-helpers";
-import { linkClinics, linkDayAllowed, linkUser, requireFlashLinkApi } from "@/lib/implementors/flash-link";
+import { linkClinics, linkDayAllowed, requireFlashLinkApi } from "@/lib/implementors/flash-link";
 
 export const dynamic = "force-dynamic";
 
 /** An implementor's public link: submit the day's report (as /flash does: call center updates, Slack). */
 export async function POST(req: Request, ctx: { params: Promise<{ token: string }> }) {
-  const g = await requireFlashLinkApi(req, ctx.params);
+  const g = await requireFlashLinkApi(req, ctx.params, { submit: true });
   if ("error" in g) return g.error;
   const parsed = FlashReportBody.safeParse(await readJson(req));
   if (!parsed.success) return bad("That report couldn't be read. Reload the page.");
   const clinicId = new URL(req.url).searchParams.get("clinic") ?? "";
-  const user = await linkUser(g.link.implementor.id);
+  const user = g.link.user;
   const now = new Date();
   const clinic = (await linkClinics(g.link.implementor.id, [user.id], parsed.data.day)).find((c) => c.id === clinicId);
   if (!clinic) return bad("That clinic isn't on your schedule.", 404);

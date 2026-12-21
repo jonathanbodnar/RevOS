@@ -7,7 +7,7 @@ import { DECRYPT_FAILED } from "@/lib/encryption";
 import { clinicCalendar } from "@/lib/flash/route-helpers";
 import { isLocked, loadFlashDay, timeOfDayLabel } from "@/lib/flash/server";
 import { assignmentOn } from "@/lib/implementors/assignments";
-import { findFlashLink, linkClinics, linkDayAllowed, linkUser, LINK_GONE } from "@/lib/implementors/flash-link";
+import { findFlashLink, linkClinics, linkDayAllowed, LINK_GONE } from "@/lib/implementors/flash-link";
 import { SCHEDULE_TIMEZONE } from "@/lib/schedule/team";
 import { onDutyAt } from "@/lib/schedule/team-server";
 import { FlashClient } from "@/app/flash/flash-client";
@@ -52,7 +52,7 @@ export default async function FlashLinkPage({ params, searchParams }: { params: 
     );
   }
   const imp = link.implementor;
-  const user = await linkUser(imp.id);
+  const user = link.user;
   const now = new Date();
   const centralToday = dayInTz(now, SCHEDULE_TIMEZONE);
   const [clinics, assignment] = await Promise.all([linkClinics(imp.id, [user.id], centralToday), assignmentOn(imp.id, centralToday)]);

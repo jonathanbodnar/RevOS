@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { logSaveThrottled, saveFlashReport } from "@/lib/flash/server";
 import { bad, clinicCalendar, FlashReportBody, readJson } from "@/lib/flash/route-helpers";
-import { linkClinics, linkDayAllowed, linkUser, requireFlashLinkApi } from "@/lib/implementors/flash-link";
+import { linkClinics, linkDayAllowed, requireFlashLinkApi } from "@/lib/implementors/flash-link";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ token: string }
   const parsed = FlashReportBody.safeParse(await readJson(req));
   if (!parsed.success) return bad("That report couldn't be read. Reload the page.");
   const clinicId = new URL(req.url).searchParams.get("clinic") ?? "";
-  const user = await linkUser(g.link.implementor.id);
+  const user = g.link.user;
   const now = new Date();
   const clinics = await linkClinics(g.link.implementor.id, [user.id], parsed.data.day);
   const clinic = clinics.find((c) => c.id === clinicId);

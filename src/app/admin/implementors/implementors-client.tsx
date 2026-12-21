@@ -91,7 +91,11 @@ export function ImplementorsClient({
   async function revokeLink(i: Implementor) {
     if (!confirm(`Turn off ${i.name}'s link? It stops working at once.`)) return;
     trackEvent("ui.admin_implementors.link_revoke");
-    await fetch(`/api/admin/implementors/${i.id}/link`, { method: "DELETE" });
+    const res = await fetch(`/api/admin/implementors/${i.id}/link`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) {
+      setError("Couldn't turn the link off. Try again.");
+      trackEvent("ui.admin_implementors.error", { detail: `revoke:${res?.status ?? "network"}` });
+    }
     startTransition(() => router.refresh());
   }
 

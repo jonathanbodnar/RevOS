@@ -3,7 +3,6 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { logAudit } from "@/lib/audit";
-import { grantFlashAccess } from "@/lib/implementors/assignments";
 
 async function guard() {
   const session = await getSession();
@@ -42,9 +41,10 @@ export async function PATCH(
   const updated = await prisma.implementor.update({
     where: { id },
     data,
+    // Never the link's hash or token.
+    select: { id: true, name: true, commissionCents: true, isActive: true, defaultClinicId: true, workDays: true },
   });
-  // Their logins can file for their usual clinic.
-  if (parsed.data.defaultClinicId) await grantFlashAccess(id, [parsed.data.defaultClinicId]);
+
 
   await logAudit({
     actorId: session.user.id,

@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireSuperAdminApi } from "@/lib/api-guard";
 import { logAudit } from "@/lib/audit";
 import { DAY_RE } from "@/lib/schedule/team";
-import { grantFlashAccess, setImplementorDays } from "@/lib/implementors/assignments";
+import { setImplementorDays } from "@/lib/implementors/assignments";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,6 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
   }
   try {
     const r = await setImplementorDays({ implementorId: id, from, to, to_: set, hours, actorId: g.session.user.id });
-    if (set !== "off" && set !== "default") await grantFlashAccess(id, [set]);
     await logAudit({
       actorId: g.session.user.id,
       actorRole: g.session.user.originalRole,

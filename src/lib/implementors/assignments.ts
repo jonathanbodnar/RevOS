@@ -36,10 +36,10 @@ export type ImplementorPlan = {
   userIds: string[];
 };
 
-export async function loadImplementorPlan(implementorId: string): Promise<(ImplementorPlan & { name: string; defaultClinicName: string | null; isActive: boolean }) | null> {
+export async function loadImplementorPlan(implementorId: string): Promise<(ImplementorPlan & { name: string; defaultClinicName: string | null; isActive: boolean; loginId: string | null }) | null> {
   const imp = await prisma.implementor.findUnique({
     where: { id: implementorId },
-    select: { id: true, name: true, isActive: true, defaultClinicId: true, workDays: true, defaultClinic: { select: { name: true } }, users: { select: { id: true } } },
+    select: { id: true, name: true, isActive: true, defaultClinicId: true, workDays: true, defaultClinic: { select: { name: true } }, users: { select: { id: true, email: true, isActive: true, role: true } } },
   });
   if (!imp) return null;
   return {
@@ -48,8 +48,10 @@ export async function loadImplementorPlan(implementorId: string): Promise<(Imple
     isActive: imp.isActive,
     defaultClinicId: imp.defaultClinicId,
     defaultClinicName: imp.defaultClinic?.name ?? null,
-    workDays: imp.workDays?.length ? imp.workDays : [1, 2, 3, 4, 5],
+    // Empty means no usual days (only scheduled ones).
+    workDays: imp.workDays ?? [1, 2, 3, 4, 5],
     userIds: imp.users.map((u) => u.id),
+    loginId: imp.users.find((u) => u.isActive && u.role === "IMPLEMENTOR" && !u.email.endsWith("@revosportal.invalid"))?.id ?? null,
   };
 }
 
@@ -78,6 +80,13 @@ export function assignmentFor(day: Day, plan: Pick<ImplementorPlan, "defaultClin
   return { ...base, clinicId: null, clinicName: null, source: "none" };
 }
 
+/** A real calendar day ("2026-02-31" isn't). */
+export function realDay(d: string): boolean {
+  if (!/^(20\d{2}|2100)-\d{2}-\d{2}$/.test(d)) return false;
+  return new Date(`${d}T12:00:00Z`).toISOString().slice(0, 10) === d;
+}
+const diffDays = (a: Day, b: Day) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
+
 /** Each day from `from` to `to` (inclusive). */
 export async function implementorAssignments(implementorId: string, from: Day, to: Day): Promise<DayAssignment[]> {
   const plan = await loadImplementorPlan(implementorId);
@@ -88,7 +97,9 @@ export async function implementorAssignments(implementorId: string, from: Day, t
     orderBy: [{ day: "asc" }, { createdAt: "asc" }],
   });
   const out: DayAssignment[] = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) {
+  const n = realDay(from) && realDay(to) ? diffDays(from, to) : -1;
+  for (let i = 0; i <= Math.min(n, 400); i++) {
+    const d = addDays(from, i);
     out.push(assignmentFor(d, plan, plan.defaultClinicName, shifts.filter((s) => s.day === d)));
   }
   return out;
@@ -114,11 +125,12 @@ export async function setImplementorDays(input: {
   hours?: string | null;
   actorId: string;
 }): Promise<{ days: number; removed: number; created: number }> {
+  if (!realDay(input.from) || !realDay(input.to) || input.from > input.to) throw new Error("Pick real days, the first before the last.");
+  if (diffDays(input.from, input.to) > 91) throw new Error("Pick 3 months or less at a time.");
   const plan = await loadImplementorPlan(input.implementorId);
   if (!plan) throw new Error("No such implementor.");
-  const days: Day[] = [];
-  for (let d = input.from; d <= input.to; d = addDays(d, 1)) days.push(d);
-  if (days.length > 92) throw new Error("Pick 3 months or less at a time.");
+  // Counted, never compared as text (a 5-digit year sorts before a 4-digit one).
+  const days: Day[] = Array.from({ length: diffDays(input.from, input.to) + 1 }, (_, i) => addDays(input.from, i));
   const who = { OR: [{ implementorId: input.implementorId }, ...(plan.userIds.length ? [{ userId: { in: plan.userIds } }] : [])] };
   const label = plan.name;
   return prisma.$transaction(async (tx) => {
@@ -130,6 +142,8 @@ export async function setImplementorDays(input: {
         data: days.map((day) => ({
           day,
           kind: off ? "out" : "on_site",
+          // Their login when they have one, so the team sheet's lines for them match these.
+          userId: plan.loginId,
           implementorId: input.implementorId,
           label,
           clinicId: off ? null : input.to_,

@@ -58,7 +58,11 @@ export function ImplementorCalendar(props: {
 
   async function setWorkDays(next: number[]) {
     trackEvent("ui.admin_implementor.work_days", { detail: next.join(",") });
-    await fetch(`/api/admin/implementors/${props.implementorId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workDays: next }) });
+    const res = await fetch(`/api/admin/implementors/${props.implementorId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workDays: next }) }).catch(() => null);
+    if (!res?.ok) {
+      setMsg({ ok: false, text: "Couldn't save the work days. Try again." });
+      trackEvent("ui.admin_implementor.error", { detail: `work_days:${res?.status ?? "network"}` });
+    }
     startTransition(() => router.refresh());
   }
 

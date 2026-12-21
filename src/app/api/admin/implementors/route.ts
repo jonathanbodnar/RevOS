@@ -18,7 +18,8 @@ export async function GET() {
 
   const implementors = await prisma.implementor.findMany({
     orderBy: [{ isActive: "desc" }, { name: "asc" }],
-    include: { _count: { select: { customers: true } } },
+    // Never the link's hash or token.
+    select: { id: true, name: true, commissionCents: true, isActive: true, defaultClinicId: true, workDays: true, createdAt: true, _count: { select: { customers: true } } },
   });
   return NextResponse.json({ data: implementors });
 }

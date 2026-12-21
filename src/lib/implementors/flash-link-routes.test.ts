@@ -13,17 +13,21 @@ import { hashFlashToken } from "./flash-link";
 const TOKEN = "A".repeat(43);
 let restorePrisma: () => void;
 let active: boolean;
+let userActive: boolean;
 
 beforeEach(() => {
   restorePrisma = isolatePrisma();
   resetRateLimits();
   active = true;
+  userActive = true;
   mock.method(prisma.implementor, "findUnique", async ({ where }: { where: { flashLinkHash?: string; id?: string } }) => {
     if (where.flashLinkHash) return where.flashLinkHash === hashFlashToken(TOKEN) ? { id: "imp-1", name: "Sam Rivera", isActive: active } : null;
     return { id: "imp-1", name: "Sam Rivera", isActive: true, defaultClinicId: "oak", workDays: [0, 1, 2, 3, 4, 5, 6], defaultClinic: { name: "Oak Clinic" }, users: [{ id: "u-1" }] };
   });
   mock.method(prisma.implementor, "update", async () => ({}));
-  mock.method(prisma.user, "findFirst", async () => ({ id: "u-1", name: "Sam Rivera", email: "sam@example.com" }));
+  mock.method(prisma.user, "findMany", async () => [{ id: "u-1", name: "Sam Rivera", email: "sam@example.com", isActive: userActive }]);
+  mock.method(prisma.implementor, "updateMany", async () => ({ count: 1 }));
+  mock.method(prisma.auditLog, "create", async () => ({}));
   mock.method(prisma.teamShift, "findMany", async () => []);
   mock.method(prisma.flashAccess, "findMany", async () => []);
   mock.method(prisma.clinic, "findMany", async ({ where }: { where: { id: { in: string[] } } }) =>
@@ -46,6 +50,11 @@ test("a made-up, turned-off or inactive implementor's link gets the 'no longer w
   assert.equal((await save(req("oak", todayCentral()), ctx("B".repeat(43)))).status, 404);
   assert.equal((await save(req("oak", todayCentral()), ctx("short"))).status, 404);
   active = false;
+  assert.equal((await save(req("oak", todayCentral()), ctx())).status, 404);
+});
+
+test("turning off the implementor's login turns their link off too", async () => {
+  userActive = false;
   assert.equal((await save(req("oak", todayCentral()), ctx())).status, 404);
 });
 
