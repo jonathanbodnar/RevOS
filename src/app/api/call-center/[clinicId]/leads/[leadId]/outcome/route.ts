@@ -52,6 +52,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
     textsOk,
     apptBefore: res.apptBefore,
     apptAfter: res.apptAfter,
+    reason: res.reason ?? null,
+    redialNext: res.redialNext,
   });
   // A new, moved or cancelled consult: record it for the clinic's CRM and send
   // it after responding, so the desk never waits on the CRM.

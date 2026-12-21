@@ -50,13 +50,13 @@ export const DESK_TEXT_LABEL: Record<DeskTextKey, string> = {
 };
 
 export const DESK_VARIABLES = {
-  firstName: 'Their first name ("there" when we don\'t have it)',
+  firstName: 'Their first name ("there" when we don\'t have it, or it isn\'t a plain name)',
   clinic: "The clinic's name",
   day: "The day, like Tuesday",
   date: "The date, like Dec 8",
   time: "The time, like 2:30 PM",
   address: "The clinic's address (its sentence is left out when there's none, or the text runs long)",
-  clinicPhone: "The clinic's call-back number (Premier Wellness's when the clinic has none)",
+  clinicPhone: "The clinic's call-back number (an appointment text leaves it out when the clinic has none; a status text uses Premier Wellness's)",
 } as const;
 export type DeskVariable = keyof typeof DESK_VARIABLES;
 const ALL_VARIABLES = Object.keys(DESK_VARIABLES) as DeskVariable[];
@@ -166,6 +166,11 @@ export const DEFAULT_REASONS: Record<EditableReasonOutcome, string[]> = {
   cancel: ["Schedule conflict", "Price", "Changed their mind", "Sick or an emergency", "Other"],
 };
 export const MAX_REASONS = 12;
+
+/** Not-interested reasons that mean they never wanted to hear from us: no follow-up offer text. */
+export function noFollowUpText(reason: string | null | undefined): boolean {
+  return !!reason && /\b(didn'?t|did not|never)\s+(ask|sign|request|want)|do not contact|don'?t contact|wrong (person|number)|\bstop\b|remove/i.test(reason);
+}
 export const MAX_REASON_LENGTH = 40;
 
 export function reasonsFor(outcome: ReasonOutcome, saved: Record<EditableReasonOutcome, string[]>): string[] {
@@ -237,15 +242,38 @@ export function deskTextVariables(body: string): string[] {
 }
 
 /** Sentences, each with the space before the next. */
-const sentences = (body: string) => body.split(/(?<=[.!?])\s+(?=\S)/);
+// "Questions? Call X." stays one piece: a question mark doesn't end one.
+const sentences = (body: string) => body.split(/(?<=[.!])\s+(?=\S)/);
 
-function fill(body: string, values: DeskTextValues, withAddress: boolean): string {
+/**
+ * A first name safe to put in a text: letters (with ' and -), up to 15. Lead
+ * names come from web forms and sheets, so anything else (a link, a drug
+ * name, a long string) reads "there".
+ */
+export function safeFirstName(name: string | null | undefined): string {
+  const first = plainText(name ?? "").split(" ")[0] ?? "";
+  return /^[A-Za-z][A-Za-z'-]{0,14}$/.test(first) && !DRUG_WORD.test(first) ? first : "there";
+}
+const DRUG_WORD = /^(semaglutide|tirzepatide|ozempic|wegovy|mounjaro|zepbound)$/i;
+
+/** Appointment texts (the approved wording drops the clinic's number when it has none). */
+const APPT_KEYS = new Set<string>(["appt_booked", "appt_d2", "appt_d1", "appt_d0", "appt_missed", "appt_moved", "appt_cancelled", "confirm_reply"]);
+
+function fill(body: string, values: DeskTextValues, withAddress: boolean, key?: DeskTextKey): string {
   const address = values.address ? plainText(values.address) : "";
-  const kept = sentences(body).filter((s) => !(/\{\{\s*address\s*\}\}/.test(s) && (!withAddress || !address)));
+  const phone = values.clinicPhone ? plainText(values.clinicPhone) : "";
+  let text = body;
+  // No clinic number on an appointment text: the approved wording leaves the
+  // call-us part out ("Reply YES to confirm."). Status texts use Premier's.
+  const dropPhone = !phone && (!key || APPT_KEYS.has(key));
+  if (dropPhone) text = text.replace(/\s+or call \{\{\s*clinicPhone\s*\}\} to reschedule/g, "");
+  const kept = sentences(text).filter(
+    (s) => !(/\{\{\s*address\s*\}\}/.test(s) && (!withAddress || !address)) && !(dropPhone && /\{\{\s*clinicPhone\s*\}\}/.test(s)),
+  );
   return plainText(
     kept.join(" ").replace(VAR, (_m, name: string) => {
-      if (name === "firstName") return plainText(values.firstName ?? "").split(" ")[0] || "there";
-      if (name === "clinicPhone") return plainText(values.clinicPhone ?? "") || plainText(SUPPORT_PHONE ?? "") || "us";
+      if (name === "firstName") return safeFirstName(values.firstName);
+      if (name === "clinicPhone") return phone || plainText(SUPPORT_PHONE ?? "") || "us";
       if (name === "address") return address;
       const v = values[name as DeskVariable];
       return v ? plainText(v) : "";
@@ -257,15 +285,44 @@ function fill(body: string, values: DeskTextValues, withAddress: boolean): strin
  * Fill a desk text in. Too long: drop the address sentence, then shorten the
  * clinic's name (the same order the texts always shortened in).
  */
-export function renderDeskText(body: string, values: DeskTextValues): string {
-  let text = fill(body, values, true);
-  if (text.length > MAX_TEXT_LENGTH) text = fill(body, values, false);
+export function renderDeskText(body: string, values: DeskTextValues, key?: DeskTextKey): string {
+  let text = fill(body, values, true, key);
+  if (text.length > MAX_TEXT_LENGTH) text = fill(body, values, false, key);
   const clinic = values.clinic ? plainText(values.clinic) : "";
   if (text.length > MAX_TEXT_LENGTH && clinic.length > 10) {
     const over = text.length - MAX_TEXT_LENGTH;
-    text = fill(body, { ...values, clinic: clinic.slice(0, Math.max(10, clinic.length - over - 1)).trim() }, false);
+    text = fill(body, { ...values, clinic: clinic.slice(0, Math.max(10, clinic.length - over - 1)).trim() }, false, key);
   }
   return text;
+}
+
+/**
+ * The text to send: the saved wording filled in, or the default wording if
+ * that breaks a house rule once filled in (a saved wording is checked when
+ * saved; this is the last guard). `fellBack` says which.
+ */
+export function deskTextToSend(key: DeskTextKey, templates: Partial<Record<DeskTextKey, string>> | undefined, values: DeskTextValues) {
+  const saved = templates?.[key];
+  if (saved && saved !== DEFAULT_DESK_TEXTS[key]) {
+    const text = renderDeskText(saved, values, key);
+    if (!renderedProblems(key, text, values).length) return { text, fellBack: false };
+    return { text: renderDeskText(DEFAULT_DESK_TEXTS[key], values, key), fellBack: true };
+  }
+  return { text: renderDeskText(DEFAULT_DESK_TEXTS[key], values, key), fellBack: false };
+}
+
+/** What a filled-in text must still have: brand, STOP line, its time and date, Reply YES, and the house rules. */
+function renderedProblems(key: DeskTextKey, text: string, values: DeskTextValues): string[] {
+  const out: string[] = [];
+  if (!text.startsWith(BRAND_PREFIX)) out.push(`loses "${BRAND_PREFIX}"`);
+  if (!text.endsWith(STOP_LINE)) out.push("loses the STOP line");
+  for (const v of DESK_REQUIRED[key]) {
+    const val = values[v] ? plainText(values[v]!) : "";
+    if (val && !text.includes(val)) out.push(`loses {{${v}}}`);
+  }
+  if (ASKS_YES.has(key) && !/\breply yes\b/i.test(text)) out.push('loses "Reply YES"');
+  out.push(...textProblems(text, key).filter((p) => !/brand|STOP line/.test(p)));
+  return out;
 }
 
 /** The values for a text about `at` (an appointment or a call back) at a clinic. */
@@ -289,7 +346,7 @@ export function appointmentText(
   apptAt: Date,
   opts: { templates?: Partial<Record<DeskTextKey, string>>; firstName?: string | null } = {},
 ): string {
-  return renderDeskText(opts.templates?.[kind] ?? DEFAULT_DESK_TEXTS[kind], deskTextValues(info, apptAt, opts.firstName));
+  return deskTextToSend(kind, opts.templates, deskTextValues(info, apptAt, opts.firstName)).text;
 }
 
 // ─────────────────────────────────────────────────────────────── checks
@@ -327,17 +384,28 @@ export function deskTextProblems(key: DeskTextKey, body: string): string[] {
   for (const v of DESK_REQUIRED[key]) if (!used.includes(v)) out.push(`Include {{${v}}}.`);
   if (ASKS_YES.has(key) && !/\breply yes\b/i.test(t)) out.push('Keep "Reply YES": a YES reply is how they confirm.');
   if (/\{\{|\}\}/.test(t.replace(VAR, ""))) out.push("A {{variable}} isn't closed properly.");
-  const rendered = renderDeskText(t, LONG);
+  const rendered = renderDeskText(t, LONG, key);
   if (rendered.length > MAX_TEXT_LENGTH) out.push(`Too long: ${rendered.length} characters with long names (the limit is ${MAX_TEXT_LENGTH}).`);
   for (const p of textProblems(rendered, key)) {
     if (/brand|STOP line|too long/.test(p)) continue; // said above, in plainer words
     out.push(`The text ${p}.`);
+  }
+  // The same text for a clinic with no address, or no phone, must keep everything that matters.
+  if (!out.length) {
+    for (const [label, vals] of [
+      ["a clinic with no address", { ...LONG, address: null }],
+      ["a clinic with no phone", { ...LONG, clinicPhone: null }],
+      ["a very long address", { ...LONG, address: "x ".repeat(160) }],
+    ] as const) {
+      const p = renderedProblems(key, renderDeskText(t, vals, key), vals);
+      if (p.length) out.push(`For ${label}, the text ${p[0]}: keep {{address}} in its own sentence (it's left out when missing).`);
+    }
   }
   if (plainText(t) !== t) out.push("Use plain letters and punctuation only (no emoji or curly quotes).");
   return out;
 }
 
 export function previewDeskText(key: DeskTextKey, body: string) {
-  const text = renderDeskText(body.trim(), DESK_SAMPLE);
+  const text = renderDeskText(body.trim(), DESK_SAMPLE, key);
   return { text, length: text.length, problems: deskTextProblems(key, body) };
 }

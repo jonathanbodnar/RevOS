@@ -339,6 +339,13 @@ export async function logOutcome(input: OutcomeInput) {
   if (!lead) return { ok: false as const, status: 404, error: "Lead not found" };
   const scheduledAt = input.scheduledLocal ? zonedTimeToUtc(input.scheduledLocal, rules.timezone) : null;
   if (input.scheduledLocal && !scheduledAt) return { ok: false as const, status: 400, error: "That date and time isn't valid." };
+  // Not interested and Cancelled: only a reason from the saved lists is kept
+  // (a list changed since the desk loaded reads as skipped). Others as sent.
+  let reason = input.reason ?? null;
+  if (reason && (input.outcome === "ni" || input.outcome === "cancel")) {
+    const lists = resolveDeskTexts(await prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { statusReasonsJson: true } })).reasons;
+    if (!lists[input.outcome].includes(reason)) reason = null;
+  } else if (reason) reason = plainText(reason).slice(0, 60) || null;
   const res = applyOutcome({
     lead,
     kind: input.kind,
@@ -346,8 +353,7 @@ export async function logOutcome(input: OutcomeInput) {
     outcome: input.outcome,
     scheduledAt,
     note: input.note,
-    // Free text from the desk's lists: plain and short.
-    reason: input.reason ? plainText(input.reason).slice(0, 60) || null : input.reason,
+    reason,
     redial: input.redial,
     day,
     now: input.now,
@@ -368,7 +374,7 @@ export async function logOutcome(input: OutcomeInput) {
   await prisma.$transaction(ops);
   // The appointment before and after, for the texts this result sends.
   const apptAfter = res.patch.apptAt !== undefined ? res.patch.apptAt : lead.apptAt;
-  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext, apptBefore: lead.apptAt, apptAfter };
+  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext, apptBefore: lead.apptAt, apptAfter, reason: res.activities[0]?.reason ?? null };
 }
 
 export type MarkInput =

@@ -84,7 +84,15 @@ export async function POST(
     });
     // A renewal being retried after a decline moves to this card (the next
     // retry uses it; nothing is charged now), and card requests stop.
-    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId });
+    const linkFor = (() => {
+      try {
+        const m = JSON.parse(sess.metadataJson ?? "{}") as { paymentScheduleId?: unknown };
+        return typeof m.paymentScheduleId === "string" ? m.paymentScheduleId : null;
+      } catch {
+        return null;
+      }
+    })();
+    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleId: linkFor });
     const textPhone = customer.phone ? usMobile(customer.phone) : null;
     if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
       const consent = await safely("save-card text consent", () =>

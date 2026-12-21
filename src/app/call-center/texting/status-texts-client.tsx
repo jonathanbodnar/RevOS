@@ -29,12 +29,12 @@ type SaveBody =
   | { action: "status"; status: StatusTextOutcome; on: boolean }
   | { action: "reasons"; outcome: EditableReasonOutcome; reasons: string[] | null };
 
-/** Opening an editor, errors and cancelled edits, recorded as a code only. */
-function track(action: "ui.texting.desk_text_open" | "ui.texting.error" | "ui.texting.dismiss", reason: string) {
+/** Opening an editor, errors and cancelled edits: which text or setting, never wording. */
+function track(action: "ui.texting.desk_text_open" | "ui.texting.error" | "ui.texting.dismiss", detail: string) {
   void fetch("/api/call-center/events", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, reason }),
+    body: JSON.stringify({ action, detail }),
     keepalive: true,
   }).catch(() => {});
 }

@@ -4,7 +4,10 @@ import {
   DEFAULT_DESK_TEXTS,
   DESK_TEXT_KEYS,
   deskTextProblems,
+  deskTextToSend,
+  noFollowUpText,
   reasonListProblems,
+  safeFirstName,
   renderDeskText,
   resolveDeskTexts,
   statusForOutcome,
@@ -25,10 +28,15 @@ test("a wording must keep the brand, the STOP line, its date and time, and a rem
   assert.ok(deskTextProblems("status_noanswer", "Premier Wellness: Hi, see bit.ly/x. Reply STOP to opt out.").length > 0);
 });
 
-test("no address: its sentence is left out; no clinic phone: Premier Wellness's is used", () => {
-  const t = renderDeskText(DEFAULT_DESK_TEXTS.appt_booked, { clinic: "Oak Clinic", day: "Tuesday", date: "Dec 8", time: "2:30 PM", address: null, clinicPhone: null });
-  assert.ok(!t.includes("Address"));
-  assert.match(t, /Questions\? Call \(214\) 905-5080\./);
+test("no address: its sentence is left out; no clinic phone: the appointment texts' approved wording without it, a status text uses Premier's", () => {
+  const v = { clinic: "Oak Clinic", day: "Tuesday", date: "Dec 8", time: "2:30 PM", address: null, clinicPhone: null };
+  const t = renderDeskText(DEFAULT_DESK_TEXTS.appt_booked, v, "appt_booked");
+  assert.equal(t, "Premier Wellness: Your appointment at Oak Clinic is booked for Tuesday, Dec 8 at 2:30 PM. Reply STOP to opt out.");
+  assert.equal(
+    renderDeskText(DEFAULT_DESK_TEXTS.appt_d1, v, "appt_d1"),
+    "Premier Wellness: Reminder, you have an appointment at Oak Clinic tomorrow, Dec 8 at 2:30 PM. Reply YES to confirm. Reply STOP to opt out.",
+  );
+  assert.match(renderDeskText(DEFAULT_DESK_TEXTS.status_noanswer, { ...v, firstName: "Pat" }, "status_noanswer"), /Call \(214\) 905-5080 or reply here/);
   const long = renderDeskText(DEFAULT_DESK_TEXTS.appt_booked, {
     clinic: "The Very Long Named Wellness and Aesthetics Center of North Texas at Preston Hollow Village".repeat(2),
     day: "Wednesday",
@@ -63,4 +71,28 @@ test("reason lists: at least one, at most 12, short, no repeats", () => {
 test("voicemail counts as no answer", () => {
   assert.equal(statusForOutcome("vm"), "na");
   assert.equal(statusForOutcome("dnq"), null);
+});
+
+test("a wording that loses the brand, the time or Reply YES when the address is left out is refused, and never sent", () => {
+  const inline = "Premier Wellness: Your appointment at {{clinic}}, {{address}}, is booked for {{day}}, {{date}} at {{time}}. Questions? Call {{clinicPhone}}. Reply STOP to opt out.";
+  assert.ok(deskTextProblems("appt_booked", inline).some((p) => p.includes("own sentence")), deskTextProblems("appt_booked", inline).join(" | "));
+  const yes = "Premier Wellness: Reminder, tomorrow at {{time}} at {{address}}, reply YES to confirm. Reply STOP to opt out.";
+  assert.ok(deskTextProblems("appt_d1", yes).length > 0);
+  // Saved anyway (say, before this check): the default goes instead.
+  const out = deskTextToSend("appt_booked", { appt_booked: inline }, { clinic: "Oak Clinic", day: "Tuesday", date: "Dec 8", time: "2:30 PM", address: null, clinicPhone: "(214) 555-0100" });
+  assert.equal(out.fellBack, true);
+  assert.match(out.text, /^Premier Wellness: Your appointment at Oak Clinic is booked for Tuesday, Dec 8 at 2:30 PM\./);
+});
+
+test("first names: a plain name, else 'there'", () => {
+  assert.equal(safeFirstName("Mary-Jo Smith"), "Mary-Jo");
+  assert.equal(safeFirstName("O'Neil"), "O'Neil");
+  for (const bad of ["bit.ly/abc", "Ozempic", "x".repeat(40), "", null, "J0hn"]) assert.equal(safeFirstName(bad), "there", String(bad));
+});
+
+test("not-interested reasons that mean 'never wanted texts' get no follow-up", () => {
+  assert.equal(noFollowUpText("Didn't ask to be contacted"), true);
+  assert.equal(noFollowUpText("Wrong number"), true);
+  assert.equal(noFollowUpText("Price"), false);
+  assert.equal(noFollowUpText(null), false);
 });

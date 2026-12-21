@@ -715,7 +715,11 @@ test("a declined plan installment gets the card-declined text once, and the card
   assert.match(sent.at(-1)!.text, /plan payment of \$519\.89 didn't go through\. Please update your card here: https:\/\/revosportal\.test\/pay\/save-card\//);
   assert.equal((await billingRunTexts(declined, clock)).failedCard, 0, "once per installment");
   assert.equal(JSON.parse(String(db.tables.checkoutSession[0].metadataJson)).paymentScheduleId, "plan-1");
+  // A card saved through some other link doesn't touch a plan whose card still works.
   await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a" });
+  assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-1")!.paymentMethodId, "pm-old");
+  // Through the link sent for that plan: it goes on the plan.
+  await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a", paymentScheduleId: "plan-1" });
   assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-1")!.paymentMethodId, "pm-new");
   assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-fine")!.paymentMethodId, "pm-old");
   assert.ok(db.tables.auditLog.some((a) => a.action === "payment_schedule.card_from_link"));
@@ -737,4 +741,19 @@ test("the wording saved for every clinic is sent where a clinic has none; a clin
   });
   await billingRunTexts([{ kind: "subscription", targetId: "sub-1", periodKey: "2027-02-08", amountCents: 26014, outcome: "declined" }], clock);
   assert.match(sent.at(-1)!.text, /^Premier Wellness: Oak says hi Pat, card update: https:/);
+});
+
+test("a declined last installment (the plan reads completed) still gets the card-declined text", async () => {
+  consent({ billing: true });
+  db.tables.paymentSchedule.push({
+    id: "plan-last",
+    customerId: "cust-1",
+    clinicId: "clinic-a",
+    status: "completed",
+    processor: "fortis",
+    paymentMethodId: null,
+    paymentsJson: JSON.stringify([{ id: "it-9", amount: 51989, date: "2026-12-08", status: "failed" }]),
+  });
+  const r = await billingRunTexts([{ kind: "installment", targetId: "plan-last", periodKey: "it-9", amountCents: 51989, outcome: "declined" }], clock);
+  assert.equal(r.failedCard, 1);
 });

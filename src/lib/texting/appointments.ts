@@ -22,10 +22,10 @@
  */
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
-import { formatPhone } from "../phone";
+import { formatPhone, normalizePhone } from "../phone";
 import { loadRules } from "../call-center/access";
 import { addressLine, REMINDER_KINDS, type ClinicTextInfo } from "./messages";
-import { appointmentText, deskTextValues, renderDeskText, statusForOutcome, type ApptTextKind, type DeskTextKey } from "./desk-texts";
+import { deskTextToSend, deskTextValues, noFollowUpText, statusForOutcome, type ApptTextKind, type DeskTextKey } from "./desk-texts";
 import { consentBlock, reminderDue } from "./schedule";
 import { loadTextingSettings, processQueue, queueText, textingNow, type SendResult, type TextingSettings } from "./send";
 import { recordVerbalConsent } from "./consent";
@@ -53,11 +53,18 @@ export async function queueApptText(
   const info = opts.info ?? (await clinicTextInfo(lead.clinicId));
   if (!info) return null;
   const settings = opts.settings ?? (await loadTextingSettings());
-  const body = appointmentText(kind, info, apptAt, { templates: settings.desk.templates, firstName: lead.firstName });
+  const out = deskTextToSend(kind, settings.desk.templates, deskTextValues(info, apptAt, lead.firstName));
+  if (out.fellBack) await fellBack(kind, lead);
+  const body = out.text;
   return queueText(
     { phone: lead.phone, kind, body, clinicId: lead.clinicId, leadId: lead.id, refAt: apptAt, sentById: opts.sentById ?? null },
     { settings },
   );
+}
+
+/** A saved wording broke a rule once filled in, so the default went instead. */
+async function fellBack(kind: string, lead: { id: string; clinicId: string }) {
+  await logAudit({ actorRole: "SYSTEM", clinicId: lead.clinicId, action: "desk_texts.fallback", targetType: "Lead", targetId: lead.id, metadata: { kind } });
 }
 
 /** How long before the same status text can go to the same person again. */
@@ -78,17 +85,24 @@ export async function queueStatusText(
 ): Promise<SendResult | null> {
   const gap = STATUS_TEXT_GAP_MS[kind];
   if (gap) {
+    // Per person (their number), whichever lead the text was for.
     const since = new Date((opts.now ?? textingNow()).getTime() - gap);
+    const phone = (normalizePhone(lead.phone) ?? lead.phone).slice(-10);
     const recent = await prisma.smsMessage.count({
-      where: { leadId: lead.id, direction: "out", kind, status: { notIn: ["skipped", "failed"] }, createdAt: { gte: since } },
+      where: { phone, direction: "out", kind, status: { notIn: ["skipped", "failed"] }, createdAt: { gte: since } },
     });
-    if (recent > 0) return null;
+    if (recent > 0) {
+      await logAudit({ actorRole: "SYSTEM", clinicId: lead.clinicId, action: "sms.status_text_held", targetType: "Lead", targetId: lead.id, metadata: { kind, why: "sent_recently" } });
+      return null;
+    }
   }
   const info = await clinicTextInfo(lead.clinicId);
   if (!info) return null;
-  const body = renderDeskText(opts.settings.desk.templates[kind], deskTextValues(info, at, lead.firstName));
+  const out = deskTextToSend(kind, opts.settings.desk.templates, deskTextValues(info, at, lead.firstName));
+  if (out.fellBack) await fellBack(kind, lead);
+  // A call back's text is about that time: it's dropped if the time changes before it goes.
   return queueText(
-    { phone: lead.phone, kind, body, clinicId: lead.clinicId, leadId: lead.id, refAt: null, sentById: opts.sentById ?? null },
+    { phone: lead.phone, kind, body: out.text, clinicId: lead.clinicId, leadId: lead.id, refAt: kind === "status_callback" ? at : null, sentById: opts.sentById ?? null },
     { settings: opts.settings },
   );
 }
@@ -118,6 +132,9 @@ export async function deskConsent(input: { clinicId: string; leadId: string; sta
   });
 }
 
+/** Where a lead is after a no answer that still wants them back (not booked, lost or do-not-call). */
+export const NO_ANSWER_STAGES = new Set(["cycle", "nurture", "resched"]);
+
 /** Results that can send a text (the rest skip the lookups). */
 const TEXTING_OUTCOMES = new Set(["book", "resch", "cancel", "cna", "cb", "na", "vm", "ni"]);
 
@@ -135,6 +152,10 @@ export async function textsAfterOutcome(input: {
   textsOk?: boolean;
   apptBefore: Date | null;
   apptAfter: Date | null;
+  /** The reason picked (Not interested, Cancelled, Not qualified), or null. */
+  reason?: string | null;
+  /** A double-dial's first voicemail: the agent dials again, so no text yet. */
+  redialNext?: boolean;
 }): Promise<{ append?: string; replace?: string }> {
   const out: { append?: string; replace?: string } = {};
   if (input.textsOk) {
@@ -154,9 +175,15 @@ export async function textsAfterOutcome(input: {
     else if (input.outcome === "cancel" && input.apptBefore) await queueApptText("appt_cancelled", lead, input.apptBefore, opts);
     else if (input.outcome === "cb" && lead.stage === "nurture" && lead.callbackAt) await queueStatusText("status_callback", lead, lead.callbackAt, opts);
     // A double-dial's first voicemail keeps the lead open: text after the result that moves on.
-    else if ((input.outcome === "na" || input.outcome === "vm") && (lead.stage === "cycle" || lead.stage === "nurture" || lead.stage === "resched"))
+    // A double-dial's first voicemail keeps the lead open for the second dial: no text yet.
+    else if ((input.outcome === "na" || input.outcome === "vm") && !input.redialNext && NO_ANSWER_STAGES.has(lead.stage))
       await queueStatusText("status_noanswer", lead, null, opts);
-    else if (input.outcome === "ni" && lead.stage === "lost") await queueStatusText("status_notinterested", lead, null, opts);
+    else if (input.outcome === "ni" && lead.stage === "lost") {
+      // "Didn't ask to be contacted" and the like: never a follow-up offer.
+      if (noFollowUpText(input.reason)) {
+        await logAudit({ actorRole: "SYSTEM", clinicId: lead.clinicId, action: "sms.status_text_held", targetType: "Lead", targetId: lead.id, metadata: { kind: "status_notinterested", why: "reason_no_follow_up" } });
+      } else await queueStatusText("status_notinterested", lead, null, opts);
+    }
     else if (input.outcome === "cna" && input.touch === "d0" && lead.needsTextDay && lead.apptAt) {
       if (await textMissed(lead, input.userId)) {
         out.replace = "Not reached on the day. They agreed to texts, so we texted them instead of the front desk.";

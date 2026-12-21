@@ -175,8 +175,16 @@ export async function billingRunTexts(results: BillingRunResult[], now: Date = n
 /** The card-declined text for one declined payment-plan installment (once per item). */
 export async function failedInstallmentText(input: { scheduleId: string; itemId: string; amountCents: number; texting: TextingSettings }): Promise<FlowTextResult | null> {
   return safely("failed installment text", async () => {
-    const plan = await prisma.paymentSchedule.findUnique({ where: { id: input.scheduleId }, select: { id: true, customerId: true, clinicId: true, status: true } });
-    if (!plan || plan.status !== "active") return null;
+    const plan = await prisma.paymentSchedule.findUnique({ where: { id: input.scheduleId }, select: { id: true, customerId: true, clinicId: true, status: true, paymentsJson: true } });
+    // A declined last installment can leave the plan "completed": the item says it failed.
+    const failedItem = (() => {
+      try {
+        return (JSON.parse(plan?.paymentsJson ?? "[]") as { id?: unknown; status?: unknown }[]).some((x) => String(x.id) === input.itemId && x.status === "failed");
+      } catch {
+        return false;
+      }
+    })();
+    if (!plan || !(plan.status === "active" || (plan.status === "completed" && failedItem))) return null;
     const customer = await prisma.customer.findUnique({ where: { id: plan.customerId }, select: { firstName: true, phone: true, clinicId: true } });
     const clinicId = plan.clinicId ?? customer?.clinicId;
     if (!customer || !clinicId) return null;
@@ -307,7 +315,7 @@ export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = 
  * next scheduled retry uses it; nothing is charged now. Card requests for
  * this patient stop. Never throws.
  */
-export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null }) {
+export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null; paymentScheduleId?: string | null }) {
   return safely("after card saved", async () => {
     const subs = await prisma.subscription.findMany({
       where: { customerId: input.customerId, status: "active", processor: "fortis" },
@@ -332,8 +340,8 @@ export async function afterCardSaved(input: { customerId: string; paymentMethodI
         metadata: { oldPaymentMethodId: s.paymentMethodId, newPaymentMethodId: input.paymentMethodId, declinesInARow: s.consecutiveFailures ?? 0 },
       });
     }
-    // Payment plans the same way: a plan with a declined installment, or no
-    // usable card, takes the new card for its later installments.
+    // Payment plans: the plan the link was sent for (a declined installment),
+    // or a plan with no usable card, takes the new card for its later installments.
     const plans = await prisma.paymentSchedule.findMany({
       where: { customerId: input.customerId, status: "active", processor: "fortis" },
       select: { id: true, paymentMethodId: true, paymentsJson: true },
@@ -345,7 +353,7 @@ export async function afterCardSaved(input: { customerId: string; paymentMethodI
         : null;
       const usable = !!card?.isActive && !!card.fortisAccountVaultId;
       const declined = /"status"\s*:\s*"failed"/.test(p.paymentsJson ?? "");
-      if (!declined && usable) continue;
+      if (p.id !== input.paymentScheduleId && usable) continue;
       await prisma.paymentSchedule.update({ where: { id: p.id }, data: { paymentMethodId: input.paymentMethodId } });
       switched++;
       await logAudit({

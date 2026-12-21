@@ -179,6 +179,18 @@ async function decide(row: SmsMessage, settings: TextingSettings, now: Date, ctx
   if (purpose === "billing" && !settings.accountTextsEnabled) return { skip: "account_texts_off" };
 
   if (APPT_KINDS.has(kind) && row.refAt && row.refAt <= now) return { skip: "appointment_passed" };
+  // Status texts held a while (quiet hours) go only while the lead is still where the text assumes.
+  if (row.kind.startsWith("status_") && row.leadId) {
+    const lead = await prisma.lead.findUnique({ where: { id: row.leadId }, select: { stage: true, callbackAt: true } });
+    const still =
+      !!lead &&
+      (row.kind === "status_callback"
+        ? lead.stage === "nurture" && !!row.refAt && lead.callbackAt?.getTime() === row.refAt.getTime() && row.refAt > now
+        : row.kind === "status_noanswer"
+          ? ["cycle", "nurture", "resched"].includes(lead.stage)
+          : lead.stage === "lost");
+    if (!still) return { skip: "status_changed" };
+  }
   if (BOOKED_KINDS.has(kind) && row.leadId) {
     const lead = await prisma.lead.findUnique({ where: { id: row.leadId }, select: { stage: true, apptAt: true } });
     if (!lead || lead.stage !== "booked" || lead.apptAt?.getTime() !== row.refAt?.getTime()) return { skip: "appointment_changed" };
