@@ -46,7 +46,7 @@ export async function loadPeople(): Promise<Person[]> {
   const [users, implementors, memberships, flash] = await Promise.all([
     prisma.user.findMany({
       where: { isActive: true, name: { not: null } },
-      select: { id: true, name: true, role: true, clinicId: true, implementorId: true },
+      select: { id: true, name: true, role: true, clinicId: true, implementorId: true, email: true },
       orderBy: { name: "asc" },
     }),
     prisma.implementor.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
@@ -61,8 +61,10 @@ export async function loadPeople(): Promise<Person[]> {
     if (role === "BILLING_DEPT") return [];
     return [...(u.clinicId ? [u.clinicId] : []), ...(extra.get(u.id) ?? [])];
   };
-  const linked = new Set(users.map((u) => u.implementorId).filter((x): x is string => !!x));
-  const people: Person[] = users
+  // A flash link's sign-in-less login isn't a person on the sheet: its implementor is (any clinic).
+  const real = users.filter((u) => !u.email.endsWith("@revosportal.invalid"));
+  const linked = new Set(real.map((u) => u.implementorId).filter((x): x is string => !!x));
+  const people: Person[] = real
     .filter((u) => (u.name ?? "").trim())
     .map((u) => ({ key: `u:${u.id}`, name: (u.name ?? "").trim(), userId: u.id, implementorId: u.implementorId, clinicIds: clinicsOf(u) }));
   for (const i of implementors) {
@@ -266,6 +268,8 @@ export type ScheduleImportResult = {
   lines: number;
   created: number;
   already: number;
+  /** Lines skipped because an implementor's day was set by hand (their calendar wins). */
+  handSet: number;
   byKind: Record<ShiftKind, number>;
   /** Names matched to people, with how many lines each. */
   matched: { name: string; lines: number }[];
@@ -307,18 +311,29 @@ export async function importSchedule(input: ScheduleImportInput, actor: Actor): 
     parsed.firstDay && parsed.lastDay
       ? await prisma.teamShift.findMany({
           where: { day: { gte: parsed.firstDay, lte: parsed.lastDay } },
-          select: { day: true, kind: true, clinicId: true, userId: true, implementorId: true, label: true },
+          select: { day: true, kind: true, clinicId: true, userId: true, implementorId: true, label: true, importId: true },
         })
       : [];
   const have = new Set(existing.map(shiftKey));
-  const fresh = parsed.shifts.filter((s) => !have.has(shiftKey(s)));
+  // An implementor's days set by hand (their calendar, or the editor) win over the sheet for them.
+  const manual = new Set(
+    existing
+      .filter((e) => !e.importId && !!e.implementorId && (e.kind === "on_site" || e.kind === "remote" || e.kind === "out"))
+      .flatMap((e) => [e.userId ? `${e.day}|u:${e.userId}` : null, e.implementorId ? `${e.day}|i:${e.implementorId}` : null].filter((x): x is string => !!x)),
+  );
+  const setByHand = (s: (typeof parsed.shifts)[number]) =>
+    (s.kind === "on_site" || s.kind === "remote" || s.kind === "out") &&
+    ((s.userId && manual.has(`${s.day}|u:${s.userId}`)) || (s.implementorId && manual.has(`${s.day}|i:${s.implementorId}`)));
+  const handSet = parsed.shifts.filter((s) => !have.has(shiftKey(s)) && setByHand(s)).length;
+  const fresh = parsed.shifts.filter((s) => !have.has(shiftKey(s)) && !setByHand(s));
   const sum = summarize(parsed.shifts, parsed.problems);
   const result: ScheduleImportResult = {
     importId: null,
     days: { first: parsed.firstDay, last: parsed.lastDay },
     lines: parsed.shifts.length,
     created: fresh.length,
-    already: parsed.shifts.length - fresh.length,
+    already: parsed.shifts.length - fresh.length - handSet,
+    handSet,
     ...sum,
     problems: parsed.problems.slice(0, 300),
   };

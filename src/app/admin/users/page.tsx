@@ -19,6 +19,8 @@ export default async function AdminUsersPage() {
   const session = await requireSuperAdmin();
   const [users, clinics, implementors] = await Promise.all([
     prisma.user.findMany({
+      // A flash link's sign-in-less login isn't someone to manage here (Admin → Implementors).
+      where: { NOT: { email: { endsWith: "@revosportal.invalid" } } },
       orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
       select: {
         id: true,

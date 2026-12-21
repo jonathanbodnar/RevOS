@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { logPageView } from "@/lib/page-view";
-import { flashClinics, requireFlashPage } from "@/lib/flash/access";
+import { flashAccessVia, flashClinics, requireFlashPage } from "@/lib/flash/access";
 import { loadFlashDay } from "@/lib/flash/server";
 import { clinicCalendar, dayAllowed } from "@/lib/flash/route-helpers";
 import { FLASH_METHOD_LABEL, FLASH_STATUS_LABEL, isFlashMethod, isFlashStatus } from "@/lib/flash/report";
@@ -28,7 +28,8 @@ export default async function FlashPrintPage({ searchParams }: { searchParams: P
   const clinic = clinics.find((c) => c.id === sp.clinic) ?? (clinics.length === 1 ? clinics[0] : null);
   if (!clinic) notFound();
   const cal = await clinicCalendar(clinic.id, new Date());
-  const day = typeof sp.day === "string" && dayAllowed(sp.day, cal.today, session.user.originalRole) ? sp.day : cal.today;
+  const via = await flashAccessVia(session.user.id, session.user.originalRole, clinic.id);
+  const day = typeof sp.day === "string" && dayAllowed(sp.day, cal.today, session.user.originalRole, via) ? sp.day : cal.today;
   const [data, duty] = await Promise.all([loadFlashDay({ clinicId: clinic.id, userId: user.id, day, tz: cal.tz }), onDutyAt(clinic.id, day)]);
   await logPageView(session, "ui.flash_print.view", { targetType: "Clinic", targetId: clinic.id, clinicId: clinic.id }, {
     day,

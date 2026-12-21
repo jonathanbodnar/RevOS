@@ -18,10 +18,13 @@ export function earliestDay(today: Day, role: string): Day | null {
   return role === "SUPER_ADMIN" ? null : addDays(today, -FLASH_PAST_DAYS);
 }
 
-/** A day this person may fill in: not in the future, not too far back. */
-export function dayAllowed(day: Day, today: Day, role: string): boolean {
+/** A clinic reached only by being assigned there (not given) opens this many days back. */
+export const ASSIGNED_PAST_DAYS = 7;
+
+/** A day this person may fill in: not in the future, not too far back (a week for an assigned-only clinic). */
+export function dayAllowed(day: Day, today: Day, role: string, via: "all" | "access" | "assigned" = "access"): boolean {
   if (!DAY_RE.test(day) || day > today) return false;
-  const min = earliestDay(today, role);
+  const min = via === "assigned" ? addDays(today, -ASSIGNED_PAST_DAYS) : earliestDay(today, role);
   return !min || day >= min;
 }
 
