@@ -6,6 +6,8 @@
  * the report are rebuilt from.
  */
 import type { Prisma } from "@prisma/client";
+import { plainText } from "../texting/messages";
+import { REASON_OUTCOMES, reasonsFor, resolveDeskTexts, type ReasonOutcome } from "../texting/desk-texts";
 import { prisma } from "../prisma";
 import { decryptField, encryptField } from "../encryption";
 import { normalizePhone } from "../phone";
@@ -262,13 +264,19 @@ export async function buildDesk(input: {
 
   const detail = current ? await leadDetail(clinicId, current.leadId, now) : null;
   if (current && !detail) current = null;
-  // The clinic's call script (Admin → Flows → clinic settings), if it has one.
-  const flowSettings = await prisma.clinicFlowSettings.findUnique({ where: { clinicId }, select: { callScript: true } });
+  // The clinic's call script (Admin → Flows → clinic settings), if it has one,
+  // and the reasons the desk offers after Not qualified, Not interested and Cancelled.
+  const [flowSettings, texting] = await Promise.all([
+    prisma.clinicFlowSettings.findUnique({ where: { clinicId }, select: { callScript: true } }),
+    prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { statusReasonsJson: true } }),
+  ]);
+  const saved = resolveDeskTexts(texting).reasons;
 
   return {
     day,
     rules,
     script: flowSettings?.callScript?.trim() || null,
+    reasons: Object.fromEntries(REASON_OUTCOMES.map((o) => [o, reasonsFor(o, saved)])) as Record<ReasonOutcome, string[]>,
     plan: stripPlan(plan),
     leads: summaries,
     current,
@@ -315,6 +323,7 @@ function activityRows(drafts: ActivityDraft[], base: { leadId: string; clinicId:
     outcome: a.outcome,
     touch: a.touch ?? null,
     scheduledAt: a.scheduledAt ?? null,
+    reason: a.reason ?? null,
     note: a.note ? encryptField(a.note) : null,
     callId: base.callId ?? null,
   }));
@@ -330,6 +339,13 @@ export async function logOutcome(input: OutcomeInput) {
   if (!lead) return { ok: false as const, status: 404, error: "Lead not found" };
   const scheduledAt = input.scheduledLocal ? zonedTimeToUtc(input.scheduledLocal, rules.timezone) : null;
   if (input.scheduledLocal && !scheduledAt) return { ok: false as const, status: 400, error: "That date and time isn't valid." };
+  // Not interested and Cancelled: only a reason from the saved lists is kept
+  // (a list changed since the desk loaded reads as skipped). Others as sent.
+  let reason = input.reason ?? null;
+  if (reason && (input.outcome === "ni" || input.outcome === "cancel")) {
+    const lists = resolveDeskTexts(await prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { statusReasonsJson: true } })).reasons;
+    if (!lists[input.outcome].includes(reason)) reason = null;
+  } else if (reason) reason = plainText(reason).slice(0, 60) || null;
   const res = applyOutcome({
     lead,
     kind: input.kind,
@@ -337,7 +353,7 @@ export async function logOutcome(input: OutcomeInput) {
     outcome: input.outcome,
     scheduledAt,
     note: input.note,
-    reason: input.reason,
+    reason,
     redial: input.redial,
     day,
     now: input.now,
@@ -358,7 +374,7 @@ export async function logOutcome(input: OutcomeInput) {
   await prisma.$transaction(ops);
   // The appointment before and after, for the texts this result sends.
   const apptAfter = res.patch.apptAt !== undefined ? res.patch.apptAt : lead.apptAt;
-  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext, apptBefore: lead.apptAt, apptAfter };
+  return { ok: true as const, message: res.message, advance: res.advance, redialNext: res.redialNext, apptBefore: lead.apptAt, apptAfter, reason: res.activities[0]?.reason ?? null };
 }
 
 export type MarkInput =

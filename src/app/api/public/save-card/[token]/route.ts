@@ -10,6 +10,7 @@ import { clientIp } from "@/lib/rate-limit";
 import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
 import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
 import { afterCardSaved } from "@/lib/flows/billing-texts";
+import { linkPlanIds } from "@/lib/flows/send";
 import { afterResponse, safely } from "@/lib/flows/send";
 
 const Body = z.object({
@@ -84,7 +85,14 @@ export async function POST(
     });
     // A renewal being retried after a decline moves to this card (the next
     // retry uses it; nothing is charged now), and card requests stop.
-    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId });
+    const linkFor = (() => {
+      try {
+        return linkPlanIds(JSON.parse(sess.metadataJson ?? "{}"));
+      } catch {
+        return [];
+      }
+    })();
+    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleIds: linkFor });
     const textPhone = customer.phone ? usMobile(customer.phone) : null;
     if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
       const consent = await safely("save-card text consent", () =>

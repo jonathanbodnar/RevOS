@@ -11,7 +11,10 @@
  *   - Card declined: after a renewal is declined, once per period (key
  *     failed_card:<subscription>:<due day>), with a save-card link; the card
  *     saved through it is put on the plan, so the next retry uses it
- *     (afterCardSaved).
+ *     (afterCardSaved). The same for a declined payment-plan installment
+ *     (key failed_card:schedule:<plan>:<item>): the card saved goes on the
+ *     plan for its later installments; the declined one stays with staff
+ *     (installments aren't retried).
  *
  * Hooks never throw and never change what was charged: they run after the
  * payment is saved, and only read billing's records.
@@ -154,8 +157,11 @@ export async function billingRunTexts(results: BillingRunResult[], now: Date = n
       });
       if (res?.receipt?.status === "sent" || res?.receipt?.status === "queued") counts.receipts++;
       else counts.skipped++;
-    } else if (r.outcome === "declined" && r.kind === "subscription") {
-      const res = await failedCardText({ subscriptionId: r.targetId, periodKey: r.periodKey, texting });
+    } else if (r.outcome === "declined") {
+      const res =
+        r.kind === "subscription"
+          ? await failedCardText({ subscriptionId: r.targetId, periodKey: r.periodKey, texting })
+          : await failedInstallmentText({ scheduleId: r.targetId, itemId: r.periodKey, amountCents: r.amountCents, texting });
       if (res?.status === "sent" || res?.status === "queued") counts.failedCard++;
       else counts.skipped++;
     }
@@ -164,6 +170,45 @@ export async function billingRunTexts(results: BillingRunResult[], now: Date = n
     await logAudit({ actorRole: "CRON", action: "flow.billing_texts", targetType: "Billing", targetId: "ALL", metadata: counts });
   }
   return { ...counts, texting: "on" as const };
+}
+
+/** The card-declined text for one declined payment-plan installment (once per item). */
+export async function failedInstallmentText(input: { scheduleId: string; itemId: string; amountCents: number; texting: TextingSettings }): Promise<FlowTextResult | null> {
+  return safely("failed installment text", async () => {
+    const plan = await prisma.paymentSchedule.findUnique({ where: { id: input.scheduleId }, select: { id: true, customerId: true, clinicId: true, status: true, paymentsJson: true } });
+    // A declined last installment can leave the plan "completed": the item says it failed.
+    const failedItem = (() => {
+      try {
+        return (JSON.parse(plan?.paymentsJson ?? "[]") as { id?: unknown; status?: unknown }[]).some((x) => String(x.id) === input.itemId && x.status === "failed");
+      } catch {
+        return false;
+      }
+    })();
+    if (!plan || !(plan.status === "active" || (plan.status === "completed" && failedItem))) return null;
+    const customer = await prisma.customer.findUnique({ where: { id: plan.customerId }, select: { firstName: true, phone: true, clinicId: true } });
+    const clinicId = plan.clinicId ?? customer?.clinicId;
+    if (!customer || !clinicId) return null;
+    const [info, settings] = await Promise.all([clinicTextInfo(clinicId), flowSettingsCache()(clinicId)]);
+    if (!info || isPaused(settings, "failed_card")) return null;
+    const link = await saveCardLinkFor({ customerId: plan.customerId, clinicId, flow: "failed_card", paymentScheduleId: plan.id });
+    if (!link) return { status: "skipped", reason: "no_https_app_url" };
+    return sendFlowText({
+      flow: "failed_card",
+      key: `failed_card:schedule:${plan.id}:${input.itemId}`,
+      clinicId,
+      customerId: plan.customerId,
+      phone: customer.phone,
+      kind: "failed_card",
+      texting: input.texting,
+      body: renderTemplate(settings.templates.failed_card, {
+        firstName: customer.firstName ?? "",
+        clinic: info.name,
+        amount: money(input.amountCents),
+        link,
+        supportPhone: supportPhone(),
+      }),
+    });
+  });
 }
 
 /** The card-declined text for one declined renewal period (once per period). */
@@ -270,7 +315,7 @@ export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = 
  * next scheduled retry uses it; nothing is charged now. Card requests for
  * this patient stop. Never throws.
  */
-export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null }) {
+export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null; paymentScheduleIds?: string[] }) {
   return safely("after card saved", async () => {
     const subs = await prisma.subscription.findMany({
       where: { customerId: input.customerId, status: "active", processor: "fortis" },
@@ -293,6 +338,31 @@ export async function afterCardSaved(input: { customerId: string; paymentMethodI
         targetType: "Subscription",
         targetId: s.id,
         metadata: { oldPaymentMethodId: s.paymentMethodId, newPaymentMethodId: input.paymentMethodId, declinesInARow: s.consecutiveFailures ?? 0 },
+      });
+    }
+    // Payment plans: the plan the link was sent for (a declined installment),
+    // or a plan with no usable card, takes the new card for its later installments.
+    const plans = await prisma.paymentSchedule.findMany({
+      where: { customerId: input.customerId, status: "active", processor: "fortis" },
+      select: { id: true, paymentMethodId: true, paymentsJson: true },
+    });
+    for (const p of plans) {
+      if (p.paymentMethodId === input.paymentMethodId) continue;
+      const card = p.paymentMethodId
+        ? await prisma.paymentMethod.findUnique({ where: { id: p.paymentMethodId }, select: { isActive: true, fortisAccountVaultId: true } })
+        : null;
+      const usable = !!card?.isActive && !!card.fortisAccountVaultId;
+      const declined = /"status"\s*:\s*"failed"/.test(p.paymentsJson ?? "");
+      if (!(input.paymentScheduleIds ?? []).includes(p.id) && usable) continue;
+      await prisma.paymentSchedule.update({ where: { id: p.id }, data: { paymentMethodId: input.paymentMethodId } });
+      switched++;
+      await logAudit({
+        actorRole: "CUSTOMER",
+        clinicId: input.clinicId,
+        action: "payment_schedule.card_from_link",
+        targetType: "PaymentSchedule",
+        targetId: p.id,
+        metadata: { oldPaymentMethodId: p.paymentMethodId, newPaymentMethodId: input.paymentMethodId, hadDeclined: declined },
       });
     }
     const stopped = await prisma.flowEnrollment.updateMany({

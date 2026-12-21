@@ -130,15 +130,33 @@ export async function saveCardLinkFor(input: {
   clinicId: string | null;
   flow: "failed_card" | "card_request";
   subscriptionId?: string | null;
+  paymentScheduleId?: string | null;
 }): Promise<string | null> {
   const origin = linkOrigin();
   if (!origin) return null;
   const open = await prisma.checkoutSession.findFirst({
     where: { customerId: input.customerId, mode: "save_card", status: "open", url: { startsWith: `${origin}/pay/save-card/` } },
     orderBy: { createdAt: "desc" },
-    select: { url: true },
+    select: { id: true, url: true, metadataJson: true },
   });
-  if (open) return open.url;
+  if (open) {
+    // The link they already have now also stands for this plan, so a card
+    // saved through it goes on the plan (afterCardSaved).
+    if (input.paymentScheduleId) {
+      let meta: Record<string, unknown> = {};
+      try {
+        meta = JSON.parse(open.metadataJson ?? "{}") as Record<string, unknown>;
+      } catch {
+        meta = {};
+      }
+      const ids = new Set(linkPlanIds(meta));
+      if (!ids.has(input.paymentScheduleId)) {
+        ids.add(input.paymentScheduleId);
+        await prisma.checkoutSession.update({ where: { id: open.id }, data: { metadataJson: JSON.stringify({ ...meta, paymentScheduleIds: [...ids] }) } });
+      }
+    }
+    return open.url;
+  }
   const token = randomBytes(24).toString("hex");
   const url = `${origin}/pay/save-card/${token}`;
   const sess = await prisma.checkoutSession.create({
@@ -156,6 +174,7 @@ export async function saveCardLinkFor(input: {
         customerId: input.customerId,
         flow: input.flow,
         ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}),
+        ...(input.paymentScheduleId ? { paymentScheduleIds: [input.paymentScheduleId] } : {}),
       }),
     },
   });
@@ -168,6 +187,13 @@ export async function saveCardLinkFor(input: {
     metadata: { flow: input.flow, customerId: input.customerId },
   });
   return url;
+}
+
+/** The payment plans a save-card link was sent for (declined installments). */
+export function linkPlanIds(meta: { paymentScheduleIds?: unknown; paymentScheduleId?: unknown }): string[] {
+  const out = Array.isArray(meta.paymentScheduleIds) ? meta.paymentScheduleIds.filter((x): x is string => typeof x === "string") : [];
+  if (typeof meta.paymentScheduleId === "string") out.push(meta.paymentScheduleId);
+  return Array.from(new Set(out));
 }
 
 /** Never let a flow break the request or run that triggered it. */

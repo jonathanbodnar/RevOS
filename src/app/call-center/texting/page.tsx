@@ -10,6 +10,7 @@ import { textingPageData } from "@/lib/texting/admin";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { SKIP_LABEL, type SkipReason } from "@/lib/texting/schedule";
 import { TextingClient } from "./texting-client";
+import { StatusTextsClient } from "./status-texts-client";
 
 export const dynamic = "force-dynamic";
 
@@ -30,10 +31,13 @@ export default async function TextingPage() {
       accountTextsEnabled: d.settings.accountTextsEnabled,
       outbound: d.outbound.length,
       inbound: d.inbound.length,
+      statusTextsOn: Object.entries(d.settings.desk.statusOn).filter(([, on]) => on).map(([o]) => o),
+      deskTextsChanged: Object.keys(d.settings.desk.custom).length,
     },
   });
   const at = (iso: string | null) => (iso ? formatDateTime(iso, TEAM_TIMEZONE) : "");
   return (
+    <>
     <TextingClient
       settings={{
         smsEnabled: d.settings.smsEnabled,
@@ -64,5 +68,9 @@ export default async function TextingPage() {
       }))}
       inbound={d.inbound.map((m) => ({ id: m.id, at: at(m.createdAt), phone: formatPhone(m.phone), text: m.text }))}
     />
+    <div className="mt-6">
+      <StatusTextsClient initial={d.settings.desk} />
+    </div>
+    </>
   );
 }
