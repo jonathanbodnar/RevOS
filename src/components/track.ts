@@ -43,6 +43,8 @@ export type AppEvent =
   | "ui.admin_flows.fee"
   | "ui.admin_flows.section"
   | "ui.admin_flows.error"
+  | "ui.admin_flows.all_clinics_text_open"
+  | "ui.admin_flows.dismiss"
   | "ui.admin_flow_settings.save"
   | "ui.admin_flow_settings.reset"
   | "ui.admin_flow_settings.preview"

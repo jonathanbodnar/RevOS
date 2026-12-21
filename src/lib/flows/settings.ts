@@ -27,7 +27,7 @@ export const FLOW_HELP: Record<FlowKey, string> = {
   welcome: "Once per patient, at their first payment or plan: Premier Wellness introduces itself as the clinic's billing partner.",
   receipt: "After each payment RevOS takes (renewals, installments, charges and pay links).",
   precharge: "A few days before each renewal RevOS bills, with the amount and the card.",
-  failed_card: "After a renewal is declined, with a link to update the card. The next retry uses the new card.",
+  failed_card: "After a renewal or a plan installment is declined, with a link to update the card. A renewal's next retry uses the new card; a plan's later installments do.",
   card_request: "A sold patient with no card on file gets a link to add one, on a schedule, until a card arrives.",
   noshow_fee: "A no-show or late cancel on the desk creates a fee. Nothing is charged until a super admin approves it.",
   winback: "After a patient's last plan ends: back on the call desk, plus an offer text if they agreed to offers.",
@@ -68,6 +68,8 @@ export type FlowSettings = typeof FLOW_DEFAULTS & {
   templates: Record<TemplateKey, string>;
   /** Only the templates the clinic changed. */
   customTemplates: Partial<Record<TemplateKey, string>>;
+  /** What a clinic without its own wording sends: every clinic's wording (Admin → Flows), else the built-in one. */
+  baseTemplates: Record<TemplateKey, string>;
   callScript: string | null;
 };
 
@@ -83,9 +85,14 @@ export function parseTemplates(json: string | null | undefined): Partial<Record<
   }
 }
 
-/** A clinic's settings with the defaults filled in. */
-export function resolveFlowSettings(row: Partial<FlowSettingsRow> | null | undefined): FlowSettings {
+/**
+ * A clinic's settings with the defaults filled in. Templates: the clinic's
+ * own, else the wording saved for every clinic (`allClinicsJson`,
+ * CallCenterSettings.flowTemplatesJson), else the built-in default.
+ */
+export function resolveFlowSettings(row: Partial<FlowSettingsRow> | null | undefined, allClinicsJson?: string | null): FlowSettings {
   const custom = parseTemplates(row?.templatesJson);
+  const baseTemplates = { ...DEFAULT_TEMPLATES, ...parseTemplates(allClinicsJson) };
   const days = (row?.cardRequestDays ?? []).filter((d) => Number.isInteger(d) && d >= 0);
   return {
     preChargeDays: row?.preChargeDays ?? FLOW_DEFAULTS.preChargeDays,
@@ -99,8 +106,9 @@ export function resolveFlowSettings(row: Partial<FlowSettingsRow> | null | undef
     reminderMinute: row?.reminderMinute ?? FLOW_DEFAULTS.reminderMinute,
     dayOfMinute: row?.dayOfMinute ?? FLOW_DEFAULTS.dayOfMinute,
     paused: (row?.pausedFlows ?? []).filter(isFlowKey),
-    templates: { ...DEFAULT_TEMPLATES, ...custom },
+    templates: { ...baseTemplates, ...custom },
     customTemplates: custom,
+    baseTemplates,
     callScript: row?.callScript?.trim() || null,
   };
 }

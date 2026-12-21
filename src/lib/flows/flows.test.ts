@@ -694,3 +694,47 @@ test("win-back enrolment stops when the run is out of time, and says there's mor
   const r = await runWinBack(clock, () => true);
   assert.deepEqual([r.enrolled, r.more], [0, true]);
 });
+
+test("a declined plan installment gets the card-declined text once, and the card saved goes on that plan", async () => {
+  consent({ billing: true });
+  db.tables.paymentMethod.push({ id: "pm-old", customerId: "cust-1", isActive: true, fortisAccountVaultId: "v-old" }, { id: "pm-new", customerId: "cust-1", isActive: true, fortisAccountVaultId: "v-new" });
+  db.tables.paymentSchedule.push(
+    {
+      id: "plan-1",
+      customerId: "cust-1",
+      clinicId: "clinic-a",
+      status: "active",
+      processor: "fortis",
+      paymentMethodId: "pm-old",
+      paymentsJson: JSON.stringify([{ id: "it-1", amount: 51989, date: "2026-12-08", status: "failed" }, { id: "it-2", amount: 51989, date: "2027-01-08", status: "pending" }]),
+    },
+    { id: "plan-fine", customerId: "cust-1", clinicId: "clinic-a", status: "active", processor: "fortis", paymentMethodId: "pm-old", paymentsJson: JSON.stringify([{ id: "x", amount: 100, date: "2027-01-01", status: "pending" }]) },
+  );
+  const declined = [{ kind: "installment" as const, targetId: "plan-1", periodKey: "it-1", amountCents: 51989, outcome: "declined" }];
+  assert.equal((await billingRunTexts(declined, clock)).failedCard, 1);
+  assert.match(sent.at(-1)!.text, /plan payment of \$519\.89 didn't go through\. Please update your card here: https:\/\/revosportal\.test\/pay\/save-card\//);
+  assert.equal((await billingRunTexts(declined, clock)).failedCard, 0, "once per installment");
+  assert.equal(JSON.parse(String(db.tables.checkoutSession[0].metadataJson)).paymentScheduleId, "plan-1");
+  await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a" });
+  assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-1")!.paymentMethodId, "pm-new");
+  assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-fine")!.paymentMethodId, "pm-old");
+  assert.ok(db.tables.auditLog.some((a) => a.action === "payment_schedule.card_from_link"));
+});
+
+test("the wording saved for every clinic is sent where a clinic has none; a clinic's own still wins", async () => {
+  consent({ billing: true });
+  db.tables.callCenterSettings[0].flowTemplatesJson = JSON.stringify({
+    failed_card: "Premier Wellness: {{firstName}}, your {{amount}} payment for {{clinic}} was declined. Update it: {{link}} Reply STOP to opt out.",
+  });
+  db.tables.subscription.push({ id: "sub-1", customerId: "cust-1", clinicId: "clinic-a", amountCents: 26014, status: "active", processor: "fortis" });
+  await billingRunTexts([{ kind: "subscription", targetId: "sub-1", periodKey: "2027-01-08", amountCents: 26014, outcome: "declined" }], clock);
+  assert.match(sent.at(-1)!.text, /^Premier Wellness: Pat, your \$260\.14 payment for Oak Clinic was declined\. Update it: https:/);
+  db.tables.clinicFlowSettings.push({
+    clinicId: "clinic-a",
+    pausedFlows: [],
+    cardRequestDays: [],
+    templatesJson: JSON.stringify({ failed_card: "Premier Wellness: Oak says hi {{firstName}}, card update: {{link}} Reply STOP to opt out." }),
+  });
+  await billingRunTexts([{ kind: "subscription", targetId: "sub-1", periodKey: "2027-02-08", amountCents: 26014, outcome: "declined" }], clock);
+  assert.match(sent.at(-1)!.text, /^Premier Wellness: Oak says hi Pat, card update: https:/);
+});

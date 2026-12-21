@@ -1012,6 +1012,10 @@ model LeadActivity {
   touch       String?
   /// Callback or appointment time this entry set.
   scheduledAt DateTime?
+  /// Why: not qualified (NQ_REASONS), not interested and cancelled (the
+  /// Texting page's lists), call back ("Call back" / "Not a good time").
+  /// Null when the caller skipped it.
+  reason      String?
   /// Encrypted.
   note        String?
   callId      String?
@@ -1179,6 +1183,15 @@ model CallCenterSettings {
   telnyxMessagingProfileId     String?
   /// The HELP reply; null = the default from src/lib/sms-program.ts.
   smsHelpText                  String?
+  /// The desk's texts, one wording for every clinic (src/lib/texting/desk-texts.ts):
+  /// saved templates by key ({} = all default), which desk statuses send a
+  /// text ({book: true, …}), and the reasons the desk offers ({ni: […], cancel: […]}).
+  deskTemplatesJson            String?
+  statusTextsJson              String?
+  statusReasonsJson            String?
+  /// The flows' texts for every clinic (src/lib/flows/templates.ts), by key;
+  /// a clinic's own wording (ClinicFlowSettings) still wins.
+  flowTemplatesJson            String?
   updatedAt                    DateTime @updatedAt
 }
 

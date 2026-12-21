@@ -32,6 +32,9 @@ Code: `src/lib/texting/` (logic), `src/app/call-center/texting/` (pages),
 | `appt_moved` | appointments | **Rescheduled**, or the appointment time edited. |
 | `appt_cancelled` | appointments | **Cancelled** on a confirmation call, or **Clinic says cancelled**. |
 | `confirm_reply` | reply | They texted YES and it confirmed an appointment. |
+| `status_callback` | appointments | The desk logs **Call back** (says when we'll call), if switched on. |
+| `status_noanswer` | marketing | **No answer** or **Voicemail**, if switched on; at most once a week a person. |
+| `status_notinterested` | marketing | **Not interested**, if switched on; at most once a month a person. |
 | `help` / `stop` / `start` | reply | They texted HELP, STOP or START. |
 | `offer` | marketing | A super admin queued an offer. |
 | `test` | test | The test text on the Texting page. |
@@ -44,6 +47,15 @@ characters or fewer, plain characters only (one encoding), no links (the HELP
 reply may name the opt-in page), no treatment or drug names, never "reply
 CANCEL". Times are in the clinic's time zone (`CallRules.timezone`); the
 call-back number is the clinic's call-center number, else its own phone.
+
+The appointment and status texts' wording is one set of templates for every
+clinic (`desk-texts.ts`), editable on the Texting page with `{{firstName}}`,
+`{{clinic}}`, `{{day}}`, `{{date}}`, `{{time}}`, `{{address}}` and
+`{{clinicPhone}}`. The defaults are the approved wording. A sentence with
+`{{address}}` is left out when the clinic has none (or the text runs long);
+`{{clinicPhone}}` falls back to Premier Wellness's number. A saved wording must
+pass the same rules, keep its date and time, and a reminder must keep "Reply
+YES".
 
 Clinic names go into appointment texts as they are. If a clinic's name names a
 treatment, it would appear in every text to its patients; that clinic needs a
@@ -140,6 +152,17 @@ people don't get two confirmations.
   it. Texting errors are logged and never fail the desk request.
 - The lead's facts show **Texts**: "on (web form 12/2)", "on (agreed by phone)",
   "on (replied START)", "off (replied STOP)", "offers only (…)", "no consent".
+- **Status texts** (Texting page): each desk status that can send a text has a
+  switch. Booked, Rebooked and Cancelled start on (they always sent); Call back,
+  No answer (and Voicemail) and Not interested start off. A status that's off
+  sends nothing. Consent still decides per person: no-answer and not-interested
+  texts are offers (offers consent, offers switched on, the monthly cap).
+- **Reasons**: after **Not qualified**, **Not interested** and **Cancelled** the
+  desk asks why, with **Skip**. Not qualified keeps the clinics' sheet words
+  (`NQ_REASONS`); the other two lists are edited on the Texting page. The reason
+  goes on the history entry (`LeadActivity.reason`; null when skipped, and the
+  call-back kind on Call back). A skipped Not qualified leaves `Lead.lostReason`
+  empty (the sheet says just "Not Qualified").
 
 ## Reminders cron
 
@@ -200,7 +223,35 @@ offers consent, not opted out, under this month's cap counting offers already
 queued. Offers must be switched on, and the sender types SEND. One `offer` row is
 queued per person; the queue sends them inside the offers window and caps.
 
+## Flows' texts (`src/lib/flows/`, Admin → Flows)
+
+The flows' account texts (welcome, receipt, renewal reminder, card declined,
+card request) and win-back offers have one wording for every clinic, edited in
+Admin → Flows → **Texts for every clinic** (`CallCenterSettings.flowTemplatesJson`).
+A clinic can still change its own (Admin → Flows → the clinic); its "default"
+is the every-clinic wording, so it follows later changes. Account texts go only
+while Account texts are on.
+
+**Card declined** (`failed_card`, with the patient's update-card link) goes after
+a declined renewal (once per period) and after a declined payment-plan
+installment (once per item, key `failed_card:schedule:<plan>:<item>`). A card
+saved through the link goes on the subscription (its next retry uses it) and on
+any active plan with a declined installment or no usable card (its later
+installments use it; `payment_schedule.card_from_link`). A declined installment
+itself isn't retried: staff collect it.
+
+Telemetry: `ui.admin_flows.all_clinics_text_open`, `ui.admin_flows.dismiss`,
+`flow.templates.update` / `flow.templates.update_refused`, the page view's
+`allClinicsTextsChanged`.
+
 ## Telemetry
+
+Status texts and reasons: `ui.texting.desk_text_open` (which text's editor),
+`desk_texts.update` (`action`: template / status / reasons, and which),
+`desk_texts.update_refused` (problem count), `ui.call_desk.reason` (`detail`:
+`<status>:picked` or `<status>:skipped`). The page view `ui.texting.view` carries
+`statusTextsOn` and `deskTextsChanged`. Sends are the usual `sms.*` rows with
+the `status_*` kinds.
 
 All in `AuditLog`. Views: `ui.texting.view`, `ui.texting_offers.view`.
 Actions: `sms_settings.update` (`changed` field names), `sms_settings.update_refused`,

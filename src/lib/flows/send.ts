@@ -130,6 +130,7 @@ export async function saveCardLinkFor(input: {
   clinicId: string | null;
   flow: "failed_card" | "card_request";
   subscriptionId?: string | null;
+  paymentScheduleId?: string | null;
 }): Promise<string | null> {
   const origin = linkOrigin();
   if (!origin) return null;
@@ -156,6 +157,7 @@ export async function saveCardLinkFor(input: {
         customerId: input.customerId,
         flow: input.flow,
         ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}),
+        ...(input.paymentScheduleId ? { paymentScheduleId: input.paymentScheduleId } : {}),
       }),
     },
   });

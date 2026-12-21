@@ -9,6 +9,7 @@
  * log each result here.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { REASON_OUTCOMES, REASON_PROMPT, type ReasonOutcome } from "@/lib/texting/desk-texts";
 import { usePhone, type DialerState as Dialer } from "@/components/call-center/phone-provider";
 import { formatPhone } from "@/lib/phone";
 import type { CallRulesConfig } from "@/lib/call-center/rules";
@@ -103,6 +104,8 @@ type Desk = {
   rules: CallRulesConfig;
   /** The clinic's call script (Admin → Flows), if it has one. */
   script?: string | null;
+  /** Reasons offered after Not qualified, Not interested and Cancelled (Texting page). */
+  reasons?: Partial<Record<ReasonOutcome, string[]>>;
   plan: { off: boolean; offReason?: string; sections: Section[]; total: number; done: number; held: number; freshToday: number };
   leads: Record<string, Summary>;
   current: { leadId: string; kind: ItemKind; touch?: Touch } | null;
@@ -112,6 +115,7 @@ type Desk = {
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
+const isReasonOutcome = (o: string): o is ReasonOutcome => (REASON_OUTCOMES as readonly string[]).includes(o);
 const TONE: Record<string, string> = {
   "": "border-line bg-white text-ink hover:bg-surface-base",
   good: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
@@ -273,8 +277,8 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
       if (outcome === "book" && detail?.texts.state !== "on") trackTexts("ui.desk.texts_script_open", { clinicId, from: "book" });
       return;
     }
-    // Not qualified needs the reason the clinics' sheet tracks.
-    if (outcome === "dnq" && !reason) {
+    // Not qualified, not interested and cancelled ask why first (Skip sends "").
+    if (isReasonOutcome(outcome) && reason === undefined) {
       setPrompt({ outcome, value: "" });
       return;
     }
@@ -293,7 +297,7 @@ export function DeskClient({ clinicId, initialOpen }: { clinicId: string; initia
           outcome,
           note: note.trim() || null,
           scheduledLocal: scheduledLocal ?? null,
-          reason: reason ?? null,
+          reason: reason || null,
           redial: redialPin === current.leadId,
           callId: onThisCall ? session!.call!.id : null,
           ...(textsOk ? { textsOk: true } : {}),
@@ -993,15 +997,33 @@ function Card(props: {
         onChange={(e) => props.setNote(e.target.value)}
       />
 
-      {props.prompt && props.prompt.outcome === "dnq" && (
-        <div className="mt-3 rounded-xl border border-line bg-surface-base p-4" role="group" aria-label="Why they don't qualify">
-          <div className="label">Why don&apos;t they qualify?</div>
+      {props.prompt && isReasonOutcome(props.prompt.outcome) && (
+        <div className="mt-3 rounded-xl border border-line bg-surface-base p-4" role="group" aria-label={REASON_PROMPT[props.prompt.outcome]}>
+          <div className="label">{REASON_PROMPT[props.prompt.outcome]}</div>
           <div className="flex flex-wrap gap-2">
-            {NQ_REASONS.map((r) => (
-              <button key={r} className="btn-secondary !py-1.5 text-sm" disabled={props.busy} onClick={() => props.onOutcome("dnq", undefined, r)}>
+            {(desk.reasons?.[props.prompt.outcome] ?? (props.prompt.outcome === "dnq" ? [...NQ_REASONS] : [])).map((r) => (
+              <button
+                key={r}
+                className="btn-secondary !py-1.5 text-sm"
+                disabled={props.busy}
+                onClick={() => {
+                  trackCallCenter("ui.call_desk.reason", { clinicId: props.clinicId, detail: `${props.prompt!.outcome}:picked` });
+                  props.onOutcome(props.prompt!.outcome, undefined, r);
+                }}
+              >
                 {r}
               </button>
             ))}
+            <button
+              className="btn-secondary !py-1.5 text-sm"
+              disabled={props.busy}
+              onClick={() => {
+                trackCallCenter("ui.call_desk.reason", { clinicId: props.clinicId, detail: `${props.prompt!.outcome}:skipped` });
+                props.onOutcome(props.prompt!.outcome, undefined, "");
+              }}
+            >
+              Skip
+            </button>
             <button
               className="btn-ghost"
               onClick={() => {
@@ -1015,7 +1037,7 @@ function Card(props: {
         </div>
       )}
 
-      {props.prompt && props.prompt.outcome !== "dnq" && (
+      {props.prompt && !isReasonOutcome(props.prompt.outcome) && (
         <div className="mt-3 rounded-xl border border-line bg-surface-base p-4" role="group">
           {props.prompt.outcome === "cb" && (
             <div className="flex flex-wrap gap-4 mb-3" role="radiogroup" aria-label="Kind of call back">

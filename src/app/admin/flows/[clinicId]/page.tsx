@@ -4,7 +4,7 @@ import { requireSuperAdmin } from "@/lib/session";
 import { logPageView } from "@/lib/page-view";
 import { prisma } from "@/lib/prisma";
 import { FLOW_DEFAULTS, resolveFlowSettings } from "@/lib/flows/settings";
-import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_LABEL, TEMPLATE_VARIABLES, VARIABLES } from "@/lib/flows/templates";
+import { TEMPLATE_KEYS, TEMPLATE_LABEL, TEMPLATE_VARIABLES, VARIABLES } from "@/lib/flows/templates";
 import { FlowSettingsClient } from "./settings-client";
 
 export const dynamic = "force-dynamic";
@@ -13,13 +13,15 @@ export const dynamic = "force-dynamic";
 export default async function ClinicFlowSettingsPage({ params }: { params: Promise<{ clinicId: string }> }) {
   const session = await requireSuperAdmin();
   const { clinicId } = await params;
-  const [clinic, row, clinics] = await Promise.all([
+  const [clinic, row, clinics, all] = await Promise.all([
     prisma.clinic.findUnique({ where: { id: clinicId }, select: { id: true, name: true } }),
     prisma.clinicFlowSettings.findUnique({ where: { clinicId } }),
     prisma.clinic.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { flowTemplatesJson: true } }),
   ]);
   if (!clinic) notFound();
-  const s = resolveFlowSettings(row);
+  // "Default" here is the wording every clinic uses (Admin → Flows), else the built-in one.
+  const s = resolveFlowSettings(row, all?.flowTemplatesJson);
   await logPageView(session, "ui.admin_flow_settings.view", { targetType: "Clinic", targetId: clinic.id, clinicId: clinic.id }, {
     customTemplates: Object.keys(s.customTemplates).length,
     hasScript: !!s.callScript,
@@ -54,7 +56,7 @@ export default async function ClinicFlowSettingsPage({ params }: { params: Promi
           label: TEMPLATE_LABEL[k],
           body: s.templates[k],
           custom: k in s.customTemplates,
-          defaultBody: DEFAULT_TEMPLATES[k],
+          defaultBody: s.baseTemplates[k],
           variables: TEMPLATE_VARIABLES[k].map((v) => ({ name: v, help: VARIABLES[v] })),
         }))}
         values={{

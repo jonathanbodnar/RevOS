@@ -17,6 +17,7 @@
  * add a "Text sent" line to its desk history.
  */
 import type { SmsMessage } from "@prisma/client";
+import { resolveDeskTexts, type DeskTextSettings } from "./desk-texts";
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { decryptField, encryptField, isDecryptFailure } from "../encryption";
@@ -67,6 +68,8 @@ export type TextingSettings = {
   helpText: string;
   /** The saved HELP reply (null = default). */
   smsHelpText: string | null;
+  /** The desk's texts: wording, which statuses send one, and the reasons (desk-texts.ts). */
+  desk: DeskTextSettings;
 };
 
 export async function loadTextingSettings(): Promise<TextingSettings> {
@@ -79,6 +82,7 @@ export async function loadTextingSettings(): Promise<TextingSettings> {
     telnyxMessagingProfileId: s?.telnyxMessagingProfileId ?? null,
     helpText: s?.smsHelpText?.trim() || defaultHelpText(),
     smsHelpText: s?.smsHelpText ?? null,
+    desk: resolveDeskTexts(s ?? null),
   };
 }
 

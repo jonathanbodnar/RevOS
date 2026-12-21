@@ -69,6 +69,8 @@ const ACTIONS = [
   "ui.admin_flows.fee",
   "ui.admin_flows.section",
   "ui.admin_flows.error",
+  "ui.admin_flows.all_clinics_text_open",
+  "ui.admin_flows.dismiss",
   // Admin → Flows → a clinic's settings: save, a template reset to the default,
   // the preview opened (detail = template key), and errors.
   "ui.admin_flow_settings.save",

@@ -6,6 +6,8 @@
  * the report are rebuilt from.
  */
 import type { Prisma } from "@prisma/client";
+import { plainText } from "../texting/messages";
+import { REASON_OUTCOMES, reasonsFor, resolveDeskTexts, type ReasonOutcome } from "../texting/desk-texts";
 import { prisma } from "../prisma";
 import { decryptField, encryptField } from "../encryption";
 import { normalizePhone } from "../phone";
@@ -262,13 +264,19 @@ export async function buildDesk(input: {
 
   const detail = current ? await leadDetail(clinicId, current.leadId, now) : null;
   if (current && !detail) current = null;
-  // The clinic's call script (Admin → Flows → clinic settings), if it has one.
-  const flowSettings = await prisma.clinicFlowSettings.findUnique({ where: { clinicId }, select: { callScript: true } });
+  // The clinic's call script (Admin → Flows → clinic settings), if it has one,
+  // and the reasons the desk offers after Not qualified, Not interested and Cancelled.
+  const [flowSettings, texting] = await Promise.all([
+    prisma.clinicFlowSettings.findUnique({ where: { clinicId }, select: { callScript: true } }),
+    prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { statusReasonsJson: true } }),
+  ]);
+  const saved = resolveDeskTexts(texting).reasons;
 
   return {
     day,
     rules,
     script: flowSettings?.callScript?.trim() || null,
+    reasons: Object.fromEntries(REASON_OUTCOMES.map((o) => [o, reasonsFor(o, saved)])) as Record<ReasonOutcome, string[]>,
     plan: stripPlan(plan),
     leads: summaries,
     current,
@@ -315,6 +323,7 @@ function activityRows(drafts: ActivityDraft[], base: { leadId: string; clinicId:
     outcome: a.outcome,
     touch: a.touch ?? null,
     scheduledAt: a.scheduledAt ?? null,
+    reason: a.reason ?? null,
     note: a.note ? encryptField(a.note) : null,
     callId: base.callId ?? null,
   }));
@@ -337,7 +346,8 @@ export async function logOutcome(input: OutcomeInput) {
     outcome: input.outcome,
     scheduledAt,
     note: input.note,
-    reason: input.reason,
+    // Free text from the desk's lists: plain and short.
+    reason: input.reason ? plainText(input.reason).slice(0, 60) || null : input.reason,
     redial: input.redial,
     day,
     now: input.now,

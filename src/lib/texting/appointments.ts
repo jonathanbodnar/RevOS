@@ -2,9 +2,14 @@
  * Appointment texts: what the desk's results send, and the reminders cron.
  *
  * Desk hooks run after the desk has saved (outcome and update routes) and never
- * fail the desk request: every error is caught and logged here.
+ * fail the desk request: every error is caught and logged here. Each status's
+ * text goes only while it's switched on (Texting page → Status texts), in the
+ * wording saved there (desk-texts.ts):
  *   - Booked → appt_booked. Rescheduled, or the time edited → appt_moved.
  *   - Cancelled, or the clinic says cancelled → appt_cancelled.
+ *   - Call back → status_callback (when we'll call).
+ *   - No answer or voicemail → status_noanswer, at most once a week a person.
+ *   - Not interested → status_notinterested, at most once a month a person.
  *   - Morning-of confirmation call not reached (cna on d0, which puts them on
  *     the front-desk text list): with consent, appt_missed is sent and they
  *     come off that list; without it they stay on it.
@@ -19,7 +24,8 @@ import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { formatPhone } from "../phone";
 import { loadRules } from "../call-center/access";
-import { addressLine, appointmentText, REMINDER_KINDS, type ApptTextKind, type ClinicTextInfo } from "./messages";
+import { addressLine, REMINDER_KINDS, type ClinicTextInfo } from "./messages";
+import { appointmentText, deskTextValues, renderDeskText, statusForOutcome, type ApptTextKind, type DeskTextKey } from "./desk-texts";
 import { consentBlock, reminderDue } from "./schedule";
 import { loadTextingSettings, processQueue, queueText, textingNow, type SendResult, type TextingSettings } from "./send";
 import { recordVerbalConsent } from "./consent";
@@ -37,17 +43,52 @@ export async function clinicTextInfo(clinicId: string): Promise<ClinicTextInfo |
   return { name: clinic.name, address: addressLine(clinic), phone: phone ? formatPhone(phone) : null, tz: rules.timezone };
 }
 
-/** Queue one appointment text for a lead. */
+/** Queue one appointment text for a lead, in the saved wording. */
 export async function queueApptText(
   kind: ApptTextKind,
-  lead: { id: string; clinicId: string; phone: string },
+  lead: { id: string; clinicId: string; phone: string; firstName?: string | null },
   apptAt: Date,
   opts: { sentById?: string | null; info?: ClinicTextInfo | null; settings?: TextingSettings } = {},
 ): Promise<SendResult | null> {
   const info = opts.info ?? (await clinicTextInfo(lead.clinicId));
   if (!info) return null;
+  const settings = opts.settings ?? (await loadTextingSettings());
+  const body = appointmentText(kind, info, apptAt, { templates: settings.desk.templates, firstName: lead.firstName });
   return queueText(
-    { phone: lead.phone, kind, body: appointmentText(kind, info, apptAt), clinicId: lead.clinicId, leadId: lead.id, refAt: apptAt, sentById: opts.sentById ?? null },
+    { phone: lead.phone, kind, body, clinicId: lead.clinicId, leadId: lead.id, refAt: apptAt, sentById: opts.sentById ?? null },
+    { settings },
+  );
+}
+
+/** How long before the same status text can go to the same person again. */
+const STATUS_TEXT_GAP_MS: Partial<Record<DeskTextKey, number>> = {
+  status_noanswer: 7 * 86400_000,
+  status_notinterested: 30 * 86400_000,
+};
+
+/**
+ * A status text (call back, no answer, not interested) for a lead, unless the
+ * same one went (or is waiting) within its gap. `at` is the call-back time.
+ */
+export async function queueStatusText(
+  kind: "status_callback" | "status_noanswer" | "status_notinterested",
+  lead: { id: string; clinicId: string; phone: string; firstName?: string | null },
+  at: Date | null,
+  opts: { sentById?: string | null; settings: TextingSettings; now?: Date },
+): Promise<SendResult | null> {
+  const gap = STATUS_TEXT_GAP_MS[kind];
+  if (gap) {
+    const since = new Date((opts.now ?? textingNow()).getTime() - gap);
+    const recent = await prisma.smsMessage.count({
+      where: { leadId: lead.id, direction: "out", kind, status: { notIn: ["skipped", "failed"] }, createdAt: { gte: since } },
+    });
+    if (recent > 0) return null;
+  }
+  const info = await clinicTextInfo(lead.clinicId);
+  if (!info) return null;
+  const body = renderDeskText(opts.settings.desk.templates[kind], deskTextValues(info, at, lead.firstName));
+  return queueText(
+    { phone: lead.phone, kind, body, clinicId: lead.clinicId, leadId: lead.id, refAt: null, sentById: opts.sentById ?? null },
     { settings: opts.settings },
   );
 }
@@ -62,7 +103,10 @@ async function safely<T>(label: string, fn: () => Promise<T>): Promise<T | null>
 }
 
 async function leadFor(clinicId: string, leadId: string) {
-  return prisma.lead.findFirst({ where: { id: leadId, clinicId }, select: { id: true, clinicId: true, phone: true, stage: true, apptAt: true, needsTextDay: true } });
+  return prisma.lead.findFirst({
+    where: { id: leadId, clinicId },
+    select: { id: true, clinicId: true, phone: true, firstName: true, stage: true, apptAt: true, callbackAt: true, needsTextDay: true },
+  });
 }
 
 /** The desk's spoken-consent step, wrapped: the desk always gets an answer. */
@@ -75,7 +119,7 @@ export async function deskConsent(input: { clinicId: string; leadId: string; sta
 }
 
 /** Results that can send a text (the rest skip the lookups). */
-const TEXTING_OUTCOMES = new Set(["book", "resch", "cancel", "cna"]);
+const TEXTING_OUTCOMES = new Set(["book", "resch", "cancel", "cna", "cb", "na", "vm", "ni"]);
 
 /**
  * After a call result is saved. Returns words to add to (or put in place of)
@@ -101,9 +145,18 @@ export async function textsAfterOutcome(input: {
   await safely(`after ${input.outcome}`, async () => {
     const lead = await leadFor(input.clinicId, input.leadId);
     if (!lead) return;
-    if (input.outcome === "book" && input.apptAfter) await queueApptText("appt_booked", lead, input.apptAfter, { sentById: input.userId });
-    else if (input.outcome === "resch" && input.apptAfter) await queueApptText("appt_moved", lead, input.apptAfter, { sentById: input.userId });
-    else if (input.outcome === "cancel" && input.apptBefore) await queueApptText("appt_cancelled", lead, input.apptBefore, { sentById: input.userId });
+    const settings = await loadTextingSettings();
+    const status = statusForOutcome(input.outcome);
+    if (status && !settings.desk.statusOn[status]) return;
+    const opts = { sentById: input.userId, settings };
+    if (input.outcome === "book" && input.apptAfter) await queueApptText("appt_booked", lead, input.apptAfter, opts);
+    else if (input.outcome === "resch" && input.apptAfter) await queueApptText("appt_moved", lead, input.apptAfter, opts);
+    else if (input.outcome === "cancel" && input.apptBefore) await queueApptText("appt_cancelled", lead, input.apptBefore, opts);
+    else if (input.outcome === "cb" && lead.stage === "nurture" && lead.callbackAt) await queueStatusText("status_callback", lead, lead.callbackAt, opts);
+    // A double-dial's first voicemail keeps the lead open: text after the result that moves on.
+    else if ((input.outcome === "na" || input.outcome === "vm") && (lead.stage === "cycle" || lead.stage === "nurture" || lead.stage === "resched"))
+      await queueStatusText("status_noanswer", lead, null, opts);
+    else if (input.outcome === "ni" && lead.stage === "lost") await queueStatusText("status_notinterested", lead, null, opts);
     else if (input.outcome === "cna" && input.touch === "d0" && lead.needsTextDay && lead.apptAt) {
       if (await textMissed(lead, input.userId)) {
         out.replace = "Not reached on the day. They agreed to texts, so we texted them instead of the front desk.";
@@ -142,10 +195,11 @@ export async function textsAfterMark(input: {
   await safely(`after ${input.action}`, async () => {
     const lead = await leadFor(input.clinicId, input.leadId);
     if (!lead) return;
+    const settings = await loadTextingSettings();
     if (input.action === "mark" && input.mark === "cancelled" && input.apptBefore) {
-      await queueApptText("appt_cancelled", lead, input.apptBefore, { sentById: input.userId });
+      if (settings.desk.statusOn.cancel) await queueApptText("appt_cancelled", lead, input.apptBefore, { sentById: input.userId, settings });
     } else if (input.action === "appt" && input.apptAfter && input.apptAfter.getTime() !== input.apptBefore?.getTime()) {
-      await queueApptText("appt_moved", lead, input.apptAfter, { sentById: input.userId });
+      if (settings.desk.statusOn.resch) await queueApptText("appt_moved", lead, input.apptAfter, { sentById: input.userId, settings });
     }
   });
 }
@@ -173,7 +227,7 @@ async function queueDueReminders(now: Date, settings: TextingSettings): Promise<
   if (!clinics.length) return { checked: 0, queued: 0 };
   const leads = await prisma.lead.findMany({
     where: { clinicId: { in: clinics.map((c) => c.id) }, stage: "booked", apptAt: { gt: now, lte: new Date(now.getTime() + LOOK_AHEAD_MS) } },
-    select: { id: true, clinicId: true, phone: true, apptAt: true },
+    select: { id: true, clinicId: true, phone: true, firstName: true, apptAt: true },
   });
   if (!leads.length) return { checked: 0, queued: 0 };
   const ids = leads.map((l) => l.id);

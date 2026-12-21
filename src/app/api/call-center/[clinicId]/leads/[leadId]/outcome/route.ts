@@ -16,8 +16,8 @@ const Body = z.object({
   outcome: z.enum(CALL_OUTCOMES),
   scheduledLocal: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/).optional().nullable(),
   note: z.string().max(2000).optional().nullable(),
-  /** Not qualified: NQ_REASONS. Call back: CALLBACK_REASONS. */
-  reason: z.string().max(40).optional().nullable(),
+  /** Not qualified: NQ_REASONS. Not interested, cancelled: the Texting page's lists. Call back: CALLBACK_REASONS. Null: skipped. */
+  reason: z.string().max(60).optional().nullable(),
   redial: z.boolean().optional(),
   callId: z.string().max(40).optional().nullable(),
   /** The agent read the texting script and they said yes (appointment texts). */
