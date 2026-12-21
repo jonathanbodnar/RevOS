@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { formatMoneyCents } from "@/lib/format";
+import { trackEvent } from "@/components/track";
 
 type Implementor = {
   id: string;
@@ -10,12 +12,23 @@ type Implementor = {
   commissionCents: number;
   isActive: boolean;
   customerCount: number;
+  defaultClinicId: string | null;
+  /** Their public flash link (null: none yet). */
+  linkUrl: string | null;
+  linkUsedAt: string | null;
+  /** Logins that can sign in (their dashboard). */
+  logins: number;
+  today: { clinicName: string | null; source: string } | null;
 };
+
+const SOURCE_LABEL: Record<string, string> = { schedule: "scheduled", default: "usual", off: "off", none: "not scheduled" };
 
 export function ImplementorsClient({
   implementors,
+  clinics,
 }: {
   implementors: Implementor[];
+  clinics: { id: string; name: string }[];
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
@@ -48,11 +61,37 @@ export function ImplementorsClient({
   }
 
   async function patch(id: string, body: Record<string, unknown>) {
-    await fetch(`/api/admin/implementors/${id}`, {
+    const res = await fetch(`/api/admin/implementors/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (!res.ok) {
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      setError(d.error || "Couldn't save.");
+      trackEvent("ui.admin_implementors.error", { detail: `patch:${d.error ?? res.status}` });
+    }
+    startTransition(() => router.refresh());
+  }
+
+  async function makeLink(i: Implementor) {
+    if (i.linkUrl && !confirm(`Make a new link for ${i.name}? The old one stops working.`)) return;
+    trackEvent("ui.admin_implementors.link_create", { detail: i.linkUrl ? "replace" : "new" });
+    const res = await fetch(`/api/admin/implementors/${i.id}/link`, { method: "POST" });
+    const d = (await res.json().catch(() => ({}))) as { data?: { url: string }; error?: string };
+    if (!res.ok || !d.data) {
+      setError(d.error || "Couldn't make the link.");
+      trackEvent("ui.admin_implementors.error", { detail: `link:${d.error ?? res.status}` });
+      return;
+    }
+    await navigator.clipboard?.writeText(d.data.url).catch(() => undefined);
+    startTransition(() => router.refresh());
+  }
+
+  async function revokeLink(i: Implementor) {
+    if (!confirm(`Turn off ${i.name}'s link? It stops working at once.`)) return;
+    trackEvent("ui.admin_implementors.link_revoke");
+    await fetch(`/api/admin/implementors/${i.id}/link`, { method: "DELETE" });
     startTransition(() => router.refresh());
   }
 
@@ -99,6 +138,9 @@ export function ImplementorsClient({
           <thead>
             <tr>
               <th>Name</th>
+              <th>Usual clinic</th>
+              <th>Today</th>
+              <th>Flash link</th>
               <th>Commission</th>
               <th>Customers</th>
               <th>Status</th>
@@ -108,14 +150,71 @@ export function ImplementorsClient({
           <tbody>
             {implementors.length === 0 && (
               <tr>
-                <td colSpan={5} className="text-center text-slate-500 py-8">
+                <td colSpan={8} className="text-center text-slate-500 py-8">
                   No implementors yet.
                 </td>
               </tr>
             )}
             {implementors.map((i) => (
               <tr key={i.id}>
-                <td className="font-medium text-slate-900">{i.name}</td>
+                <td className="font-medium text-slate-900">
+                  <Link className="underline" href={`/admin/implementors/${i.id}`}>
+                    {i.name}
+                  </Link>
+                  <div className="text-xs text-slate-500">{i.logins ? `${i.logins} login${i.logins === 1 ? "" : "s"}` : "No login yet"}</div>
+                </td>
+                <td>
+                  <select
+                    className="input !py-1 text-sm"
+                    value={i.defaultClinicId ?? ""}
+                    onChange={(e) => {
+                      trackEvent("ui.admin_implementors.set_usual_clinic", { detail: e.target.value ? "set" : "none" });
+                      void patch(i.id, { defaultClinicId: e.target.value || null });
+                    }}
+                  >
+                    <option value="">None</option>
+                    {clinics.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="text-sm text-slate-700">
+                  {i.today ? (
+                    <>
+                      {i.today.clinicName ?? "—"} <span className="text-xs text-slate-500">({SOURCE_LABEL[i.today.source] ?? i.today.source})</span>
+                    </>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                <td className="text-sm">
+                  {i.linkUrl ? (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        className="btn-ghost text-xs px-2 py-1"
+                        onClick={() => {
+                          trackEvent("ui.admin_implementors.link_copy");
+                          void navigator.clipboard?.writeText(i.linkUrl!);
+                        }}
+                      >
+                        Copy link
+                      </button>
+                      <button className="btn-ghost text-xs px-2 py-1" onClick={() => void makeLink(i)}>
+                        New link
+                      </button>
+                      <button className="btn-ghost text-xs px-2 py-1 text-red-600" onClick={() => void revokeLink(i)}>
+                        Turn off
+                      </button>
+                      <div className="w-full text-xs text-slate-500">{i.linkUsedAt ? `Last used ${new Date(i.linkUsedAt).toLocaleString()}` : "Not used yet"}</div>
+                    </div>
+                  ) : (
+                    <button className="btn-secondary text-xs px-2 py-1" disabled={!i.isActive} onClick={() => void makeLink(i)}>
+                      Make link (copies it)
+                    </button>
+                  )}
+                </td>
                 <td>{formatMoneyCents(i.commissionCents)}</td>
                 <td className="text-slate-600">{i.customerCount}</td>
                 <td>

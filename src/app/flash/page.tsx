@@ -9,6 +9,8 @@ import { DECRYPT_FAILED } from "@/lib/encryption";
 import { SCHEDULE_TIMEZONE } from "@/lib/schedule/team";
 import { clinicsForPersonOn, onDutyAt } from "@/lib/schedule/team-server";
 import { FlashClient } from "./flash-client";
+import { addDays } from "@/lib/call-center/time";
+import { implementorAssignments, type DayAssignment } from "@/lib/implementors/assignments";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +39,13 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
 
   // The clinic asked for, else the one the team schedule has them at today,
   // else the one they last filed for, else the first.
+  // Their next two weeks (usual clinic and the schedule), for the strip on top.
+  const centralToday = dayInTz(new Date(), SCHEDULE_TIMEZONE);
+  const week = user.implementorId ? await implementorAssignments(user.implementorId, centralToday, addDays(centralToday, 13)) : [];
   let clinic = clinics.find((c) => c.id === sp.clinic);
+  if (!clinic && week[0]?.clinicId) clinic = clinics.find((c) => c.id === week[0].clinicId);
   if (!clinic) {
-    const scheduled = await clinicsForPersonOn(user.id, user.implementorId, dayInTz(new Date(), SCHEDULE_TIMEZONE));
+    const scheduled = await clinicsForPersonOn(user.id, user.implementorId, centralToday);
     clinic = clinics.find((c) => scheduled.includes(c.id));
   }
   if (!clinic) {
@@ -84,11 +90,15 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
         suggestions: data.suggestions.length,
         onDuty: duty.names.length,
         scheduledHere: duty.userIds.includes(user.id),
+        assignedToday: week[0]?.clinicId ?? null,
+        assignment: week[0]?.source ?? null,
       },
     });
   }
 
   return (
+    <>
+    {week.length > 0 && <WeekStrip week={week} />}
     <FlashClient
       key={`${clinic.id}|${day}`}
       clinics={clinics.map((c) => ({ id: c.id, name: c.name }))}
@@ -105,5 +115,26 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
       notes={data.report?.notes === DECRYPT_FAILED ? null : (data.report?.notes ?? "")}
       onDuty={duty.names}
     />
+    </>
+  );
+}
+
+/** The implementor's next two weeks: where they are each day. */
+function WeekStrip({ week }: { week: DayAssignment[] }) {
+  return (
+    <section className="mb-4 rounded-2xl border border-line bg-white p-3">
+      <div className="mb-2 text-sm font-medium text-ink">Your next two weeks</div>
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {week.map((d, i) => (
+          <div key={d.day} className={`min-w-[92px] rounded-xl border px-2 py-1.5 text-xs ${i === 0 ? "border-indigo-300 bg-indigo-50" : "border-line"}`}>
+            <div className="text-ink-subtle">{i === 0 ? "Today" : formatDay(d.day)}</div>
+            <div className={`mt-0.5 font-medium ${d.clinicId ? "text-ink" : "text-ink-subtle"}`}>
+              {d.clinicName ?? (d.source === "off" ? "Off" : "—")}
+              {d.hours ? ` ${d.hours}` : ""}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
