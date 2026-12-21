@@ -1,0 +1,33 @@
+# The evening Slack reports: 6 PM Central the implementors' daily flash
+# consults, 7 PM the call center's daily flash calls (src/lib/evening-reports.ts).
+#
+# 23:05, 00:05, 01:05 and 02:05 UTC cover 6 and 7 PM in both CST and CDT,
+# with an hour's retry for each. The endpoint sends each report once a day from
+# its hour, so the extra runs do nothing. Runs never overlap (concurrency), so
+# a report can't go twice. Uses the same CRON_SECRET as the other jobs.
+name: Evening Slack reports
+
+on:
+  schedule:
+    - cron: "5 23 * * *"
+    - cron: "5 0 * * *"
+    - cron: "5 1 * * *"
+    - cron: "5 2 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: evening-slack-reports
+  cancel-in-progress: false
+
+jobs:
+  evening-reports:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send what's due
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS --max-time 95 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/evening-reports")
+          echo "$resp"
+          echo "$resp" | grep -q '"ok":true'

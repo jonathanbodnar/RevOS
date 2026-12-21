@@ -59,8 +59,13 @@ export type ActivityDraft = {
   outcome: string;
   touch?: Touch | null;
   scheduledAt?: Date | null;
+  /** Why (not qualified, not interested, cancelled, call back); null when skipped. */
+  reason?: string | null;
   note?: string | null;
 };
+
+/** Results the desk asks a reason for (with Skip). */
+const ASKS_REASON = new Set<string>(["dnq", "ni", "cancel"]);
 
 export type OutcomeResult =
   | { ok: false; error: string }
@@ -96,7 +101,11 @@ export function applyOutcome(input: {
   outcome: CallOutcome;
   scheduledAt?: Date | null;
   note?: string | null;
-  /** Not qualified: one of NQ_REASONS (required). Call back: one of CALLBACK_REASONS. */
+  /**
+   * Not qualified: one of NQ_REASONS. Not interested and cancelled: the
+   * Texting page's reasons. All three may be skipped (null). Call back: one
+   * of CALLBACK_REASONS.
+   */
   reason?: string | null;
   redial?: boolean;
   day: Day;
@@ -118,15 +127,22 @@ export function applyOutcome(input: {
   if ((outcome === "conf" || outcome === "cna") && (kind !== "confirm" || !touch)) {
     return { ok: false, error: "That result is only for confirmation calls." };
   }
-  if (outcome === "dnq" && !isNqReason(input.reason)) {
-    return { ok: false, error: "Pick why they don't qualify." };
+  if (outcome === "dnq" && input.reason != null && !isNqReason(input.reason)) {
+    return { ok: false, error: "Pick why they don't qualify, or Skip." };
   }
   if ((outcome === "resch" || outcome === "cancel") && lead.stage !== "booked") {
     return { ok: false, error: "Only booked appointments can be moved or cancelled." };
   }
 
   const patch: LeadPatch = {};
-  const activities: ActivityDraft[] = [{ kind, outcome, touch: kind === "confirm" ? touch : null, scheduledAt: when, note: note || null }];
+  const reason = ASKS_REASON.has(outcome)
+    ? input.reason?.trim() || null
+    : outcome === "cb"
+      ? isCallbackReason(input.reason)
+        ? input.reason
+        : "Call back"
+      : null;
+  const activities: ActivityDraft[] = [{ kind, outcome, touch: kind === "confirm" ? touch : null, scheduledAt: when, reason, note: note || null }];
   let stage = lead.stage as Stage;
   let attempts = lead.attempts || 0;
   let lastAttemptDay = lead.lastAttemptDay;
@@ -221,7 +237,8 @@ export function applyOutcome(input: {
       return finish(true, "Marked as hung up (Phone Call Kill).");
     case "dnq":
       stage = "dnq";
-      Object.assign(patch, { lostReason: input.reason, nextDueDay: null, callbackAt: null });
+      // A skipped reason leaves it blank (the sheet says just "Not Qualified").
+      Object.assign(patch, { lostReason: input.reason ?? null, nextDueDay: null, callbackAt: null });
       return finish(true, "");
     case "dnc":
       stage = "dnc";

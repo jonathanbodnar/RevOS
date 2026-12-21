@@ -119,7 +119,8 @@ export type SkipReason =
   | "appointment_passed"
   | "appointment_changed"
   | "too_late"
-  | "invalid_phone";
+  | "invalid_phone"
+  | "status_changed";
 
 export const SKIP_LABEL: Record<SkipReason, string> = {
   texting_off: "Texting is off",
@@ -133,6 +134,7 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
   appointment_changed: "The appointment changed",
   too_late: "Too late to send that day",
   invalid_phone: "Not a US mobile number",
+  status_changed: "Their status changed before it went",
 };
 
 /**

@@ -7,6 +7,9 @@ import { pushList } from "@/lib/flows/push";
 import { canCheckFee, FEE_KIND_LABEL, FEE_STATUS_LABEL } from "@/lib/flows/noshow";
 import { FLOW_HELP, FLOW_KEYS, FLOW_LABEL, isFlowKey } from "@/lib/flows/settings";
 import { FlowsClient, type FlowsData } from "./flows-client";
+import { FlowTextsClient } from "./flow-texts-client";
+import { parseTemplates } from "@/lib/flows/settings";
+import { DEFAULT_TEMPLATES, TEMPLATE_KEYS } from "@/lib/flows/templates";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +24,7 @@ const name = (c: { firstName: string | null; lastName: string | null } | null | 
 export default async function FlowsPage() {
   const session = await requireSuperAdmin();
   const now = new Date();
-  const [texting, clinics, settings, push, enrollments, fees, events, accountConsents] = await Promise.all([
+  const [texting, clinics, settings, push, enrollments, fees, events, accountConsents, allClinics] = await Promise.all([
     loadTextingSettings(),
     prisma.clinic.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.clinicFlowSettings.findMany({ select: { clinicId: true, pausedFlows: true, updatedAt: true } }),
@@ -38,7 +41,9 @@ export default async function FlowsPage() {
     }),
     prisma.flowEvent.findMany({ orderBy: { createdAt: "desc" }, take: 60 }),
     prisma.smsConsent.count({ where: { billing: true, optedOutAt: null } }),
+    prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { flowTemplatesJson: true } }),
   ]);
+  const allClinicsCustom = parseTemplates(allClinics?.flowTemplatesJson);
 
   const customerIds = new Set<string>([
     ...push.map((p) => p.customerId),
@@ -62,6 +67,7 @@ export default async function FlowsPage() {
     push: push.length,
     winBackActive: enrollments.filter((e) => e.flow === "winback" && e.status === "active").length,
     feesPending: fees.filter((f) => f.status === "pending").length,
+    allClinicsTextsChanged: Object.keys(allClinicsCustom).length,
   });
 
   const data: FlowsData = {
@@ -131,6 +137,11 @@ export default async function FlowsPage() {
         </p>
       </div>
       <FlowsClient data={data} />
+      <FlowTextsClient
+        keys={[...TEMPLATE_KEYS]}
+        templates={{ ...DEFAULT_TEMPLATES, ...allClinicsCustom }}
+        custom={Object.keys(allClinicsCustom) as (typeof TEMPLATE_KEYS)[number][]}
+      />
     </div>
   );
 }

@@ -24,7 +24,8 @@ import { logAudit } from "../audit";
 import { encryptField } from "../encryption";
 import { normalizePhone } from "../phone";
 import { OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION } from "../sms-program";
-import { appointmentText, BOOKED_KINDS, classifyReply } from "./messages";
+import { BOOKED_KINDS, classifyReply } from "./messages";
+import { appointmentText } from "./desk-texts";
 import { clinicTextInfo } from "./appointments";
 import { optIn, optOut, recordMarketingYes } from "./consent";
 import { leadTextActivity, loadTextingSettings, queueText, textingNow } from "./send";
@@ -214,7 +215,10 @@ async function confirmByText(phone: string, now: Date): Promise<boolean> {
   for (const t of texts) {
     if (!t.leadId || seen.has(t.leadId)) continue;
     seen.add(t.leadId);
-    const lead = await prisma.lead.findUnique({ where: { id: t.leadId }, select: { id: true, clinicId: true, phone: true, stage: true, apptAt: true, confirmedAt: true } });
+    const lead = await prisma.lead.findUnique({
+      where: { id: t.leadId },
+      select: { id: true, clinicId: true, phone: true, firstName: true, stage: true, apptAt: true, confirmedAt: true },
+    });
     if (!lead || lead.stage !== "booked" || !lead.apptAt || lead.apptAt <= now) continue;
     await prisma.lead.updateMany({ where: { id: lead.id, stage: "booked", confirmedAt: null }, data: { confirmedAt: now } });
     await leadTextActivity({ leadId: lead.id, outcome: "conf", scheduledAt: lead.apptAt, now });
@@ -223,7 +227,7 @@ async function confirmByText(phone: string, now: Date): Promise<boolean> {
       await queueText({
         phone,
         kind: "confirm_reply",
-        body: appointmentText("confirm_reply", info, lead.apptAt),
+        body: appointmentText("confirm_reply", info, lead.apptAt, { templates: (await loadTextingSettings()).desk.templates, firstName: lead.firstName }),
         clinicId: lead.clinicId,
         leadId: lead.id,
         refAt: lead.apptAt,

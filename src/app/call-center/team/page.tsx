@@ -6,6 +6,10 @@ import { buildTeamReport, teamReportText } from "@/lib/call-center/team-server";
 import { formatDay } from "@/lib/call-center/time";
 import { PaceBadge, PaceCard, paceDetail } from "@/components/call-center/pace";
 import { TrackedCopyButton } from "@/components/call-center/tracked-copy-button";
+import { prisma } from "@/lib/prisma";
+import { formatDateTime } from "@/lib/call-center/time";
+import { EVENING_REPORTS, loadSlackChannels, type EveningReportKind } from "@/lib/evening-reports";
+import { SlackReportsCard } from "./slack-reports-card";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +25,9 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
   const text = teamReportText(r);
   const isDefault = r.day === r.defaultDay;
   const goals = r.callerGoals;
+  const superAdmin = session.user.originalRole === "SUPER_ADMIN";
+  // The evening reports' channels and how each last went (super admins set them).
+  const slack = superAdmin ? await slackReportsState() : null;
 
   await logAudit({
     actorId: session.user.id,
@@ -35,6 +42,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
       callers: r.callers.length,
       bookedStatus: r.booked.status,
       clinicsWithoutGoal: r.noGoal.length,
+      slackChannelsSet: slack ? Object.values(slack.channels).filter(Boolean).length : null,
     },
   });
 
@@ -204,10 +212,37 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
         </table>
       </div>
 
+      {slack && <SlackReportsCard channels={slack.channels} last={slack.last} />}
+
       <p className="text-xs text-ink-subtle">
         The morning report covers the last work day and goes to Slack at 6–7 AM Central when a Slack channel is connected.
-        Callers see their own numbers on each clinic&apos;s Report tab.
+        Today&apos;s numbers go at 7 PM Central. Callers see their own numbers on each clinic&apos;s Report tab.
       </p>
     </div>
   );
+}
+
+async function slackReportsState() {
+  const channels = await loadSlackChannels();
+  const kinds = Object.keys(EVENING_REPORTS) as EveningReportKind[];
+  const rows = await prisma.auditLog.findMany({
+    where: { action: { in: kinds.map((k) => EVENING_REPORTS[k].action) } },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+    select: { action: true, createdAt: true, metadata: true },
+  });
+  const last = Object.fromEntries(
+    kinds.map((k) => {
+      const row = rows.find((x) => x.action === EVENING_REPORTS[k].action);
+      if (!row) return [k, null];
+      let m: { sent?: boolean; skipped?: string; slackError?: string } = {};
+      try {
+        m = JSON.parse(row.metadata ?? "{}");
+      } catch {
+        // not JSON
+      }
+      return [k, { at: formatDateTime(row.createdAt.toISOString(), "America/Chicago"), sent: !!m.sent, why: m.skipped ?? m.slackError ?? null }];
+    }),
+  ) as Record<EveningReportKind, { at: string; sent: boolean; why: string | null } | null>;
+  return { channels, last };
 }

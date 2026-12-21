@@ -70,8 +70,31 @@ winter, 7 AM in summer) posts the report to Slack through the incoming webhook
 in `CALL_CENTER_REPORT_SLACK_WEBHOOK_URL` (`morning-report.ts`). It sends counts
 and caller names only, never patient details. It skips days with no calling,
 days before the call center has any dials or goals, and days already sent
-(`?force=1` sends again). Without the webhook nothing is sent; directors use
+(`?force=1` sends again). Without the webhook it goes through the RevOS bot to
+the call center channel set on the Team page; with neither, directors use
 **Copy for Slack** on the Team page.
+
+### Evening Slack reports (`src/lib/evening-reports.ts`)
+
+`GET /api/cron/evening-reports` (`.github/workflows/evening-slack-reports.yml`,
+23:05, 00:05 and 01:05 UTC: 6 and 7 PM Central in both CST and CDT) posts
+through the RevOS bot (`SLACK_BOT_TOKEN`, as for failed-payment alerts):
+
+- **6 PM, implementors' channel: daily flash consults.** Each clinic's flash
+  report for the day (consults, sold, not sold, NQ, push, close ratio, down
+  payments; "not submitted yet" for a draft), anyone on the team schedule at a
+  clinic who hasn't filed, and the submitted totals. Days with no reports and
+  nobody scheduled post nothing.
+- **7 PM, call center channel: daily flash calls.** Today's Team report (each
+  caller's dials, people reached, booked and talk time; each clinic's month
+  against its goal). Work days only.
+
+Each goes once a day from its hour (the extra runs do nothing). Counts, clinics
+and staff names only, never a patient's name. The channels (`#name` or a
+channel id) are set by a super admin in **Slack reports** on the Team page,
+which also has **Post a test now** (a test doesn't count as the day's post).
+The bot must be invited to each channel (`/invite @revos_alerts`); Slack's
+refusal (`not_in_channel`) is shown on the test and recorded.
 
 ### Telemetry
 
@@ -91,7 +114,11 @@ call a `LeadCall` row; Skip writes `call_desk.skip` and "Add 25 new leads"
 `call_desk.add_fresh`. Saves
 `call_center.goals.update` / `call_center.goals.update_failed`; the director
 flag `user.call_director.set`; each morning run `call_center.morning_report.send`
-(`sent`, `skipped`, Slack `status`). `/admin/audit` hides `ui.*` rows.
+(`sent`, `skipped`, Slack `status`); each evening report attempt
+`slack_report.implementors` / `slack_report.callcenter` (`sent`, `skipped`,
+`slackError`, counts, `test`); channel saves `slack_report.channels_update`;
+the Team page's `ui.call_center_team.slack_test` and `ui.call_center_team.error`,
+and its view's `slackChannelsSet`. `/admin/audit` hides `ui.*` rows.
 
 ## The day's list (`queue.ts`)
 

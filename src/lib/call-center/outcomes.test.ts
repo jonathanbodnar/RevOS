@@ -76,9 +76,15 @@ test("call back sets the time and the clinic-local due day", () => {
 test("not interested, not qualified, do not call", () => {
   const ni = run({ outcome: "ni" });
   assert.ok(ni.ok && ni.patch.stage === "lost" && ni.patch.lostReason === "Not interested");
-  assert.deepEqual(run({ outcome: "dnq" }), { ok: false, error: "Pick why they don't qualify." });
+  assert.equal(ni.activities[0].reason, null);
+  // The reason is kept on the history entry; the sheet's word stays "Not interested".
+  const niWhy = run({ outcome: "ni", reason: "Price" });
+  assert.ok(niWhy.ok && niWhy.patch.lostReason === "Not interested" && niWhy.activities[0].reason === "Price");
+  // Skipped: not qualified with no reason.
+  const skipped = run({ outcome: "dnq" });
+  assert.ok(skipped.ok && skipped.patch.stage === "dnq" && skipped.patch.lostReason === null && skipped.activities[0].reason === null);
   const dnq = run({ outcome: "dnq", reason: "Wrong number" });
-  assert.ok(dnq.ok && dnq.patch.stage === "dnq" && dnq.patch.lostReason === "Wrong number");
+  assert.ok(dnq.ok && dnq.patch.stage === "dnq" && dnq.patch.lostReason === "Wrong number" && dnq.activities[0].reason === "Wrong number");
   assert.equal(run({ outcome: "dnq", reason: "Because" }).ok, false);
   const dnc = run({ outcome: "dnc" });
   assert.ok(dnc.ok && dnc.patch.stage === "dnc" && dnc.patch.nextDueDay === null);
