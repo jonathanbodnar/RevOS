@@ -234,6 +234,44 @@ and sends only the Members, Payout and Invoices tabs (at most 8 MB).
   import's payment came first, or if a run was settled (`settledAt`) after it.
   The match report lists every row that didn't line up, linked to the patient.
 
+## The payouts sheet (`sheet.ts`, `sheet-server.ts`, Admin → Payouts → Sheet)
+
+One clinic's month as a spreadsheet, for super admins and billing. Each row is
+a ledger line (a payment, refund, fee or a row added here) with RevOS's numbers,
+read-only. On top:
+
+- **Columns** (`PayoutSheetColumn`): text, number, money, date, checkbox or
+  dropdown, at most 40. A money column can add to or take from the clinic's due
+  (`effect`); its type and effect never change after it's made. "Show in
+  Reports" totals it per clinic on the Reports page (checkboxes counted).
+  Removing a column hides it; what a settled run paid stays paid.
+- **Values** (`PayoutSheetCell`, one per column and row, `rowKey` from
+  `rowKeyOf`): only on payments and added rows (`isEditableRow`; refund,
+  commission and fee lines are recomputed, so they take none). The server
+  takes the day and patient from the row's own record and checks it's the
+  clinic's. A value in a money column that changes the due is a line
+  `cell:<column>:<row>` (kind and method `adjustment`) that the next run takes,
+  whatever day it's on (each line key is paid once). Such a column takes no
+  minus: its setting says which way the money goes.
+- **Rows** (`PayoutAdjustment`): money owed to the clinic (+) or by it (−) on a
+  day (today or before), a line `adjustment:<id>` paid by the next run.
+  Removing one removes the values on it.
+- Once a settled run holds one of those lines, its value can't change and the
+  row can't be edited or removed (add another row). Saving a value and
+  settling a run take the same per-clinic lock (`lockSheet`), and settling
+  refuses a run whose sheet lines no longer match the sheet
+  (`assertSheetLinesCurrent`).
+- Balances show sheet lines as their own figure (`ClinicBalance.adjustmentsCents`:
+  the "Sheet" column on Payouts and Reports, "Adjustments" on clinic earnings,
+  `adjustmentsCents` in the clinic API); Reports takes them from RevOS NET. Every change is a
+  `payout_sheet.*` audit row (cell, column_create, column_update,
+  column_remove, row_add, row_update, row_delete), with amounts but not text
+  typed into text or dropdown columns.
+
+The grid works like a spreadsheet: click a cell, type or press Enter to edit,
+arrows / Tab / Enter move, Esc cancels, Delete clears, Ctrl/⌘+C and V copy and
+paste.
+
 ## Anomaly checks (`src/lib/anomalies/money.ts`)
 
 `moneyChecks`, in `allChecks` (Admin → Anomalies), one item per patient:
@@ -260,3 +298,7 @@ reopen|delete` (and `*_failed`), `clinic_invoice.create|payment|void`,
 `clinic.automations.update`, `outside_payment.create|delete`,
 `payment_import.preview|apply|undo`, `clinic_api_key.create|revoke`,
 `clinic_api.request` (once per key, endpoint and minute), `clinic_earnings.csv`.
+Payouts sheet: `ui.admin_payout_sheet.view` (once per page load: clinic,
+month); `ui.payout_sheet.pick|cell_edit|copy|paste|column|row|error` (detail =
+the column type or which action, never a value); saves are the `payout_sheet.*`
+audit rows.

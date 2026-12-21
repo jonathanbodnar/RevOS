@@ -14,6 +14,7 @@ import { prisma } from "../prisma";
 import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { nextInvoiceNumber } from "./invoices";
+import { assertSheetLinesCurrent, lockSheet, sheetLines } from "./sheet-server";
 import { commissionStates } from "./commission";
 import {
   chunks,
@@ -298,6 +299,13 @@ export async function computeRunLines(
       if (!takenKeys.has(line.lineKey)) lines.push(line);
     }
   }
+  // The payouts sheet: rows Lisa added and money columns that change the due (sheet.ts), each once.
+  const sheet = await sheetLines(clinicId, to);
+  if (sheet.length) {
+    const held = await prisma.payoutLine.findMany({ where: { lineKey: { in: sheet.map((l) => l.lineKey) } }, select: { lineKey: true, runId: true } });
+    const takenSheet = new Set(held.filter((h) => !excluded.has(h.runId)).map((h) => h.lineKey));
+    for (const l of sheet) if (!takenSheet.has(l.lineKey)) lines.push(l);
+  }
   lines.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
   return lines;
 }
@@ -402,6 +410,9 @@ export async function settleRun(input: {
   const label = `${dayOf(run.periodStart)} – ${dayOf(run.periodEnd)}`;
   const note = input.note?.trim() || null;
   return prisma.$transaction(async (tx) => {
+    // The payouts sheet can't change while this settles, and its lines must still be what it says.
+    await lockSheet(tx, run.clinicId);
+    await assertSheetLinesCurrent(tx, run.id);
     if (totalCents > 0) {
       const payout = await tx.clinicPayout.create({
         data: {

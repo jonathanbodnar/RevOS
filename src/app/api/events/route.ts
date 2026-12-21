@@ -43,6 +43,19 @@ const ACTIONS = [
   // Admin → Payouts → Import: the workbook picked (detail = tabs found) and errors.
   "ui.payout_import.file",
   "ui.payout_import.error",
+  // Admin → Payouts → Sheet: clinic/month picked, a value edited (detail = the
+  // column's type, never the value), copy, paste, column and row actions
+  // (detail = which), and errors shown. Saves are logged by their routes.
+  "ui.payout_sheet.pick",
+  "ui.payout_sheet.cell_edit",
+  "ui.payout_sheet.copy",
+  "ui.payout_sheet.paste",
+  "ui.payout_sheet.column",
+  "ui.payout_sheet.row",
+  "ui.payout_sheet.error",
+  // Forms and a column's menu opened, and edits or prompts cancelled (detail = which).
+  "ui.payout_sheet.open",
+  "ui.payout_sheet.dismiss",
   // Clinic edit → Automations tier, and patient → Paid at clinic: errors shown.
   "ui.automations.error",
   "ui.outside_payment.error",

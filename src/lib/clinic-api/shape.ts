@@ -47,7 +47,8 @@ export function lineJson(l: LedgerLine | Labelled) {
 /** The earnings summary: what came in, how it split, what was taken out, and the balance. */
 export function earningsJson(range: DayRange, lines: PayoutLineDraft[], balance: ClinicBalance) {
   const revos = lines.filter((l) => l.method === "revos");
-  const t = sumLines(lines);
+  // Sheet adjustments aren't payments: they're their own figure.
+  const t = sumLines(lines.filter((l) => l.method !== "adjustment"));
   return {
     from: range.first,
     to: range.last,
@@ -57,6 +58,7 @@ export function earningsJson(range: DayRange, lines: PayoutLineDraft[], balance:
     revosShareCents: t.revosShareCents,
     implementorFeesCents: balance.implementorFeesCents,
     automationsCents: balance.automationsCents,
+    adjustmentsCents: balance.adjustmentsCents,
     owedToRevosForClinicCollectedCents: balance.outsideOwedCents,
     payoutsCents: balance.payoutsCents,
     invoicePaymentsCents: balance.invoicePaymentsCents,

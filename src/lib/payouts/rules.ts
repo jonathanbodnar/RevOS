@@ -46,8 +46,8 @@ export const RENEWAL_RE = /subscription renewal/i;
 export const OUTSIDE_METHODS = ["cash", "cherry", "patientnow", "other"] as const;
 export type OutsideMethod = (typeof OUTSIDE_METHODS)[number];
 
-export type PayoutMethod = "revos" | "care_credit" | OutsideMethod | "automations";
-export type LineKind = "sale" | "renewal" | "refund" | "outside" | "automations" | "commission";
+export type PayoutMethod = "revos" | "care_credit" | OutsideMethod | "automations" | "adjustment";
+export type LineKind = "sale" | "renewal" | "refund" | "outside" | "automations" | "commission" | "adjustment";
 
 export const METHOD_LABEL: Record<PayoutMethod, string> = {
   revos: "RevOS",
@@ -57,6 +57,7 @@ export const METHOD_LABEL: Record<PayoutMethod, string> = {
   patientnow: "PatientNow",
   other: "Other",
   automations: "Automations tier",
+  adjustment: "Sheet",
 };
 
 export const KIND_LABEL: Record<LineKind, string> = {
@@ -66,6 +67,7 @@ export const KIND_LABEL: Record<LineKind, string> = {
   outside: "Paid at clinic",
   automations: "Automations tier",
   commission: "Commission",
+  adjustment: "Adjustment",
 };
 
 export function isOutsideMethod(v: unknown): v is OutsideMethod {
@@ -519,6 +521,8 @@ export type ClinicBalance = {
   outsideOwedCents: number;
   /** The Automations tier fee. */
   automationsCents: number;
+  /** Rows and money columns on the payouts sheet: + owed to the clinic, − owed by it. */
+  adjustmentsCents: number;
   payoutsCents: number;
   /** Payments the clinic made on invoices (they raise the balance back). */
   invoicePaymentsCents: number;
@@ -535,19 +539,25 @@ export function clinicBalance(
   let fees = 0;
   let outsideOwed = 0;
   let automations = 0;
+  let adjustments = 0;
   let net = 0;
   for (const l of lines) {
+    net += l.netCents;
+    if (l.method === "adjustment") {
+      adjustments += l.netCents;
+      continue;
+    }
     if (l.method === "revos") collectedShare += l.clinicShareCents;
     else if (l.method !== "automations") outsideOwed += l.collectedByClinicCents - l.clinicShareCents;
     fees += l.implementorFeeCents;
     automations += l.deductionCents;
-    net += l.netCents;
   }
   return {
     collectedShareCents: collectedShare,
     implementorFeesCents: fees,
     outsideOwedCents: outsideOwed,
     automationsCents: automations,
+    adjustmentsCents: adjustments,
     payoutsCents,
     invoicePaymentsCents,
     balanceCents: net - payoutsCents + invoicePaymentsCents,
@@ -582,4 +592,24 @@ export function payrollPeriodFor(today: Day): { payDate: Day; first: Day; last: 
   const pm = prev.getUTCMonth() + 1;
   const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
   return { payDate: `${y}-${pad(m)}-01`, first: `${py}-${pad(pm)}-15`, last: `${py}-${pad(pm)}-${pad(lastDay)}` };
+}
+
+/**
+ * A line from the payouts sheet (sheet.ts): a row Lisa added, or a value in a
+ * money column that changes the due. Positive: owed to the clinic (on its
+ * share); negative: owed by it (a deduction). So the line still reads share −
+ * fee − collected − deductions = net, like every other line.
+ */
+export function adjustmentLine(input: { lineKey: string; occurredOn: Date; cents: number; customerId?: string | null }): PayoutLineDraft {
+  const amount = Math.round(input.cents);
+  return blank({
+    lineKey: input.lineKey,
+    kind: "adjustment",
+    method: "adjustment",
+    occurredOn: input.occurredOn,
+    customerId: input.customerId ?? null,
+    clinicShareCents: Math.max(0, amount),
+    deductionCents: Math.max(0, -amount),
+    netCents: amount,
+  });
 }

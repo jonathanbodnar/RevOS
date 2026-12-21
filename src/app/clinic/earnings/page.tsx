@@ -43,6 +43,7 @@ export default async function ClinicEarningsPage({ searchParams }: { searchParam
     { label: "Implementor fees", value: minus(e.implementorFeesCents), sub: "taken from your share, per sale" },
     { label: "Paid at the clinic", value: formatMoneyCents(e.collectedByClinicCents), sub: `RevOS's share of it: ${formatMoneyCents(e.owedToRevosForClinicCollectedCents)}` },
     { label: "Automations tier", value: minus(e.automationsCents), sub: "monthly fee, taken from your share" },
+    ...(e.adjustmentsCents ? [{ label: "Adjustments", value: e.adjustmentsCents < 0 ? minus(-e.adjustmentsCents) : formatMoneyCents(e.adjustmentsCents), sub: "credits and charges RevOS added to your payouts" }] : []),
     { label: "Payouts received", value: formatMoneyCents(e.payoutsCents), sub: e.invoicePaymentsCents ? `you paid RevOS ${formatMoneyCents(e.invoicePaymentsCents)} on invoices` : "" },
   ];
 

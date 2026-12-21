@@ -224,7 +224,13 @@ async function labelled(lines: Booked[]): Promise<LedgerLine[]> {
   for (const part of chunks(chargeIds)) for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, description: true } })) notes.set(c.id, c.description);
   for (const part of chunks(ccIds)) for (const c of await prisma.careCredit.findMany({ where: { id: { in: part } }, select: { id: true, note: true } })) notes.set(c.id, c.note);
   for (const part of chunks(opIds)) for (const o of await prisma.outsidePayment.findMany({ where: { id: { in: part } }, select: { id: true, note: true } })) notes.set(o.id, o.note);
+  // Sheet lines: the row's own words, or the column's name.
+  const adjIds = ids((l) => (l.kind === "adjustment" && l.lineKey.startsWith("adjustment:") ? l.lineKey.slice(11) : null));
+  const colIds = ids((l) => (l.kind === "adjustment" && l.lineKey.startsWith("cell:") ? l.lineKey.split(":")[1] : null));
+  for (const part of chunks(adjIds)) for (const a of await prisma.payoutAdjustment.findMany({ where: { id: { in: part } }, select: { id: true, description: true } })) notes.set(`adjustment:${a.id}`, a.description);
+  for (const part of chunks(colIds)) for (const c of await prisma.payoutSheetColumn.findMany({ where: { id: { in: part } }, select: { id: true, label: true } })) notes.set(`column:${c.id}`, c.label);
   const describe = (l: Booked): string | null => {
+    if (l.kind === "adjustment") return l.lineKey.startsWith("cell:") ? notes.get(`column:${l.lineKey.split(":")[1]}`) ?? "Sheet" : notes.get(l.lineKey) ?? "Adjustment";
     if (l.kind === "refund") return "Refund";
     if (l.kind === "automations") return "RevOS Automations";
     if (l.kind === "commission") return l.implementorFeeCents < 0 ? "Commission given back (no sale money left)" : "Commission (credited after the sale was paid)";
