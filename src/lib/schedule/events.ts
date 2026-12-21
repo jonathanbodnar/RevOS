@@ -18,6 +18,7 @@ export const SCHEDULE_EVENTS = [
   "ui.sheet_import.error",
   // Call center → Bookings
   "ui.call_center_bookings.settings_open",
+  "ui.call_center_bookings.two_way",
   "ui.call_center_bookings.error",
   // Clinic → Bookings to enter
   "ui.clinic_bookings.copy",

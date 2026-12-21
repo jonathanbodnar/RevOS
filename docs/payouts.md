@@ -288,7 +288,7 @@ reopen|delete` (and `*_failed`), `clinic_invoice.create|payment|void`,
 `clinic.automations.update`, `outside_payment.create|delete`,
 `payment_import.preview|apply|undo`, `clinic_api_key.create|revoke`,
 `clinic_api.request` (once per key, endpoint and minute), `clinic_earnings.csv`.
-- `ui.admin_payout_sheet.view` (once per page load: clinic, month),
-  `ui.payout_sheet.pick` / `cell_edit` (detail = column type) / `copy` /
-  `paste` / `column` / `row` (detail = which action) / `error`; saves are the
-  `payout_sheet.*` audit rows.
+Payouts sheet: `ui.admin_payout_sheet.view` (once per page load: clinic,
+month); `ui.payout_sheet.pick|cell_edit|copy|paste|column|row|error` (detail =
+the column type or which action, never a value); saves are the `payout_sheet.*`
+audit rows.

@@ -36,15 +36,30 @@ export function isFlashStatus(v: unknown): v is FlashStatus {
 }
 
 /** How the down payment was paid. The monthly membership is always a card in RevOS. */
-export const FLASH_METHODS = ["revos", "care_credit", "cherry", "cash", "patientnow", "other"] as const;
+/**
+ * The down payment's method, as the Program Revenue Stats form lists them
+ * (RevOS, Care Credit, Cherry and HSA through the clinic, Cash, Split), plus
+ * PatientNow and Other from the paper sheet.
+ */
+export const FLASH_METHODS = ["revos", "care_credit", "cherry", "hsa", "cash", "split", "patientnow", "other"] as const;
 export type FlashMethod = (typeof FLASH_METHODS)[number];
 export const FLASH_METHOD_LABEL: Record<FlashMethod, string> = {
   revos: "RevOS",
   care_credit: "Care Credit",
   cherry: "Cherry",
+  hsa: "HSA",
   cash: "Cash",
+  split: "Split",
   patientnow: "PatientNow",
   other: "Other",
+};
+/** What the form's picker adds, as the Program Revenue Stats form says it. */
+export const FLASH_METHOD_HINT: Partial<Record<FlashMethod, string>> = {
+  care_credit: "through the clinic",
+  cherry: "through the clinic",
+  hsa: "through the clinic",
+  cash: "add a note",
+  split: "add a note",
 };
 export function isFlashMethod(v: unknown): v is FlashMethod {
   return typeof v === "string" && (FLASH_METHODS as readonly string[]).includes(v);
@@ -91,7 +106,7 @@ export type FlashTotals = {
 };
 
 export function emptyByMethod(): Record<FlashMethod, number> {
-  return { revos: 0, care_credit: 0, cherry: 0, cash: 0, patientnow: 0, other: 0 };
+  return { revos: 0, care_credit: 0, cherry: 0, hsa: 0, cash: 0, split: 0, patientnow: 0, other: 0 };
 }
 
 export function flashTotals(rows: FlashRowLike[]): FlashTotals {

@@ -16,6 +16,8 @@ import type { CrmProvider } from "./types";
 export const CRM_LOGOS: Record<CrmProvider, { src: string; width: number; height: number; size: string }> = {
   zenoti: { src: "/crm/zenoti.svg", width: 111, height: 31, size: "h-7 max-w-[160px]" },
   mindbody: { src: "/crm/mindbody.svg", width: 912, height: 191, size: "h-7 max-w-[160px]" },
+  boulevard: { src: "/crm/boulevard.svg", width: 160, height: 32, size: "h-7 max-w-[160px]" },
+  podium: { src: "/crm/podium.svg", width: 160, height: 32, size: "h-7 max-w-[160px]" },
   aesthetic_record: { src: "/crm/aesthetic-record.png", width: 250, height: 58, size: "h-10 max-w-[190px]" },
 };
 
@@ -99,10 +101,35 @@ const AESTHETIC_RECORD: CrmGuide = {
   source: { label: "Aesthetic Record's own guide", url: "https://learn.aestheticrecord.com/en/articles/9251301-import-or-export-your-patient-list" },
 };
 
+const BOULEVARD: CrmGuide = {
+  button: "How to find your Business ID",
+  title: "Connect Boulevard",
+  intro: "Someone with admin access to Boulevard does this.",
+  steps: [
+    { text: "In Boulevard, add the RevOS app to your business (Boulevard's app settings), so RevOS can read your clients and appointments.", path: ["Settings", "Apps"] },
+    { text: "Copy your Business ID from Settings › Business information (or the long id in your dashboard's web address).", path: ["Settings", "Business information"] },
+    { text: "Paste it here and click Connect. If you have more than one location, pick the one RevOS books for." },
+  ],
+  note: "Bookings made in Boulevard come into RevOS. Consults the call center books go on your Bookings list to enter in Boulevard.",
+};
+
+const PODIUM: CrmGuide = {
+  button: "How to connect Podium",
+  title: "Podium",
+  intro: "Podium only lets approved partner apps in. RevOS is applying for that access.",
+  steps: [
+    { text: "Click Connect so we know you use Podium." },
+    { text: "We'll connect you as soon as Podium approves RevOS; nothing else is needed from you now." },
+    { text: "If you book appointments in another system too (Zenoti, Mindbody, Boulevard), connect that one for two-way bookings." },
+  ],
+};
+
 /** The help for a card. Mindbody shows its export steps until it can be connected. */
 export function guideFor(provider: CrmProvider, available: boolean): CrmGuide {
   if (provider === "zenoti") return ZENOTI;
   if (provider === "mindbody") return available ? MINDBODY_CONNECT : MINDBODY_EXPORT;
+  if (provider === "boulevard") return BOULEVARD;
+  if (provider === "podium") return PODIUM;
   return AESTHETIC_RECORD;
 }
 
@@ -110,5 +137,7 @@ export function guideFor(provider: CrmProvider, available: boolean): CrmGuide {
 export function pickerHint(provider: CrmProvider, available: boolean): string {
   if (provider === "zenoti") return "Paste an API key from Zenoti.";
   if (provider === "mindbody") return available ? "The owner approves RevOS in Mindbody." : "Coming soon. Upload a file for now.";
+  if (provider === "boulevard") return available ? "Paste your Business ID from Boulevard." : "Coming soon. Upload a file for now.";
+  if (provider === "podium") return "Tell us you use Podium; we'll connect it once Podium approves RevOS.";
   return "Export your list to Excel and upload it.";
 }

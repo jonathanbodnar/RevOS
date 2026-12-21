@@ -230,7 +230,8 @@ export function ScheduleImport({ clinics, people, history }: { clinics: Clinic[]
           <p className="text-sm text-ink-muted">
             {result.days.first ? `${formatDay(result.days.first)} to ${formatDay(result.days.last!)}. ` : ""}
             {result.lines.toLocaleString("en-US")} lines: {result.created.toLocaleString("en-US")} {done ? "added" : "to add"},{" "}
-            {result.already.toLocaleString("en-US")} already on the schedule. At a clinic {result.byKind.on_site}, remote {result.byKind.remote}, out{" "}
+            {result.already.toLocaleString("en-US")} already on the schedule.
+            {result.handSet ? ` ${result.handSet.toLocaleString("en-US")} skipped: those implementors' days were set on their calendars.` : ""} At a clinic {result.byKind.on_site}, remote {result.byKind.remote}, out{" "}
             {result.byKind.out}, notes {result.byKind.note}.
           </p>
           {result.matched.length > 0 && (

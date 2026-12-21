@@ -113,7 +113,7 @@ export async function integrationViews(clinicId: string): Promise<IntegrationVie
   return CRM_PROVIDERS.map((p) => toView(p, by.get(p) ?? null));
 }
 
-function readCredentials(stored: string | null): Credentials | null {
+export function readCredentials(stored: string | null): Credentials | null {
   if (!stored) return null;
   try {
     const plain = decryptSecret(stored, "CRM credentials");
@@ -194,7 +194,8 @@ export async function disconnectIntegration(args: {
   if (!row) return null;
   const saved = await prisma.clinicIntegration.update({
     where: { id: row.id },
-    data: { status: "disconnected", credentials: null, lastError: null },
+    // Two-way stops too: a reconnect (maybe another account) is turned on again on purpose.
+    data: { status: "disconnected", credentials: null, lastError: null, appointmentsSync: false },
     select: ROW_SELECT,
   });
   await logAudit({
@@ -344,7 +345,7 @@ export type ConnectedCrm = {
   bookingConfig: Record<string, string>;
 };
 
-function configOf(v: unknown): Record<string, string> {
+export function configOf(v: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (v && typeof v === "object" && !Array.isArray(v)) {
     for (const [k, val] of Object.entries(v)) if (typeof val === "string" && val.trim()) out[k] = val.trim().slice(0, 100);
@@ -393,16 +394,34 @@ export type BookingSettingsView = {
   canReadNotes: boolean;
   enabled: boolean;
   config: Record<string, string>;
+  /** The CRM's API gives RevOS its appointments (two-way). */
+  canSyncAppointments: boolean;
+  /** Two-way is on: bookings made in the CRM come into RevOS. */
+  appointmentsSync: boolean;
+  lastAppointmentsAt: string | null;
+  appointmentsError: string | null;
 };
 
 export async function bookingSettingsView(clinicId: string): Promise<BookingSettingsView> {
   const row = await prisma.clinicIntegration.findFirst({
     where: { clinicId, status: { in: ["connected", "pending", "error"] } },
     orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
-    select: { provider: true, status: true, bookingsEnabled: true, bookingConfig: true },
+    select: { provider: true, status: true, bookingsEnabled: true, bookingConfig: true, appointmentsSync: true, lastAppointmentsAt: true, appointmentsError: true },
   });
   if (!row || !(CRM_PROVIDERS as readonly string[]).includes(row.provider)) {
-    return { provider: null, label: null, connected: false, canBook: false, canReadNotes: false, enabled: false, config: {} };
+    return {
+      provider: null,
+      label: null,
+      connected: false,
+      canBook: false,
+      canReadNotes: false,
+      enabled: false,
+      config: {},
+      canSyncAppointments: false,
+      appointmentsSync: false,
+      lastAppointmentsAt: null,
+      appointmentsError: null,
+    };
   }
   const provider = row.provider as CrmProvider;
   const adapter = adapterFor(provider);
@@ -414,7 +433,40 @@ export async function bookingSettingsView(clinicId: string): Promise<BookingSett
     canReadNotes: !!adapter.fetchNotes,
     enabled: row.bookingsEnabled,
     config: configOf(row.bookingConfig),
+    canSyncAppointments: !!adapter.fetchAppointments && !adapter.unavailableReason(),
+    appointmentsSync: row.appointmentsSync,
+    lastAppointmentsAt: row.lastAppointmentsAt?.toISOString() ?? null,
+    appointmentsError: row.appointmentsError,
   };
+}
+
+/** Turn two-way (bookings made in the CRM come into RevOS) on or off. */
+export async function setAppointmentsSync(args: { clinicId: string; on: boolean; actorId: string; actorRole: string; syncNow?: boolean }): Promise<string> {
+  const row = await prisma.clinicIntegration.findFirst({
+    where: { clinicId: args.clinicId, status: "connected" },
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, provider: true, bookingConfig: true },
+  });
+  if (!row || !(CRM_PROVIDERS as readonly string[]).includes(row.provider)) throw new CrmError("Connect the clinic's CRM first.", "input");
+  const adapter = adapterFor(row.provider as CrmProvider);
+  if (args.on && (!adapter.fetchAppointments || adapter.unavailableReason())) {
+    throw new CrmError(adapter.unavailableReason() ?? `${adapter.label} can't send RevOS its appointments.`, "unavailable");
+  }
+  if (args.on && row.provider === "mindbody" && !configOf(row.bookingConfig).locationId) {
+    throw new CrmError("Pick the clinic's Mindbody location in the booking settings first (one Mindbody site can hold several clinics).", "input");
+  }
+  if (args.syncNow) return row.id;
+  await prisma.clinicIntegration.update({ where: { id: row.id }, data: { appointmentsSync: args.on, ...(args.on ? {} : { appointmentsError: null }) } });
+  await logAudit({
+    actorId: args.actorId,
+    actorRole: args.actorRole,
+    clinicId: args.clinicId,
+    action: "crm.appointments.toggle",
+    targetType: "ClinicIntegration",
+    targetId: row.id,
+    metadata: { provider: row.provider, on: args.on },
+  });
+  return row.id;
 }
 
 /** Save the ids bookings need, and turn sending on or off. */

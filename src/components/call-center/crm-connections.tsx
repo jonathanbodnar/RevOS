@@ -195,7 +195,8 @@ function CrmCard({ mode, base, view: fromServer, tz }: { mode: Mode; base: strin
   const [guideOpen, setGuideOpen] = useState(false);
   const status = view.status;
   const badge = STATUS_BADGE[status];
-  const isAR = view.provider === "aesthetic_record";
+  // Connectors that can only record the request (no API for RevOS yet).
+  const isAR = view.provider === "aesthetic_record" || view.provider === "podium";
 
   async function post(path: string, body: unknown): Promise<Record<string, unknown> | null> {
     setError(null);

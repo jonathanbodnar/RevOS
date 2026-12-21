@@ -17,6 +17,8 @@ import { NextResponse } from "next/server";
 import { redirect } from "next/navigation";
 import { prisma } from "../prisma";
 import { getSession } from "../session";
+import { dayInTz } from "../call-center/time";
+import { SCHEDULE_TIMEZONE } from "../schedule/team";
 
 type AnySession = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 
@@ -46,9 +48,38 @@ export async function flashClinics(session: AnySession): Promise<FlashClinic[]> 
       where: { userId: session.user.id, clinic: { isActive: true } },
       select: { clinic: { select: { id: true, name: true, state: true } } },
     });
-    return rows.map((r) => r.clinic).sort((a, b) => a.name.localeCompare(b.name));
+    // Plus wherever they're assigned around today (their usual clinic, the schedule).
+    const assigned = await assignedClinics(session.user.id);
+    const byId = new Map([...rows.map((r) => r.clinic), ...assigned].map((c) => [c.id, c]));
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
   return [];
+}
+
+/** Their usual clinic (one query), else the week either side on the schedule. */
+async function assignedTo(userId: string, clinicId: string): Promise<boolean> {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { implementorId: true, implementor: { select: { defaultClinicId: true } } } });
+  if (!u?.implementorId) return false;
+  if (u.implementor?.defaultClinicId === clinicId) return true;
+  return (await assignedClinics(userId)).some((c) => c.id === clinicId);
+}
+
+/**
+ * How a login reaches a clinic: given it (FlashAccess) or only by being
+ * assigned there; an assigned-only clinic opens the last week, not 31 days.
+ */
+export async function flashAccessVia(userId: string, role: string, clinicId: string): Promise<"all" | "access" | "assigned"> {
+  if (role === "SUPER_ADMIN") return "all";
+  const row = await prisma.flashAccess.findUnique({ where: { userId_clinicId: { userId, clinicId } }, select: { clinicId: true } });
+  return row ? "access" : "assigned";
+}
+
+/** Clinics an implementor login is assigned to in the week either side of today (src/lib/implementors/assignments.ts). */
+async function assignedClinics(userId: string): Promise<FlashClinic[]> {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { implementorId: true } });
+  if (!u?.implementorId) return [];
+  const { linkClinics } = await import("../implementors/flash-link");
+  return linkClinics(u.implementorId, [userId], dayInTz(new Date(), SCHEDULE_TIMEZONE));
 }
 
 async function mayUseClinic(session: AnySession, clinicId: string): Promise<boolean> {
@@ -59,7 +90,8 @@ async function mayUseClinic(session: AnySession, clinicId: string): Promise<bool
     where: { userId_clinicId: { userId: session.user.id, clinicId } },
     select: { clinicId: true },
   });
-  return !!row;
+  if (row) return true;
+  return assignedTo(session.user.id, clinicId);
 }
 
 export type FlashUser = {

@@ -46,6 +46,10 @@ beforeEach(() => {
     return {};
   });
   mock.method(prisma.auditLog, "findFirst", async () => null);
+  // No usual clinic or schedule unless a test sets one (src/lib/implementors/assignments.ts).
+  mock.method(prisma.implementor, "findUnique", async () => null);
+  mock.method(prisma.teamShift, "findMany", async () => []);
+  mock.method(prisma.flashAccess, "findMany", async () => []);
   mock.method(prisma.user, "findUnique", async () => ({
     id: "imp-user",
     name: "Lisa Login",
@@ -146,6 +150,7 @@ test("an implementor's clinic list is their FlashAccess rows; other roles get no
     { clinic: { id: "c2", name: "Zeta", state: null } },
     { clinic: { id: "c1", name: "Alpha", state: "TX" } },
   ]);
+  mock.method(prisma.clinic, "findMany", async () => []);
   const list = await flashClinics(IMPLEMENTOR as never);
   assert.deepEqual(list.map((c) => c.name), ["Alpha", "Zeta"]);
   const where = (findMany.mock.calls[0].arguments[0] as { where: Record<string, unknown> }).where;

@@ -85,6 +85,53 @@ Every consult booked on the desk (a new appointment, a moved one, or a cancel) b
 - **⚠️ Verify the pre-retry checks against a live account before turning sending on.** Zenoti: `GET /v1/guests/{id}/appointments?start_date&end_date`, matched on `start_time_in_center` (or each `appointment_services` entry's), falling back to `start_time` only when no center time is given. Mindbody: `GET /appointment/staffappointments?request.clientId&request.startDate&request.endDate`, matched on `StartDateTime` and requiring `ClientId` to be this client. If either field name differs on a real account, "Send again" could miss an existing appointment.
 - **Stuck sends:** a booking waiting to send, or mid-send, for over 15 minutes shows on the clinic's list as "check your CRM" and in the anomaly queue (`booking_stuck`). Cancelled while stuck, it shows as "cancel it in your CRM" (unless it was a no-show or a cancel the clinic reported).
 
+## Two-way: bookings made in the clinic's CRM come into RevOS
+
+`src/lib/crm/appointments-sync.ts`, switched on per clinic by a super admin on
+the clinic's Bookings tab ("Bring <CRM> bookings into RevOS", with "Sync now").
+Every 10 minutes (`.github/workflows/crm-appointments.yml`,
+`GET /api/cron/crm-appointments`), and at once when Mindbody sends a webhook,
+RevOS reads the clinic's appointments from yesterday to 30 days ahead and keeps
+one `CrmAppointment` row per appointment (written only when it changed; rows
+more than 2 days past are deleted). RevOS's own decisions always win over what
+the CRM merely still shows:
+
+- **Upcoming consults only.** Past appointments are recorded, never applied;
+  other services are recorded, not applied (the clinic's consult service, or a
+  service named "consult").
+- **Once per change** (`appliedKey` = status and time), so a change made in
+  RevOS that the CRM doesn't have yet is never undone.
+- **Per lead, cancels first, then bookings**: a consult re-made at the same time ends booked.
+- **Booked:** a lead that isn't booked is booked (`bookedVia` "clinic_crm"),
+  unless RevOS cancelled or moved that very consult. A lead booked at another
+  time is moved only when the clinic made that booking too, or it's the one
+  RevOS sent and the clinic moved it. Do-not-call and showed leads stay.
+- **Cancelled / no-show** at the booked time, once it was seen booked: rebooks,
+  and RevOS's booking row is marked cancelled (nothing to cancel in the CRM).
+- **Arrived / completed** at that time: showed.
+- **Which lead:** the appointment's lead, else that CRM's lead with the
+  person's id, else a lead with one of their phones (moves and cancels need the
+  same first name). A new lead only for an upcoming booked consult of someone
+  who isn't already the clinic's patient.
+- Each change is a `LeadActivity` (kind `crm`); no texts, not dials. RevOS's
+  reminders skip consults the clinic booked (the clinic's CRM sends its own).
+- **One sync per integration at a time** (`appointmentsSyncingUntil`). A CRM
+  refusing RevOS's key turns two-way off, with why, on the Bookings tab.
+  Disconnecting turns it off too.
+
+Per CRM:
+
+| CRM | Reads appointments | Takes RevOS bookings | Notes |
+| --- | --- | --- | --- |
+| Zenoti | `GET /v1/appointments` a week at a time | yes | Zenoti doesn't document its status numbers, so each week is read with and without cancelled/no-shows: one only in the second was cancelled (a no-show once past). No webhook for regular appointments. |
+| Mindbody | `GET /appointment/staffappointments` for the clinic's location + clients | yes | Needs the clinic's location in the booking settings (a site can hold several clinics). Webhooks `appointmentBooking.*` at `/api/webhooks/crm/mindbody`, signed (`X-Mindbody-Signature`, key in `MINDBODY_WEBHOOK_SIGNATURE_KEY`); a burst of events is one sync. Needs RevOS's Mindbody developer keys (`MINDBODY_*`). |
+| Boulevard | Admin API `appointments(locationId, query)` | no (goes on "Bookings to enter") | Needs RevOS's Boulevard app (`BOULEVARD_API_KEY`, `BOULEVARD_API_SECRET`, optional `BOULEVARD_ENV=sandbox`); the clinic enters its Business ID. |
+| Podium | no | no | Needs an approved Podium partner app; connecting records the request. |
+| Aesthetic Record | no | no | No public API. |
+
+None of these has run against a live account yet: the request shapes follow each
+vendor's docs. Check the first live sync's counts (`crm.appointments.sync`).
+
 ## Clinic notes in RevOS
 
 The patient's Notes tab shows clinic notes next to RevOS notes. They're read-only and marked with their source.
@@ -131,6 +178,11 @@ The Consults Booked and Daily Flash sheets weren't available as files (they're G
 They look back 60 days. All the numbers, plus how far calendar links reach (30 days back, 120 ahead), are settings on the schedule page (`ScheduleSettings`, super admins).
 
 ## Telemetry
+
+Two-way: `crm.appointments.sync` (counts, when anything changed),
+`crm.appointments.sync_failed` (the error, also on the integration),
+`crm.appointments.toggle`, `crm.appointments.webhook`, and the Bookings tab's
+`ui.call_center_bookings.two_way` (`on` / `off`).
 
 **Views:**
 - `ui.team_schedule.view`

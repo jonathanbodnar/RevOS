@@ -97,6 +97,37 @@ time; failures retry and the page warns before leaving with unsaved changes).
    photo had names; this stops that). `flashSlackText` builds it; tests check
    it. A correction posts again, marked "(corrected)".
 
+## Implementors: usual clinic, calendar and their own link
+
+One form holds both of the team's Google Forms: the Daily Flash (consults:
+sold, not sold, NQ, push, notes) and Program Revenue Stats (each closed
+consult's down payment, its date, the method, signed RPA filed). The methods
+are the Program Revenue form's: RevOS, Care Credit, Cherry and HSA (through the
+clinic), Cash and Split (add a note), plus PatientNow and Other.
+
+**Where they are each day** (`src/lib/implementors/assignments.ts`): an
+implementor's **usual clinic** on their **work days** (Admin → Implementors),
+unless the team schedule says otherwise. Their calendar (Admin → Implementors →
+their name) moves them for a day or a range: to another clinic (with hours), off,
+or back to their usual clinic. Those are TeamShift rows, the same the team's sheet
+imports into, so it replaces what the schedule had for them on those days. Their
+logins can file for every clinic they're assigned to in the week either side of
+today (on top of their FlashAccess rows).
+
+**Their link** (`src/lib/implementors/flash-link.ts`, `/f/<token>`): made and
+copied in Admin → Implementors ("Make link", "New link" retires the old one,
+"Turn off"). No login: it opens today's form for the clinic they're assigned
+to, pre-filled with that clinic's bookings for the day and the sales RevOS
+took, the same as `/flash`. It fills in today, and yesterday until submitted,
+for any clinic they're assigned to that week. Reports are filed as their own
+login; one without a login gets a sign-in-less one (`flash-link+<id>@revosportal.invalid`)
+an admin can later give an email and password. 32 random bytes; only the
+sha256 is looked up, and the token is kept encrypted so admins can copy it
+again. Rate limited per address and link. `noindex`.
+
+**Their dashboard** (`/flash`, signed in): opens on today's assigned clinic,
+with their next two weeks on top, then the form.
+
 ## Admin view (`/admin/flash-reports`)
 
 Super admins and billing ("Flash reports" in the admin nav). Filter by date
@@ -117,6 +148,15 @@ Summaries, outside payments and the CSV count **submitted** reports only;
 drafts are listed (and counted in the "drafts not counted" note).
 
 ## Telemetry (AuditLog)
+
+Implementors: `ui.flash_link.view` (`valid`, the day, the clinic, `assignedHere`,
+`assignment`, rows), events from the link under `actorRole` IMPLEMENTOR_LINK
+with `via: "link"`, saves and submits as usual with that role;
+`ui.admin_implementors.view`, `ui.admin_implementor.view`, `.link_create`,
+`.link_copy`, `.link_revoke`, `.set_usual_clinic`, `ui.admin_implementor.days_set`,
+`.work_days`, `.month`, `.error`; server rows `implementor.flash_link.create` /
+`.revoke`, `implementor.days.set`, `implementor.update`. `/flash`'s view adds
+`assignedToday` and `assignment`.
 
 | Action | When | Metadata (never names or notes) |
 | --- | --- | --- |
