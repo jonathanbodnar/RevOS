@@ -1,0 +1,73 @@
+# Clean up the unmatched-payments scan (Admin → Fortis billing): link RevOS
+# rows from LunarPay days to their Fortis sale, remove reconciler duplicates,
+# record Fortis refunds on their charges, and explain the sales named here.
+# Run it dry first. Safe to run again: each run rescans and fixes what's left.
+# See src/app/api/cron/fix-unmatched/route.ts.
+name: Fix unmatched payments
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check (write nothing)"
+        required: true
+        type: boolean
+        default: true
+      from:
+        description: "From (YYYY-MM-DD)"
+        required: true
+        type: string
+        default: "2026-05-01"
+      to:
+        description: "To (YYYY-MM-DD)"
+        required: true
+        type: string
+      explain_ids:
+        description: "Fortis sale ids that aren't patient payments (space-separated; optional)"
+        required: false
+        type: string
+        default: ""
+      explain_reason:
+        description: "Why those aren't patient payments"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: fix-unmatched
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fix
+        env:
+          DRY: ${{ inputs.dry_run }}
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          IDS: ${{ inputs.explain_ids }}
+          REASON: ${{ inputs.explain_reason }}
+          AUTH: "Authorization: Bearer ${{ secrets.CRON_SECRET }}"
+        run: |
+          set -euo pipefail
+          for d in "$FROM" "$TO"; do case "$d" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "dates must be YYYY-MM-DD"; exit 1 ;; esac; done
+          dry=1; if [ "$DRY" = "false" ]; then dry=0; fi
+          if [ -n "$IDS" ]; then
+            body=$(jq -n --arg ids "$IDS" --arg reason "$REASON" '{explain: {ids: ($ids | split(" ") | map(select(length > 0))), reason: $reason}}')
+          else
+            body='{}'
+          fi
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS --max-time 95 -o resp.json -w '%{http_code}' -X POST -H "$AUTH" -H "Content-Type: application/json" \
+              --data "$body" "https://revosportal.com/api/cron/fix-unmatched?dryRun=${dry}&from=${FROM}&to=${TO}" || true)
+            if [ "$code" != "200" ]; then echo "HTTP $code:"; cat resp.json || true; exit 1; fi
+            jq -c '{dryRun, stoppedEarly, before, after, tally}' resp.json
+            echo "--- outcomes (fix, id, ok, note)"
+            jq -r '.outcomes[] | "\(.fix) \(.id) \(.ok) \(.note // "")"' resp.json
+            if [ "$(jq -r '.stoppedEarly' resp.json)" != "true" ]; then break; fi
+            echo "stopped early; running again"
+          done
+          echo "--- still unmatched"
+          jq -c '.left' resp.json

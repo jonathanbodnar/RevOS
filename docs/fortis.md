@@ -33,7 +33,7 @@ ran the schedules; see [the history](#history-the-move-off-lunarpay-dec-2026).
 - **Status:** subscriptions and plans RevOS bills, active rows billed by nobody (from before Dec 2026, never moved; each opens its patient, in the patient's clinic, to cancel or restart it), cards linked to Fortis, active subscriptions on an unlinked card, the last billing run.
 - **Needs a person:** charges that got no answer from Fortis ("Fortis charged it…" with the transaction id, checked at Fortis first, or "Not charged", only when Fortis has no such charge) and checkouts that couldn't be confirmed.
 - **Link saved cards:** cards saved before Dec 2026 already live at Fortis; RevOS matches each unlinked one to its token (same last four + expiry, and the same holder name or the token contact's email). Only a single clear match is linked. Dry run first.
-- **Check:** "What billing would charge now" and "Scan for unmatched payments" (Fortis vs RevOS both ways, plus anything made outside RevOS, e.g. the Fortis portal).
+- **Check:** "What billing would charge now" and "Scan for unmatched payments" (Fortis vs RevOS both ways, plus anything made outside RevOS, e.g. the Fortis portal). Each row the scan lists says which fix applies (see "Unmatched payments" below).
 
 ## History: the move off LunarPay (Dec 2026)
 
@@ -72,6 +72,24 @@ Rows it couldn't fill, and the `failed:` / `recon:` placeholders, have no Fortis
 - Do renewals on cards vaulted before Dec 2026 need a network transaction reference (the v1 spec has no field for it)?
 - Rate limits.
 
+
+## Unmatched payments
+
+`src/lib/payment-scan.ts` compares Fortis and RevOS for a date range; `src/lib/payment-fix.ts` holds the fixes. Each fix checks the transaction at Fortis first, refuses anything that doesn't fit, and writes one `fortis_scan.*` audit row naming what it changed.
+
+| List | Meaning | Fix |
+| --- | --- | --- |
+| In Fortis, not in RevOS | An approved sale no charge records | **Record on patient** (dated when Fortis made it, with that card's refunds up to the next sale), or **Not a patient payment** (a `FortisTxnNote` with why) |
+| Linkable | A row from LunarPay days with no Fortis id that matches one sale on amount, card last four and day | **Link** (sets `fortisTransactionId`) |
+| Duplicate placeholders | A `recon:` row from the old LunarPay reconciler for a payment a real charge already records: for an installment, the plan names that charge for the item; for a renewal, same patient and amount within 3 days | **Remove duplicate** (only a plain paid row on no payout, payroll or billing row; the audit row keeps every field) |
+| In RevOS, not in Fortis | Any other paid row with no money behind it | By hand |
+| Refunds not in RevOS | A Fortis refund no charge shows. Fortis doesn't link a refund to its sale; the card token does (same token, sale before the refund, for at least its amount) | **Record refund** on the sale's charge |
+| Explained | Sales marked as not patient payments, and the refunds on the same card that refund them | **Remove note** |
+
+Payments recorded by hand (cash, Care Credit and other outside payments) are `OutsidePayment` rows, not charges, so the scan never lists them.
+
+The **Fix unmatched payments** workflow (`POST /api/cron/fix-unmatched`, `CRON_SECRET`) runs the fixes that need no judgement (link, remove duplicates, record refunds) and explains the sale ids a person names in the run. Run it dry first. It's safe to run again: each run rescans. Recording a sale on a patient always needs a person.
+
 ## Telemetry
 
-Admin → Fortis billing: `ui.admin_fortis_move.view` (with `notBilledSubs` / `notBilledPlans` / `unknownAttempts`), `.run` (detail = action), `.error`, `.open_patient` (a not-billed row's patient opened). Billing: `billing.cron` (and `.dry_run`); `billing.subscription.<outcome>` and `billing.installment.<outcome>` per charge; `billing.attempt.resolved_paid`. Page actions: `fortis_move.link_cards` (and `.dry_run`), `fortis_move.resolve_attempt`, `fortis_move.scan`. A swap-card or reschedule refused for a row RevOS doesn't bill: `subscription.swap_card.failed`, `subscription.reschedule.failed` or `installment_schedule.reschedule.failed` with `stage: "not_billed_by_revos"` and the row's `processor`. History (no longer written): `fortis_move.subscription`, `fortis_move.schedule`, `fortis_move.run`, `fortis_move.lunarpay_only_cancel`, `fortis_backfill.batch`, `fortis_backfill.write` (one per backfilled charge: which Fortis id it got). Ids and counts only.
+Admin → Fortis billing: `ui.admin_fortis_move.view` (with `notBilledSubs` / `notBilledPlans` / `unknownAttempts`), `.run` (detail = action), `.error`, `.open_patient` (a not-billed row's patient opened), `.fix` (detail = the fix), `.dismiss` (a fix prompt cancelled). Billing: `billing.cron` (and `.dry_run`); `billing.subscription.<outcome>` and `billing.installment.<outcome>` per charge; `billing.attempt.resolved_paid`. Page actions: `fortis_move.link_cards` (and `.dry_run`), `fortis_move.resolve_attempt`, `fortis_move.scan`. Scan fixes: `fortis_scan.link`, `.remove_duplicate`, `.record`, `.record_refund`, `.explain`, `.unexplain`, `.refused` (why), and `fortis_scan.run` per workflow run (counts before and after). A swap-card or reschedule refused for a row RevOS doesn't bill: `subscription.swap_card.failed`, `subscription.reschedule.failed` or `installment_schedule.reschedule.failed` with `stage: "not_billed_by_revos"` and the row's `processor`. History (no longer written): `fortis_move.subscription`, `fortis_move.schedule`, `fortis_move.run`, `fortis_move.lunarpay_only_cancel`, `fortis_backfill.batch`, `fortis_backfill.write` (one per backfilled charge: which Fortis id it got). Ids and counts only.

@@ -31,6 +31,8 @@ const ACTIONS = [
   "ui.admin_fortis_move.run",
   "ui.admin_fortis_move.error",
   "ui.admin_fortis_move.open_patient",
+  "ui.admin_fortis_move.fix",
+  "ui.admin_fortis_move.dismiss",
   // Payout runs, invoices and payroll (admin) and clinic earnings: dialogs
   // opened or cancelled (detail = which), CSV downloads (detail = which),
   // and errors shown. The actions themselves are logged by their routes.

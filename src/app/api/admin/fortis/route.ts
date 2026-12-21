@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { fortis, FORTIS_ID } from "@/lib/fortis";
 import { runBilling, settleFoundAttempt } from "@/lib/billing";
 import { scanUnmatchedPayments } from "@/lib/payment-scan";
+import { explainSale, FixError, linkCharge, recordRefund, recordSale, removeDuplicate, unexplainSale } from "@/lib/payment-fix";
 import { payments } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
@@ -15,9 +16,13 @@ export const maxDuration = 300;
 /**
  * Admin → Fortis billing (super admins): status, link saved cards (dry run
  * first; safe to repeat, see src/lib/fortis-migration.ts), the billing
- * preview, settling a charge that got no answer, and the unmatched-payments
- * scan. Audit actions keep their fortis_move.* names.
+ * preview, settling a charge that got no answer, the unmatched-payments
+ * scan and its fixes (src/lib/payment-fix.ts; each writes a fortis_scan.*
+ * audit row). Other audit actions keep their fortis_move.* names.
  */
+// Charge and patient ids: cuids, and UUIDs on rows from before RevOS 2.
+const CUID = z.string().regex(/^[a-z0-9-]{20,40}$/i);
+const FORTIS_TXN = z.string().regex(FORTIS_ID);
 const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("status") }),
   z.object({ action: z.literal("link_cards"), dryRun: z.boolean() }),
@@ -33,6 +38,12 @@ const Body = z.discriminatedUnion("action", [
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   }),
+  z.object({ action: z.literal("fix_link"), chargeId: CUID, fortisTransactionId: FORTIS_TXN }),
+  z.object({ action: z.literal("fix_remove_duplicate"), chargeId: CUID }),
+  z.object({ action: z.literal("fix_record"), fortisTransactionId: FORTIS_TXN, customerId: CUID }),
+  z.object({ action: z.literal("fix_record_refund"), fortisTransactionId: FORTIS_TXN }),
+  z.object({ action: z.literal("fix_explain"), fortisTransactionId: FORTIS_TXN, reason: z.string().trim().min(3).max(300) }),
+  z.object({ action: z.literal("fix_unexplain"), fortisTransactionId: FORTIS_TXN }),
 ]);
 
 export async function POST(req: Request) {
@@ -121,8 +132,32 @@ export async function POST(req: Request) {
         });
         return NextResponse.json({ data });
       }
+      case "fix_link":
+        return NextResponse.json({ data: await linkCharge(body, actor) });
+      case "fix_remove_duplicate":
+        return NextResponse.json({ data: await removeDuplicate(body, actor) });
+      case "fix_record":
+        return NextResponse.json({ data: await recordSale(body, actor) });
+      case "fix_record_refund":
+        return NextResponse.json({ data: await recordRefund(body, actor) });
+      case "fix_explain":
+        return NextResponse.json({ data: await explainSale(body, actor) });
+      case "fix_unexplain":
+        return NextResponse.json({ data: await unexplainSale(body, actor) });
     }
   } catch (e) {
+    if (e instanceof FixError) {
+      await logAudit({
+        actorId: actor.id,
+        actorRole: actor.role,
+        clinicId: null,
+        action: "fortis_scan.refused",
+        targetType: "Charge",
+        targetId: "chargeId" in body ? body.chargeId : "fortisTransactionId" in body ? body.fortisTransactionId : null,
+        metadata: { fix: body.action, why: e.message },
+      });
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     const msg = e instanceof Error ? e.message : "Failed.";
     console.error(`[admin/fortis] ${body.action} failed`, msg);
     return NextResponse.json({ error: msg }, { status: 500 });

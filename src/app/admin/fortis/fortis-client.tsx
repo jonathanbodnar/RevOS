@@ -35,6 +35,16 @@ type Action =
   | { action: "billing_preview" }
   | { action: "scan"; from: string; to: string };
 
+/** Fixes offered on scan rows (src/lib/payment-fix.ts). */
+type Fix =
+  | { action: "fix_link"; chargeId: string; fortisTransactionId: string }
+  | { action: "fix_remove_duplicate"; chargeId: string }
+  | { action: "fix_record"; fortisTransactionId: string; customerId: string }
+  | { action: "fix_record_refund"; fortisTransactionId: string }
+  | { action: "fix_explain"; fortisTransactionId: string; reason: string }
+  | { action: "fix_unexplain"; fortisTransactionId: string };
+type OnFix = (key: string, body: Fix) => void;
+
 const count = (rows: Status["subscriptions"], processor: string, status = "active") =>
   rows.filter((r) => r.processor === processor && r.status === status).reduce((n, r) => n + r.count, 0);
 /** Active rows with any processor but "fortis": nobody bills them. */
@@ -62,6 +72,8 @@ export function FortisMoveClient({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ title: string; data: unknown } | null>(null);
+  /** Scan rows fixed since the scan: row key → what happened. */
+  const [fixed, setFixed] = useState<Record<string, string>>({});
   const today = new Date().toISOString().slice(0, 10);
   const [from, setFrom] = useState("2026-08-01");
   const [to, setTo] = useState(today);
@@ -81,7 +93,30 @@ export function FortisMoveClient({
       const json = (await res.json().catch(() => ({}))) as { data?: unknown; error?: string };
       if (!res.ok) throw new Error(json.error || `Failed (${res.status})`);
       setResult({ title: label, data: json.data });
+      if (body.action === "scan") setFixed({});
       router.refresh();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed";
+      setError(msg);
+      trackEvent("ui.admin_fortis_move.error", { detail: `${body.action}:${msg}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function fix(key: string, body: Fix) {
+    setBusy(key);
+    setError(null);
+    trackEvent("ui.admin_fortis_move.fix", { detail: body.action });
+    try {
+      const res = await fetch("/api/admin/fortis", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || `Failed (${res.status})`);
+      setFixed((f) => ({ ...f, [key]: FIX_DONE[body.action] }));
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed";
       setError(msg);
@@ -216,7 +251,7 @@ export function FortisMoveClient({
       {result && (
         <section className="card-pad space-y-2">
           <h2 className="font-semibold text-slate-900">{result.title}</h2>
-          <ResultView data={result.data} />
+          <ResultView data={result.data} fix={result.title === "Unmatched payments" ? { onFix: fix, fixed, busy } : undefined} />
         </section>
       )}
     </div>
@@ -232,8 +267,30 @@ function Stat({ label, value, warn }: { label: string; value: number | string; w
   );
 }
 
+const FIX_DONE: Record<Fix["action"], string> = {
+  fix_link: "Linked",
+  fix_remove_duplicate: "Removed",
+  fix_record: "Recorded",
+  fix_record_refund: "Refund recorded",
+  fix_explain: "Explained",
+  fix_unexplain: "Note removed",
+};
+
+/** What each scan list means, shown above it. */
+const SCAN_HELP: Record<string, string> = {
+  inFortisNotRevos: "Approved in Fortis, missing in RevOS. Record it on the patient, or say why it isn't a patient payment.",
+  linkable: "RevOS rows from LunarPay days that match one Fortis sale. Link gives them the Fortis id.",
+  duplicatePlaceholders: "Rows the old LunarPay reconciler added for a month a real charge already covers. No money behind them.",
+  inRevosNotFortis: "Paid in RevOS with nothing in Fortis behind it. Check each by hand.",
+  refundsNotInRevos: "Refunded in Fortis, not shown in RevOS. Record it on the charge it refunded.",
+  explained: "Marked as not patient payments, with the refunds on the same card.",
+  madeOutsideRevos: "Made in the Fortis portal, not through RevOS.",
+};
+
+type FixCtx = { onFix: OnFix; fixed: Record<string, string>; busy: string | null };
+
 /** Counts up top, then the rows (ids, amounts, dates; never card numbers). */
-function ResultView({ data }: { data: unknown }) {
+function ResultView({ data, fix }: { data: unknown; fix?: FixCtx }) {
   if (Array.isArray(data)) {
     const counts = data.reduce<Record<string, number>>((m, r: { kind?: string; outcome?: string }) => {
       const k = `${r.kind ?? ""} ${r.outcome ?? ""}`.trim();
@@ -262,7 +319,8 @@ function ResultView({ data }: { data: unknown }) {
             <div className="font-medium text-slate-800">
               {k} ({v.length})
             </div>
-            {v.length > 0 && <Rows rows={v as Record<string, unknown>[]} />}
+            {fix && SCAN_HELP[k] && v.length > 0 && <p className="text-xs text-slate-500">{SCAN_HELP[k]}</p>}
+            {v.length > 0 && <Rows rows={v as Record<string, unknown>[]} fix={fix} list={k} />}
           </div>
         ) : (
           <div key={k}>
@@ -275,13 +333,17 @@ function ResultView({ data }: { data: unknown }) {
   );
 }
 
-function Rows({ rows }: { rows: Record<string, unknown>[] }) {
-  const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r)))).slice(0, 8);
+function Rows({ rows, fix, list }: { rows: Record<string, unknown>[]; fix?: FixCtx; list?: string }) {
+  const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r)))).filter((c) => !fix || (c !== "fix" && c !== "ref")).slice(0, 9);
+  const withFix = !!fix && rows.some((r) => r.fix || (list === "explained" && r.kind === "sale"));
   return (
     <div className="overflow-x-auto max-h-80 border border-slate-200 rounded">
       <table className="w-full text-xs">
         <thead className="bg-slate-50 sticky top-0">
-          <tr>{cols.map((c) => <th key={c} className="text-left px-2 py-1 font-medium text-slate-600">{c}</th>)}</tr>
+          <tr>
+            {cols.map((c) => <th key={c} className="text-left px-2 py-1 font-medium text-slate-600">{c}</th>)}
+            {withFix && <th className="text-left px-2 py-1 font-medium text-slate-600">fix</th>}
+          </tr>
         </thead>
         <tbody>
           {rows.slice(0, 500).map((r, i) => (
@@ -299,10 +361,83 @@ function Rows({ rows }: { rows: Record<string, unknown>[] }) {
                     : String(r[c])}
                 </td>
               ))}
+              {withFix && fix && <td className="px-2 py-1 whitespace-nowrap"><FixButtons row={r} list={list ?? ""} ctx={fix} /></td>}
             </tr>
           ))}
         </tbody>
       </table>
     </div>
   );
+}
+
+function FixButtons({ row, list, ctx }: { row: Record<string, unknown>; list: string; ctx: FixCtx }) {
+  const fortisId = typeof row.fortisTransactionId === "string" ? row.fortisTransactionId : "";
+  const chargeId = typeof row.chargeId === "string" ? row.chargeId : "";
+  const key = `${list}:${fortisId || chargeId}`;
+  if (ctx.fixed[key]) return <span className="text-emerald-700">{ctx.fixed[key]}</span>;
+  const disabled = !!ctx.busy;
+  const btn = "text-indigo-600 underline disabled:opacity-50 mr-2";
+  switch (row.fix) {
+    case "record_or_explain":
+      return (
+        <>
+          <button
+            className={btn}
+            disabled={disabled}
+            onClick={() => {
+              const id = window.prompt("Patient id to record this payment on (from the patient's page address):")?.trim();
+              if (id) ctx.onFix(key, { action: "fix_record", fortisTransactionId: fortisId, customerId: id });
+              else trackEvent("ui.admin_fortis_move.dismiss", { detail: "fix_record" });
+            }}
+          >
+            Record on patient…
+          </button>
+          <button
+            className={btn}
+            disabled={disabled}
+            onClick={() => {
+              const reason = window.prompt("Why isn't this a patient payment? (e.g. company card test, refunded)")?.trim();
+              if (reason) ctx.onFix(key, { action: "fix_explain", fortisTransactionId: fortisId, reason });
+              else trackEvent("ui.admin_fortis_move.dismiss", { detail: "fix_explain" });
+            }}
+          >
+            Not a patient payment…
+          </button>
+        </>
+      );
+    case "link":
+      return (
+        <button className={btn} disabled={disabled} onClick={() => ctx.onFix(key, { action: "fix_link", chargeId, fortisTransactionId: String(row.ref) })}>
+          Link
+        </button>
+      );
+    case "remove_duplicate":
+      return (
+        <button
+          className={btn}
+          disabled={disabled}
+          onClick={() => {
+            if (window.confirm(`Remove this placeholder? Charge ${String(row.ref)} is the real payment for that month.`))
+              ctx.onFix(key, { action: "fix_remove_duplicate", chargeId });
+            else trackEvent("ui.admin_fortis_move.dismiss", { detail: "fix_remove_duplicate" });
+          }}
+        >
+          Remove duplicate
+        </button>
+      );
+    case "record_refund":
+      return (
+        <button className={btn} disabled={disabled} onClick={() => ctx.onFix(key, { action: "fix_record_refund", fortisTransactionId: fortisId })}>
+          Record refund
+        </button>
+      );
+  }
+  if (list === "explained" && row.kind === "sale" && fortisId) {
+    return (
+      <button className={btn} disabled={disabled} onClick={() => ctx.onFix(key, { action: "fix_unexplain", fortisTransactionId: fortisId })}>
+        Remove note
+      </button>
+    );
+  }
+  return null;
 }
