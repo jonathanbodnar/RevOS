@@ -369,3 +369,24 @@ test("payouts date a back-dated scan refund by its own amount, not by the total 
     ],
   );
 });
+
+test("refunds of several marked sales on one card are each explained; an unmarked sale in between stops it", async () => {
+  txns = [
+    sale(T(1), 26014, "2026-09-24T02:00:00Z", "tok-co", "9492"),
+    sale(T(2), 26014, "2026-10-24T02:00:00Z", "tok-co", "9492"),
+    sale(T(3), 26014, "2026-11-24T02:00:00Z", "tok-co", "9492"),
+    refund(T(4), 26014, "2026-12-15T04:32:00Z", "tok-co", "9492"),
+    refund(T(5), 26014, "2026-12-15T04:33:00Z", "tok-co", "9492"),
+    refund(T(6), 26014, "2026-12-15T04:34:00Z", "tok-co", "9492"),
+  ];
+  notes = [T(1), T(2), T(3)].map((id) => ({ fortisTransactionId: id, reason: "company card test" }));
+  const scanAll = () => scanUnmatchedPayments({ from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-12-31T23:59:59Z") });
+  let r = await scanAll();
+  assert.equal(r.explained.filter((e) => e.kind === "refund").length, 3);
+  assert.deepEqual(r.refundsNotInRevos, []);
+  // The October sale isn't marked: only the November one explains a refund.
+  notes = [T(1), T(3)].map((id) => ({ fortisTransactionId: id, reason: "company card test" }));
+  r = await scanAll();
+  assert.equal(r.explained.filter((e) => e.kind === "refund").length, 1);
+  assert.equal(r.refundsNotInRevos.length, 2);
+});

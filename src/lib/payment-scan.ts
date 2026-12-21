@@ -16,7 +16,8 @@
  *  - Refunds not in RevOS: a Fortis refund no RevOS charge shows. Fix: record
  *    the refund on the charge for the sale it refunded (same card token).
  *  - Explained: sales a super admin marked as not a patient payment, and the
- *    refunds on the same card token that refund them.
+ *    refunds on the same card token that refund them (each marked sale's
+ *    amount covers refunds once; an unmarked sale in between stops the match).
  *  - Made outside RevOS: a Fortis transaction that didn't come through an API
  *    integration or Elements (trx_source_code other than 12 integration,
  *    13 Fortis recurring, 17 Elements), e.g. the portal's virtual terminal.
@@ -347,13 +348,21 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
         source: source(t),
       };
       const sale = candidates[0];
-      if (sale && notes.has(String(sale.id))) {
-        const room = explainedLeft.get(String(sale.id)) ?? cents(sale);
-        if (room >= amount) {
-          explainedLeft.set(String(sale.id), room - amount);
-          result.explained.push({ ...row, reason: `refund of ${sale.id}: ${notes.get(String(sale.id))}` });
-          continue;
+      // Explained: the newest marked sale on the card with room for it, walking
+      // back only through marked sales (an unmarked one could be the real match,
+      // so the walk stops there and a person decides).
+      let marked: FortisTransaction | null = null;
+      for (const c of candidates) {
+        if (!notes.has(String(c.id))) break;
+        if ((explainedLeft.get(String(c.id)) ?? cents(c)) >= amount) {
+          marked = c;
+          break;
         }
+      }
+      if (marked) {
+        explainedLeft.set(String(marked.id), (explainedLeft.get(String(marked.id)) ?? cents(marked)) - amount);
+        result.explained.push({ ...row, reason: `refund of ${marked.id}: ${notes.get(String(marked.id))}` });
+        continue;
       }
       // Only the newest sale it could refund: RevOS has it, it's a payment, and it has room.
       const charge = sale ? chargeOfSale.get(String(sale.id)) : undefined;
