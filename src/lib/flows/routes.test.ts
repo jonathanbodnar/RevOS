@@ -72,6 +72,7 @@ test("settings: a template that breaks the texting rules isn't saved; bad card r
   mock.method(nextAuth, "getServerSession", async () => admin);
   mock.method(prisma.clinic, "findUnique", async () => ({ id: "clinic-a" }));
   mock.method(prisma.clinicFlowSettings, "findUnique", async () => null);
+  mock.method(prisma.callCenterSettings, "findUnique", async () => null);
   const upsert = mock.method(prisma.clinicFlowSettings, "upsert", async () => ({}));
   const ctx = { params: Promise.resolve({ clinicId: "clinic-a" }) };
   const bad = await call(saveSettings(request({ templates: { welcome: "Hi {{firstName}}!" } }, "PUT"), ctx));

@@ -41,6 +41,10 @@ export const OUT_KINDS = [
   "failed_card",
   "card_request",
   "winback",
+  // Desk statuses (desk-texts.ts): a call back booked, no answer, not interested.
+  "status_callback",
+  "status_noanswer",
+  "status_notinterested",
 ] as const;
 export type OutKind = (typeof OUT_KINDS)[number];
 export type TextKind = OutKind | "inbound";
@@ -74,6 +78,11 @@ export const KIND_PURPOSE: Record<OutKind, Purpose> = {
   failed_card: "billing",
   card_request: "billing",
   winback: "marketing",
+  // They asked us to call back: about their visit, like an appointment text.
+  status_callback: "appointments",
+  // Follow-ups after no answer or a no: offers.
+  status_noanswer: "marketing",
+  status_notinterested: "marketing",
 };
 
 export const TEXT_KIND_LABEL: Record<TextKind, string> = {
@@ -99,6 +108,9 @@ export const TEXT_KIND_LABEL: Record<TextKind, string> = {
   failed_card: "Card declined",
   card_request: "Card request",
   winback: "Win-back offer",
+  status_callback: "Call back booked",
+  status_noanswer: "No answer follow-up",
+  status_notinterested: "Not interested follow-up",
   inbound: "They texted",
 };
 
@@ -174,71 +186,8 @@ export function plainText(s: string): string {
     .trim();
 }
 
-function confirmLine(phone: string | null): string {
-  return phone ? `Reply YES to confirm or call ${phone} to reschedule.` : "Reply YES to confirm.";
-}
-
-/** Build, then shorten (drop the address, then trim the clinic name) until it fits. */
-function fit(build: (clinic: string, address: string | null) => string, info: ClinicTextInfo): string {
-  const clinic = plainText(info.name) || "our clinic";
-  const address = info.address ? plainText(info.address) : null;
-  let text = build(clinic, address);
-  if (text.length > MAX_TEXT_LENGTH && address) text = build(clinic, null);
-  if (text.length > MAX_TEXT_LENGTH) {
-    const over = text.length - MAX_TEXT_LENGTH;
-    text = build(clinic.slice(0, Math.max(10, clinic.length - over - 1)).trim(), null);
-  }
-  return text;
-}
-
-export type ApptTextKind = "appt_booked" | "appt_d2" | "appt_d1" | "appt_d0" | "appt_missed" | "appt_moved" | "appt_cancelled" | "confirm_reply";
-
-/** The approved appointment wording, filled in for one appointment. */
-export function appointmentText(kind: ApptTextKind, info: ClinicTextInfo, apptAt: Date): string {
-  const { day, date, time } = apptParts(apptAt, info.tz);
-  const phone = info.phone ? plainText(info.phone) : null;
-  const when = `${day}, ${date} at ${time}`;
-  switch (kind) {
-    case "appt_booked":
-      return fit(
-        (clinic, address) =>
-          `${BRAND}: Your appointment at ${clinic} is booked for ${when}.${address ? ` Address: ${address}.` : ""}${
-            phone ? ` Questions? Call ${phone}.` : ""
-          } ${STOP_LINE}`,
-        info,
-      );
-    case "appt_d2":
-      return fit((clinic) => `${BRAND}: Reminder, you have an appointment at ${clinic} on ${when}. ${confirmLine(phone)} ${STOP_LINE}`, info);
-    case "appt_d1":
-      return fit(
-        (clinic) => `${BRAND}: Reminder, you have an appointment at ${clinic} tomorrow, ${date} at ${time}. ${confirmLine(phone)} ${STOP_LINE}`,
-        info,
-      );
-    case "appt_d0":
-      return fit((clinic) => `${BRAND}: See you today at ${time} at ${clinic}. ${confirmLine(phone)} ${STOP_LINE}`, info);
-    case "appt_missed":
-      return fit(
-        (clinic) => `${BRAND}: We tried to reach you about your appointment today at ${time} at ${clinic}. ${confirmLine(phone)} ${STOP_LINE}`,
-        info,
-      );
-    case "appt_moved":
-      return fit(
-        (clinic) => `${BRAND}: Your appointment at ${clinic} has been moved to ${when}.${phone ? ` Questions? Call ${phone}.` : ""} ${STOP_LINE}`,
-        info,
-      );
-    case "appt_cancelled":
-      return fit(
-        (clinic) =>
-          `${BRAND}: Your appointment at ${clinic} on ${when} has been cancelled.${phone ? ` To book a new time, call ${phone}.` : ""} ${STOP_LINE}`,
-        info,
-      );
-    case "confirm_reply":
-      return fit(
-        (clinic) => `${BRAND}: Thanks, you're confirmed for ${when} at ${clinic}.${phone ? ` To reschedule, call ${phone}.` : ""} ${STOP_LINE}`,
-        info,
-      );
-  }
-}
+// The appointment and status texts' wording lives in desk-texts.ts (templates
+// a super admin can edit), so it isn't repeated here.
 
 export const TEST_TEXT = `${BRAND}: This is a test text. If you got it, texting works. ${STOP_LINE}`;
 export { OPT_IN_CONFIRMATION, OPT_OUT_CONFIRMATION };

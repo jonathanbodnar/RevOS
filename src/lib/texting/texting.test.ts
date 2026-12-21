@@ -22,7 +22,7 @@ import {
   VERBAL_SCRIPT_VERSION,
   defaultHelpText,
 } from "../sms-program";
-import { appointmentText } from "./messages";
+import { appointmentText } from "./desk-texts";
 import { processQueue, queueText, setTextingDeps } from "./send";
 import { handleMessagingEvent } from "./inbound";
 import { deskConsent, runReminders, textsAfterMark, textsAfterOutcome } from "./appointments";
@@ -536,3 +536,87 @@ test("connecting texting re-points the number's messaging profile, or creates on
   await assert.rejects(connectTexting("https://revosportal.com"), /Pick the number/);
 });
 
+
+test("status texts: each goes only while switched on, in the saved wording, and no-answer at most once a week", async () => {
+  consent(PAT, { appointments: true, marketing: true });
+  settings({ marketingEnabled: true });
+  const base = { clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT" };
+  // Off by default: call back, no answer and not interested send nothing.
+  Object.assign(lead(), { stage: "cycle" });
+  await textsAfterOutcome({ ...base, outcome: "na", apptBefore: null, apptAfter: null });
+  assert.equal(outbound().length, 0);
+
+  settings({ statusTextsJson: JSON.stringify({ na: true, cb: true, ni: true, book: false }) });
+  await textsAfterOutcome({ ...base, outcome: "na", apptBefore: null, apptAfter: null });
+  assert.match(sent.at(-1)!.text, /^Premier Wellness: Hi .*we tried to reach you about your consultation at Oak Clinic\. Call \(214\) 555-0100 or reply here/);
+  // A second no answer the same week: nothing more.
+  await textsAfterOutcome({ ...base, outcome: "vm", apptBefore: null, apptAfter: null });
+  assert.equal(outbound({ kind: "status_noanswer" }).length, 1);
+
+  // Call back: the time we'll call, in the clinic's zone.
+  Object.assign(lead(), { stage: "nurture", callbackAt: new Date("2026-12-11T16:00:00Z") });
+  await textsAfterOutcome({ ...base, outcome: "cb", apptBefore: null, apptAfter: null });
+  assert.match(sent.at(-1)!.text, /call you back on Friday, Dec 11 at 10:00 AM/);
+
+  // Booked switched off: nothing, even with consent.
+  const before = sent.length;
+  await textsAfterOutcome({ ...base, outcome: "book", apptBefore: null, apptAfter: APPT });
+  assert.equal(sent.length, before);
+
+  // Saved wording is used for every clinic.
+  settings({ statusTextsJson: JSON.stringify({ ni: true }), deskTemplatesJson: JSON.stringify({ status_notinterested: "Premier Wellness: Thanks {{firstName}}. Call {{clinicPhone}} anytime. Reply STOP to opt out." }) });
+  Object.assign(lead(), { stage: "lost", firstName: "Pat Smith" });
+  await textsAfterOutcome({ ...base, outcome: "ni", apptBefore: null, apptAfter: null });
+  assert.equal(sent.at(-1)!.text, "Premier Wellness: Thanks Pat. Call (214) 555-0100 anytime. Reply STOP to opt out.");
+});
+
+test("no-answer and not-interested texts are offers: they need offers consent and offers on", async () => {
+  consent(PAT, { appointments: true });
+  settings({ statusTextsJson: JSON.stringify({ na: true }) });
+  Object.assign(lead(), { stage: "cycle" });
+  await textsAfterOutcome({ clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT", outcome: "na", apptBefore: null, apptAfter: null });
+  assert.equal(sent.length, 0);
+  assert.equal(outbound({ kind: "status_noanswer" })[0].status, "skipped");
+});
+
+test("the appointment wording saved on the Texting page is what goes out, for every clinic", async () => {
+  consent(PAT, { appointments: true });
+  settings({
+    deskTemplatesJson: JSON.stringify({
+      appt_booked: "Premier Wellness: {{firstName}}, you're set at {{clinic}} on {{day}}, {{date}} at {{time}}. Call {{clinicPhone}} with questions. Reply STOP to opt out.",
+    }),
+  });
+  Object.assign(lead(), { firstName: "Jordan" });
+  await textsAfterOutcome({ clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT", outcome: "book", apptBefore: null, apptAfter: APPT });
+  assert.equal(sent.at(-1)!.text, "Premier Wellness: Jordan, you're set at Oak Clinic on Thursday, Dec 10 at 2:30 PM. Call (214) 555-0100 with questions. Reply STOP to opt out.");
+});
+
+test("no follow-up text after a double-dial's first voicemail, or after 'Didn't ask to be contacted'", async () => {
+  consent(PAT, { appointments: true, marketing: true });
+  settings({ marketingEnabled: true, statusTextsJson: JSON.stringify({ na: true, ni: true }) });
+  const base = { clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT", apptBefore: null, apptAfter: null };
+  Object.assign(lead(), { stage: "cycle" });
+  await textsAfterOutcome({ ...base, outcome: "vm", redialNext: true });
+  assert.equal(outbound().length, 0);
+  Object.assign(lead(), { stage: "lost" });
+  await textsAfterOutcome({ ...base, outcome: "ni", reason: "Didn't ask to be contacted" });
+  assert.equal(outbound().length, 0);
+  assert.ok(audits("sms.status_text_held").length >= 1);
+});
+
+test("a status text held for quiet hours isn't sent once their status changed", async () => {
+  clock = new Date("2026-12-09T03:30:00Z"); // 9:30 PM Central: offers wait for the morning
+  consent(PAT, { appointments: true, marketing: true });
+  settings({ marketingEnabled: true, statusTextsJson: JSON.stringify({ na: true }) });
+  Object.assign(lead(), { stage: "cycle" });
+  await textsAfterOutcome({ clinicId: "clinic-a", leadId: "lead-1", userId: "agent-1", userRole: "CALL_AGENT", outcome: "na", apptBefore: null, apptAfter: null });
+  assert.equal(outbound({ kind: "status_noanswer" })[0].status, "queued");
+  // They called back and booked before morning.
+  Object.assign(lead(), { stage: "booked", apptAt: APPT });
+  clock = new Date("2026-12-09T17:00:00Z");
+  await processQueue();
+  const row = outbound({ kind: "status_noanswer" })[0];
+  assert.equal(row.status, "skipped");
+  assert.equal(row.skipReason, "status_changed");
+  assert.equal(sent.length, 0);
+});

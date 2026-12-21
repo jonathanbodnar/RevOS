@@ -4,13 +4,54 @@
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { DEFAULT_REMINDER_TIMING, type ReminderTiming } from "../texting/schedule";
-import { isFlowKey, resolveFlowSettings, type FlowKey, type FlowSettings, type FlowSettingsPatch } from "./settings";
+import { isFlowKey, parseTemplates, resolveFlowSettings, type FlowKey, type FlowSettings, type FlowSettingsPatch } from "./settings";
 import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, templateProblems, type TemplateKey } from "./templates";
 
+/** The flows' wording saved for every clinic (Admin → Flows → Texts for every clinic). */
+async function allClinicsTemplates(): Promise<string | null> {
+  const row = await prisma.callCenterSettings.findUnique({ where: { id: "default" }, select: { flowTemplatesJson: true } });
+  return row?.flowTemplatesJson ?? null;
+}
+
 export async function loadFlowSettings(clinicId: string | null | undefined): Promise<FlowSettings> {
-  if (!clinicId) return resolveFlowSettings(null);
-  const row = await prisma.clinicFlowSettings.findUnique({ where: { clinicId } });
-  return resolveFlowSettings(row);
+  const [row, all] = await Promise.all([clinicId ? prisma.clinicFlowSettings.findUnique({ where: { clinicId } }) : null, allClinicsTemplates()]);
+  return resolveFlowSettings(row, all);
+}
+
+/**
+ * Save the wording every clinic without its own uses. Each is checked first
+ * (templateProblems); null or the built-in default puts the default back.
+ */
+export async function saveAllClinicsTemplate(input: { key: TemplateKey; body: string | null; userId: string; role: string | null }) {
+  const custom = parseTemplates(await allClinicsTemplates());
+  const body = input.body?.trim() || null;
+  if (!body || body === DEFAULT_TEMPLATES[input.key]) delete custom[input.key];
+  else {
+    const problems = templateProblems(input.key, body);
+    if (problems.length) {
+      await logAudit({
+        actorId: input.userId,
+        actorRole: input.role,
+        action: "flow.templates.update_refused",
+        targetType: "CallCenterSettings",
+        targetId: "default",
+        metadata: { key: input.key, problems: problems.length },
+      });
+      return { ok: false as const, problems };
+    }
+    custom[input.key] = body;
+  }
+  const flowTemplatesJson = Object.keys(custom).length ? JSON.stringify(custom) : null;
+  await prisma.callCenterSettings.upsert({ where: { id: "default" }, create: { id: "default", flowTemplatesJson }, update: { flowTemplatesJson } });
+  await logAudit({
+    actorId: input.userId,
+    actorRole: input.role,
+    action: "flow.templates.update",
+    targetType: "CallCenterSettings",
+    targetId: "default",
+    metadata: { key: input.key, custom: !!custom[input.key] },
+  });
+  return { ok: true as const, templates: { ...DEFAULT_TEMPLATES, ...custom }, custom };
 }
 
 /** Settings per clinic for one run (each clinic read once). */
@@ -77,7 +118,8 @@ export async function setFlowPaused(input: { clinicId: string; flow: FlowKey; pa
 
 /**
  * Save a clinic's settings. Templates are checked first (each must pass
- * templateProblems); a template equal to the default is stored as "default".
+ * templateProblems); a template equal to every clinic's wording is stored as
+ * "default", so it follows later changes to that wording.
  * Returns the problems by template when any fail; nothing is saved then.
  */
 export async function saveFlowSettings(input: {
@@ -93,11 +135,13 @@ export async function saveFlowSettings(input: {
 
   if (patch.templates) {
     const problems: Partial<Record<TemplateKey, string[]>> = {};
-    const custom = resolveFlowSettings(cur).customTemplates;
+    const resolved = resolveFlowSettings(cur, await allClinicsTemplates());
+    const custom = resolved.customTemplates;
     for (const k of TEMPLATE_KEYS) {
       if (!(k in patch.templates)) continue;
       const body = patch.templates[k]?.trim() ?? null;
-      if (!body || body === DEFAULT_TEMPLATES[k]) {
+      // The wording every clinic uses is "default" for this clinic too.
+      if (!body || body === resolved.baseTemplates[k]) {
         if (custom[k] !== undefined) changed.push(`template:${k}`);
         delete custom[k];
         continue;

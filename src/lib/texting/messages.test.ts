@@ -21,7 +21,6 @@ import {
   TEST_TEXT,
   addressLine,
   apptParts,
-  appointmentText,
   classifyReply,
   offerChecks,
   offerProblems,
@@ -29,10 +28,10 @@ import {
   textProblems,
   textsLabel,
   textsState,
-  type ApptTextKind,
   type ClinicTextInfo,
   type OutKind,
 } from "./messages";
+import { appointmentText, DEFAULT_DESK_TEXTS, DESK_TEXT_KEYS, deskTextValues, renderDeskText, type ApptTextKind } from "./desk-texts";
 import { DEFAULT_TEMPLATES, SAMPLE_VALUES, TEMPLATE_KEYS, TEMPLATE_KIND, renderTemplate } from "../flows/templates";
 
 const SHORT: ClinicTextInfo = { name: "Oak Clinic", address: "100 Main St, Dallas, TX 75201", phone: "(214) 555-0100", tz: "America/Chicago" };
@@ -58,6 +57,10 @@ function allTexts(info: ClinicTextInfo): [OutKind, string][] {
     ["help", defaultHelpText()],
     ["test", TEST_TEXT],
     ...APPT_KINDS.map((k) => [k, appointmentText(k, info, APPT)] as [OutKind, string]),
+    // The desk's status texts (desk-texts.ts), with a long first name.
+    ...DESK_TEXT_KEYS.filter((k) => k.startsWith("status_")).map(
+      (k) => [k, renderDeskText(DEFAULT_DESK_TEXTS[k], deskTextValues(info, APPT, "Alexandria"))] as [OutKind, string],
+    ),
     // The flows' default wording (src/lib/flows/templates.ts), with this clinic's name.
     ...TEMPLATE_KEYS.map(
       (k) => [TEMPLATE_KIND[k], renderTemplate(DEFAULT_TEMPLATES[k], { ...SAMPLE_VALUES, clinic: info.name, clinicPhone: info.phone ?? "" })] as [OutKind, string],

@@ -16,6 +16,7 @@ const ACTIONS = [
   "ui.call_desk.cancel_prompt",
   "ui.call_center_team.slack_test",
   "ui.call_center_team.error",
+  "ui.call_desk.reason",
   // The clinic's call script on the desk (Admin → Flows sets it); detail = open/close.
   "ui.call_desk.script_toggle",
   "ui.call_center.error",
@@ -30,6 +31,7 @@ const ACTIONS = [
   "ui.texting.dismiss",
   // The account-texts switch tapped (reason = on/off); the change itself is sms_settings.update.
   "ui.texting.account_toggle",
+  "ui.texting.desk_text_open",
   "ui.texting_offers.error",
 ] as const;
 
