@@ -194,7 +194,8 @@ export async function disconnectIntegration(args: {
   if (!row) return null;
   const saved = await prisma.clinicIntegration.update({
     where: { id: row.id },
-    data: { status: "disconnected", credentials: null, lastError: null },
+    // Two-way stops too: a reconnect (maybe another account) is turned on again on purpose.
+    data: { status: "disconnected", credentials: null, lastError: null, appointmentsSync: false },
     select: ROW_SELECT,
   });
   await logAudit({
@@ -440,17 +441,21 @@ export async function bookingSettingsView(clinicId: string): Promise<BookingSett
 }
 
 /** Turn two-way (bookings made in the CRM come into RevOS) on or off. */
-export async function setAppointmentsSync(args: { clinicId: string; on: boolean; actorId: string; actorRole: string }): Promise<string> {
+export async function setAppointmentsSync(args: { clinicId: string; on: boolean; actorId: string; actorRole: string; syncNow?: boolean }): Promise<string> {
   const row = await prisma.clinicIntegration.findFirst({
     where: { clinicId: args.clinicId, status: "connected" },
     orderBy: { updatedAt: "desc" },
-    select: { id: true, provider: true },
+    select: { id: true, provider: true, bookingConfig: true },
   });
   if (!row || !(CRM_PROVIDERS as readonly string[]).includes(row.provider)) throw new CrmError("Connect the clinic's CRM first.", "input");
   const adapter = adapterFor(row.provider as CrmProvider);
   if (args.on && (!adapter.fetchAppointments || adapter.unavailableReason())) {
     throw new CrmError(adapter.unavailableReason() ?? `${adapter.label} can't send RevOS its appointments.`, "unavailable");
   }
+  if (args.on && row.provider === "mindbody" && !configOf(row.bookingConfig).locationId) {
+    throw new CrmError("Pick the clinic's Mindbody location in the booking settings first (one Mindbody site can hold several clinics).", "input");
+  }
+  if (args.syncNow) return row.id;
   await prisma.clinicIntegration.update({ where: { id: row.id }, data: { appointmentsSync: args.on, ...(args.on ? {} : { appointmentsError: null }) } });
   await logAudit({
     actorId: args.actorId,

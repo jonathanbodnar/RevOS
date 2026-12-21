@@ -227,14 +227,14 @@ function TwoWay({ clinicId, settings, isSuper, tz }: { clinicId: string; setting
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  async function set(on: boolean) {
+  async function set(on: boolean, syncNow = false) {
     setBusy(true);
     setMsg(null);
-    trackSchedule("ui.call_center_bookings.two_way", { target: settings.provider ?? undefined, detail: on ? "on" : "off" });
+    trackSchedule("ui.call_center_bookings.two_way", { target: settings.provider ?? undefined, detail: syncNow ? "sync_now" : on ? "on" : "off" });
     const res = await fetch(`/api/call-center/${clinicId}/bookings/two-way`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ on }),
+      body: JSON.stringify({ on, ...(syncNow ? { syncNow: true } : {}) }),
     }).catch(() => null);
     const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string; data?: { counts: Record<string, number> | null } };
     setBusy(false);
@@ -267,7 +267,7 @@ function TwoWay({ clinicId, settings, isSuper, tz }: { clinicId: string; setting
         <div className="flex gap-2">
           {settings.appointmentsSync ? (
             <>
-              <button className="btn-secondary" disabled={busy} onClick={() => void set(true)}>
+              <button className="btn-secondary" disabled={busy} onClick={() => void set(true, true)}>
                 {busy ? "Syncing…" : "Sync now"}
               </button>
               <button className="btn-ghost" disabled={busy} onClick={() => void set(false)}>

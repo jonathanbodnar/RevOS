@@ -1376,6 +1376,8 @@ model ClinicIntegration {
   lastAppointmentsAt DateTime?
   /// Short message from the last failed appointments sync (never a vendor body).
   appointmentsError  String?
+  /// A sync holds this while it runs, so two never run at once.
+  appointmentsSyncingUntil DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 

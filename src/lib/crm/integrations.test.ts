@@ -158,7 +158,7 @@ test("Mindbody can't be connected until RevOS has its developer key", async () =
 test("disconnecting forgets the credentials", async () => {
   mock.method(prisma.clinicIntegration, "findUnique", async () => row());
   const view = await disconnectIntegration({ clinicId: "clinic-1", provider: "zenoti", actor: staff });
-  assert.deepEqual(integrationUpdates[0], { status: "disconnected", credentials: null, lastError: null });
+  assert.deepEqual(integrationUpdates[0], { status: "disconnected", credentials: null, lastError: null, appointmentsSync: false });
   assert.equal(view?.status, "disconnected");
   assert.equal(audits[0].action, "crm.disconnect");
 });

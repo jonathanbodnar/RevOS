@@ -422,11 +422,14 @@ export function mindbodyStatus(raw: string | null): CrmAppointmentStatus {
   return "booked";
 }
 
-async function fetchAppointments(creds: Credentials, opts: { fromDay: string; toDay: string }): Promise<CrmAppointmentRecord[]> {
+async function fetchAppointments(creds: Credentials, opts: { fromDay: string; toDay: string; config: Record<string, string> }): Promise<CrmAppointmentRecord[]> {
   const reason = unavailableReason();
   if (reason) throw new CrmError(reason, "unavailable");
   const siteId = creds.siteId;
   if (!siteId) throw new CrmError("Connect Mindbody again.", "auth");
+  // One Mindbody site can hold several RevOS clinics: only this clinic's location.
+  const locationId = opts.config.locationId;
+  if (!locationId) throw new CrmError("Pick the clinic's Mindbody location in the booking settings first.", "input");
   const token = await issueToken(siteId);
   const raw: Record<string, unknown>[] = [];
   for (let offset = 0; offset < 10_000; offset += MINDBODY_PAGE_SIZE) {
@@ -437,9 +440,10 @@ async function fetchAppointments(creds: Credentials, opts: { fromDay: string; to
         ["request.endDate", `${opts.toDay}T00:00:00`],
         ["request.limit", String(MINDBODY_PAGE_SIZE)],
         ["request.offset", String(offset)],
+        ["request.locationIds", locationId],
       ],
     });
-    const page = arr(body.Appointments).map(obj);
+    const page = arr(body.Appointments).map(obj).filter((a) => !str(a.LocationId) || str(a.LocationId) === locationId);
     raw.push(...page);
     if (page.length < MINDBODY_PAGE_SIZE) break;
   }
@@ -467,11 +471,13 @@ async function fetchAppointments(creds: Credentials, opts: { fromDay: string; to
       serviceId: str(a.SessionTypeId),
       serviceName: str(obj(a.SessionType).Name) ?? null,
       person: {
-        externalId: clientId,
+        // The same id lead imports keep (clientRecord: UniqueId, else Id).
+        externalId: str(c.UniqueId) ?? clientId,
         firstName: str(c.FirstName),
         lastName: str(c.LastName),
         email: str(c.Email),
         phone: str(c.MobilePhone) ?? str(c.HomePhone) ?? str(c.WorkPhone),
+        phones: [str(c.MobilePhone), str(c.HomePhone), str(c.WorkPhone)],
       },
     });
   }

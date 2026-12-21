@@ -92,28 +92,39 @@ the clinic's Bookings tab ("Bring <CRM> bookings into RevOS", with "Sync now").
 Every 10 minutes (`.github/workflows/crm-appointments.yml`,
 `GET /api/cron/crm-appointments`), and at once when Mindbody sends a webhook,
 RevOS reads the clinic's appointments from yesterday to 30 days ahead and keeps
-one `CrmAppointment` row per appointment. It acts only on what's new or changed
-since it last acted (`appliedKey`), so a change made in RevOS that the CRM
-doesn't know yet is never undone.
+one `CrmAppointment` row per appointment (written only when it changed; rows
+more than 2 days past are deleted). RevOS's own decisions always win over what
+the CRM merely still shows:
 
-- **Which lead:** the appointment's lead, else that CRM's lead with the person's
-  CRM id, else the clinic's lead with that phone, else a new lead (source = the CRM).
-- **Consults only:** the service the clinic books consults as (booking
-  settings), or any service named "consult". Other visits are kept, not applied.
-- **Booked** → the lead is booked for that time (`bookedVia` "clinic_crm"); a new
-  time is a move. **Cancelled / no-show** at the booked time → rebooks, as the
-  desk's marks. **Arrived / completed** → showed. Do-not-call leads keep their status.
-- Each change is a `LeadActivity` (kind `crm`: `crm_booked`, `crm_moved`,
-  `crm_cancelled`, `crm_noshow`, `crm_showed`). No texts are sent for them, and
-  they don't count as dials. The flash sheet's rows follow (booked and showed leads).
-- A booking RevOS sent itself is only acted on when the clinic changes it in the CRM.
+- **Upcoming consults only.** Past appointments are recorded, never applied;
+  other services are recorded, not applied (the clinic's consult service, or a
+  service named "consult").
+- **Once per change** (`appliedKey` = status and time), so a change made in
+  RevOS that the CRM doesn't have yet is never undone.
+- **Per lead, cancels first, then bookings**: a consult re-made at the same time ends booked.
+- **Booked:** a lead that isn't booked is booked (`bookedVia` "clinic_crm"),
+  unless RevOS cancelled or moved that very consult. A lead booked at another
+  time is moved only when the clinic made that booking too, or it's the one
+  RevOS sent and the clinic moved it. Do-not-call and showed leads stay.
+- **Cancelled / no-show** at the booked time, once it was seen booked: rebooks,
+  and RevOS's booking row is marked cancelled (nothing to cancel in the CRM).
+- **Arrived / completed** at that time: showed.
+- **Which lead:** the appointment's lead, else that CRM's lead with the
+  person's id, else a lead with one of their phones (moves and cancels need the
+  same first name). A new lead only for an upcoming booked consult of someone
+  who isn't already the clinic's patient.
+- Each change is a `LeadActivity` (kind `crm`); no texts, not dials. RevOS's
+  reminders skip consults the clinic booked (the clinic's CRM sends its own).
+- **One sync per integration at a time** (`appointmentsSyncingUntil`). A CRM
+  refusing RevOS's key turns two-way off, with why, on the Bookings tab.
+  Disconnecting turns it off too.
 
 Per CRM:
 
 | CRM | Reads appointments | Takes RevOS bookings | Notes |
 | --- | --- | --- | --- |
 | Zenoti | `GET /v1/appointments` a week at a time | yes | Zenoti doesn't document its status numbers, so each week is read with and without cancelled/no-shows: one only in the second was cancelled (a no-show once past). No webhook for regular appointments. |
-| Mindbody | `GET /appointment/staffappointments` + clients | yes | Webhooks `appointmentBooking.*` at `/api/webhooks/crm/mindbody`, signed (`X-Mindbody-Signature`, key in `MINDBODY_WEBHOOK_SIGNATURE_KEY`). Needs RevOS's Mindbody developer keys (`MINDBODY_*`). |
+| Mindbody | `GET /appointment/staffappointments` for the clinic's location + clients | yes | Needs the clinic's location in the booking settings (a site can hold several clinics). Webhooks `appointmentBooking.*` at `/api/webhooks/crm/mindbody`, signed (`X-Mindbody-Signature`, key in `MINDBODY_WEBHOOK_SIGNATURE_KEY`); a burst of events is one sync. Needs RevOS's Mindbody developer keys (`MINDBODY_*`). |
 | Boulevard | Admin API `appointments(locationId, query)` | no (goes on "Bookings to enter") | Needs RevOS's Boulevard app (`BOULEVARD_API_KEY`, `BOULEVARD_API_SECRET`, optional `BOULEVARD_ENV=sandbox`); the clinic enters its Business ID. |
 | Podium | no | no | Needs an approved Podium partner app; connecting records the request. |
 | Aesthetic Record | no | no | No public API. |

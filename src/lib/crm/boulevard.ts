@@ -137,7 +137,8 @@ async function fetchLeads(creds: Credentials, opts: FetchOptions): Promise<Fetch
   const cur = decodeCursor(opts.cursor);
   const after = typeof cur?.a === "string" ? cur.a : null;
   const start = typeof cur?.n === "number" ? cur.n : 0;
-  const since = typeof cur?.s === "string" ? cur.s : cur ? null : opts.since ? opts.since.toISOString() : null;
+  const since =
+    typeof cur?.s === "string" && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(cur.s) ? cur.s : cur ? null : opts.since ? opts.since.toISOString() : null;
   const records: LeadRecord[] = [];
   let cursor = after;
   let more = true;
@@ -181,6 +182,7 @@ export function boulevardStatus(state: string | null, cancelled: boolean): CrmAp
 }
 
 async function fetchAppointments(creds: Credentials, opts: { fromDay: string; toDay: string }): Promise<CrmAppointmentRecord[]> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(opts.fromDay) || !/^\d{4}-\d{2}-\d{2}$/.test(opts.toDay)) throw new CrmError("Bad dates.", "input");
   const { businessId, locationId } = creds;
   if (!businessId || !locationId) throw new CrmError("Connect Boulevard again.", "auth");
   const out: CrmAppointmentRecord[] = [];

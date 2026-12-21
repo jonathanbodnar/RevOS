@@ -17,7 +17,7 @@ import type { CrmAppointmentRecord } from "./types";
 
 process.env.FIELD_ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY ?? crypto.randomBytes(32).toString("hex");
 
-const MODELS = ["clinicIntegration", "crmAppointment", "consultBooking", "lead", "leadActivity", "auditLog", "callRules", "clinic"];
+const MODELS = ["clinicIntegration", "crmAppointment", "consultBooking", "lead", "leadActivity", "auditLog", "callRules", "clinic", "customer"];
 let db: MemoryDb;
 let restorePrisma: () => void;
 let appts: CrmAppointmentRecord[];
@@ -51,6 +51,8 @@ beforeEach(() => {
           appointmentsSync: true,
           credentials: encryptField(JSON.stringify({ apiKey: "k", centerId: "c" })),
           bookingConfig: { serviceId: "svc-consult" },
+          updatedAt: new Date("2026-12-01T00:00:00Z"),
+          appointmentsSyncingUntil: null,
         },
       ],
     },
@@ -68,26 +70,26 @@ const outcomes = () => db.tables.leadActivity.map((a) => a.outcome);
 test("a consult booked in the CRM books the lead with that phone, once", async () => {
   db.tables.lead.push({ id: "lead-1", clinicId: "clinic-a", phone: "2145550123", stage: "cycle", apptAt: null });
   appts = [appt()];
-  const c = await syncIntegrationAppointments("int-1", NOW);
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
   assert.equal(c.booked, 1);
   assert.equal(lead()!.stage, "booked");
   assert.equal((lead()!.apptAt as Date).toISOString(), "2026-12-23T20:30:00.000Z");
   assert.equal(lead()!.bookedVia, "clinic_crm");
   // Nothing changed in the CRM: nothing happens.
-  assert.equal((await syncIntegrationAppointments("int-1", NOW)).unchanged, 1);
+  assert.equal((await syncIntegrationAppointments("int-1", NOW))!.unchanged, 1);
   assert.deepEqual(outcomes(), ["crm_booked"]);
 });
 
 test("someone new becomes a lead from that CRM; moves and cancels follow", async () => {
   appts = [appt()];
-  const first = await syncIntegrationAppointments("int-1", NOW);
+  const first = (await syncIntegrationAppointments("int-1", NOW))!;
   assert.equal(first.newLeads, 1);
   assert.equal(lead()!.source, "zenoti");
   assert.equal(lead()!.externalId, "G1");
   appts = [appt({ startLocal: "2026-12-24T09:00" })];
-  assert.equal((await syncIntegrationAppointments("int-1", NOW)).moved, 1);
+  assert.equal((await syncIntegrationAppointments("int-1", NOW))!.moved, 1);
   appts = [appt({ startLocal: "2026-12-24T09:00", status: "cancelled" })];
-  assert.equal((await syncIntegrationAppointments("int-1", NOW)).cancelled, 1);
+  assert.equal((await syncIntegrationAppointments("int-1", NOW))!.cancelled, 1);
   assert.equal(lead()!.stage, "resched");
   assert.equal(lead()!.apptAt, null);
   assert.deepEqual(outcomes(), ["crm_booked", "crm_moved", "crm_cancelled"]);
@@ -104,7 +106,7 @@ test("a change RevOS made isn't undone by the next sync while the CRM says the s
 
 test("other visits are kept, not applied; a booking RevOS sent is only acted on when the clinic changes it", async () => {
   appts = [appt({ externalId: "B1", serviceId: "svc-facial", serviceName: "Facial" })];
-  const c = await syncIntegrationAppointments("int-1", NOW);
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
   assert.equal(c.notConsult, 1);
   assert.equal(db.tables.lead.length, 0);
   assert.equal(db.tables.crmAppointment[0].isConsult, false);
@@ -112,7 +114,7 @@ test("other visits are kept, not applied; a booking RevOS sent is only acted on 
   db.tables.lead.push({ id: "lead-2", clinicId: "clinic-a", phone: "2145550123", stage: "booked", apptAt: new Date("2026-12-23T20:30:00Z") });
   db.tables.consultBooking.push({ id: "cb-1", clinicId: "clinic-a", leadId: "lead-2", crmProvider: "zenoti", crmExternalId: "R1" });
   appts = [appt({ externalId: "R1" })];
-  assert.equal((await syncIntegrationAppointments("int-1", NOW)).unchanged, 1);
+  assert.equal((await syncIntegrationAppointments("int-1", NOW))!.unchanged, 1);
   assert.equal(db.tables.crmAppointment.find((a) => a.externalId === "R1")!.fromRevos, true);
   appts = [appt({ externalId: "R1", status: "no_show" })];
   await syncIntegrationAppointments("int-1", NOW);
@@ -127,7 +129,7 @@ test("a do-not-call lead keeps its status; nothing happens while two-way is off"
   assert.equal(lead()!.stage, "dnc");
   db.tables.clinicIntegration[0].appointmentsSync = false;
   appts = [appt({ externalId: "Z9" })];
-  assert.equal((await syncIntegrationAppointments("int-1", NOW)).seen, 0);
+  assert.equal((await syncIntegrationAppointments("int-1", NOW))!.seen, 0);
 });
 
 test("consults: the clinic's consult service, or a service named consult", () => {
@@ -177,7 +179,7 @@ test("Zenoti: an appointment missing from the on-the-books list was cancelled (o
     ];
     return new Response(JSON.stringify(rows), { status: 200 });
   });
-  const out = await ADAPTERS.zenoti.fetchAppointments!({ apiKey: "k", centerId: "c" }, { fromDay: "2099-01-05", toDay: "2099-01-06" });
+  const out = await ADAPTERS.zenoti.fetchAppointments!({ apiKey: "k", centerId: "c" }, { fromDay: "2099-01-05", toDay: "2099-01-06", config: {}, nowLocal: "2099-01-01T09:00" });
   assert.deepEqual(
     out.map((a) => [a.externalId, a.status, a.startLocal]).sort(),
     [
@@ -186,4 +188,52 @@ test("Zenoti: an appointment missing from the on-the-books list was cancelled (o
     ],
   );
   assert.equal(calls.length, 2);
+});
+
+test("a past appointment is recorded, never applied, and never makes a lead", async () => {
+  appts = [appt({ startLocal: "2026-12-20T10:00", status: "completed" }), appt({ externalId: "A2", startLocal: "2026-12-20T11:00" })];
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
+  assert.equal(c.past, 2);
+  assert.equal(db.tables.lead.length, 0);
+});
+
+test("a consult RevOS cancelled isn't revived by the CRM still showing it", async () => {
+  db.tables.lead.push({ id: "lead-4", clinicId: "clinic-a", phone: "2145550123", stage: "resched", apptAt: null, bookedVia: "phone" });
+  db.tables.consultBooking.push({ id: "cb-2", clinicId: "clinic-a", leadId: "lead-4", apptAt: new Date("2026-12-23T20:30:00Z"), crmStatus: "to_enter", cancelledAt: new Date("2026-12-21T15:00:00Z"), createdAt: new Date("2026-12-20T15:00:00Z") });
+  appts = [appt()];
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
+  assert.equal(c.kept, 1);
+  assert.equal(lead()!.stage, "resched");
+});
+
+test("a booking the desk made at another time isn't moved by a different CRM appointment", async () => {
+  db.tables.lead.push({ id: "lead-5", clinicId: "clinic-a", phone: "2145550123", stage: "booked", apptAt: new Date("2026-12-28T16:00:00Z"), bookedVia: "phone", firstName: "Pat" });
+  appts = [appt()];
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
+  assert.equal(c.kept, 1);
+  assert.equal((lead()!.apptAt as Date).toISOString(), "2026-12-28T16:00:00.000Z");
+});
+
+test("a consult re-made at the same time ends booked, whatever order the CRM lists them", async () => {
+  appts = [appt()];
+  await syncIntegrationAppointments("int-1", NOW);
+  // The clinic cancelled A1 and made A2 at the same time; A2 listed first.
+  appts = [appt({ externalId: "A2" }), appt({ status: "cancelled" })];
+  await syncIntegrationAppointments("int-1", NOW);
+  assert.equal(lead()!.stage, "booked");
+});
+
+test("an existing patient booking a consult doesn't become a call-center lead", async () => {
+  db.tables.customer.push({ id: "cust-1", clinicId: "clinic-a", phone: "2145550123" });
+  appts = [appt()];
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
+  assert.equal(c.newLeads, 0);
+  assert.equal(db.tables.lead.length, 0);
+});
+
+test("one sync at a time per integration", async () => {
+  db.tables.clinicIntegration[0].appointmentsSyncingUntil = new Date(NOW.getTime() + 60_000);
+  appts = [appt()];
+  assert.equal(await syncIntegrationAppointments("int-1", NOW), null);
+  assert.equal(db.tables.lead.length, 0);
 });

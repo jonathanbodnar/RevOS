@@ -96,6 +96,8 @@ export type BookingField = {
 export type CrmPersonRef = {
   externalId: string | null;
   phone: string | null;
+  /** Every phone the CRM has for them (the first is `phone`). */
+  phones?: (string | null)[];
   email: string | null;
   firstName: string | null;
   lastName: string | null;
@@ -150,7 +152,10 @@ export interface CrmAdapter {
    * Appointments starting from `fromDay` up to (not including) `toDay`, clinic
    * local days ("YYYY-MM-DD"), cancelled and no-shows included. Two-way CRMs only.
    */
-  fetchAppointments?(credentials: Credentials, opts: { fromDay: string; toDay: string }): Promise<CrmAppointmentRecord[]>;
+  fetchAppointments?(
+    credentials: Credentials,
+    opts: { fromDay: string; toDay: string; config: Record<string, string>; nowLocal: string },
+  ): Promise<CrmAppointmentRecord[]>;
 }
 
 export type CrmErrorKind = "input" | "auth" | "pending" | "rate" | "unavailable" | "upstream" | "not_found";

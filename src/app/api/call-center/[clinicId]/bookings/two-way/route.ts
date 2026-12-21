@@ -7,7 +7,7 @@ import { bookingSettingsView, crmErrorResponse, setAppointmentsSync } from "@/li
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
 
-const Body = z.strictObject({ on: z.boolean() });
+const Body = z.strictObject({ on: z.boolean(), syncNow: z.boolean().optional() });
 
 /**
  * Two-way with the clinic's CRM (super admins): turn it on (and sync now) or
@@ -20,8 +20,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
   const parsed = Body.safeParse(await readJson(req));
   if (!parsed.success) return bad("Invalid input");
   try {
-    const id = await setAppointmentsSync({ clinicId: r.clinicId, on: parsed.data.on, actorId: r.session.user.id, actorRole: r.session.user.originalRole });
-    const counts = parsed.data.on ? await syncIntegrationAppointments(id) : null;
+    const actor = { id: r.session.user.id, role: r.session.user.originalRole };
+    // "Sync now" leaves the switch alone; turning it on syncs at once.
+    const id = await setAppointmentsSync({ clinicId: r.clinicId, on: parsed.data.on, actorId: actor.id, actorRole: actor.role, syncNow: parsed.data.syncNow });
+    const counts = parsed.data.on ? await syncIntegrationAppointments(id, new Date(), actor) : null;
+    if (parsed.data.on && counts === null) return NextResponse.json({ error: "A sync is running now. Try again in a minute." }, { status: 409 });
     return NextResponse.json({ data: { view: await bookingSettingsView(r.clinicId), counts } });
   } catch (e) {
     return crmErrorResponse(e);

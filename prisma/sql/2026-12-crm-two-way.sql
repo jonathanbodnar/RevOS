@@ -7,7 +7,8 @@ BEGIN;
 -- AlterTable
 ALTER TABLE "ClinicIntegration" ADD COLUMN     "appointmentsError" TEXT,
 ADD COLUMN     "appointmentsSync" BOOLEAN NOT NULL DEFAULT false,
-ADD COLUMN     "lastAppointmentsAt" TIMESTAMP(3);
+ADD COLUMN     "lastAppointmentsAt" TIMESTAMP(3),
+ADD COLUMN     "appointmentsSyncingUntil" TIMESTAMP(3);
 
 -- CreateTable
 CREATE TABLE "CrmAppointment" (
