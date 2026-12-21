@@ -85,6 +85,42 @@ Every consult booked on the desk (a new appointment, a moved one, or a cancel) b
 - **⚠️ Verify the pre-retry checks against a live account before turning sending on.** Zenoti: `GET /v1/guests/{id}/appointments?start_date&end_date`, matched on `start_time_in_center` (or each `appointment_services` entry's), falling back to `start_time` only when no center time is given. Mindbody: `GET /appointment/staffappointments?request.clientId&request.startDate&request.endDate`, matched on `StartDateTime` and requiring `ClientId` to be this client. If either field name differs on a real account, "Send again" could miss an existing appointment.
 - **Stuck sends:** a booking waiting to send, or mid-send, for over 15 minutes shows on the clinic's list as "check your CRM" and in the anomaly queue (`booking_stuck`). Cancelled while stuck, it shows as "cancel it in your CRM" (unless it was a no-show or a cancel the clinic reported).
 
+## Two-way: bookings made in the clinic's CRM come into RevOS
+
+`src/lib/crm/appointments-sync.ts`, switched on per clinic by a super admin on
+the clinic's Bookings tab ("Bring <CRM> bookings into RevOS", with "Sync now").
+Every 10 minutes (`.github/workflows/crm-appointments.yml`,
+`GET /api/cron/crm-appointments`), and at once when Mindbody sends a webhook,
+RevOS reads the clinic's appointments from yesterday to 30 days ahead and keeps
+one `CrmAppointment` row per appointment. It acts only on what's new or changed
+since it last acted (`appliedKey`), so a change made in RevOS that the CRM
+doesn't know yet is never undone.
+
+- **Which lead:** the appointment's lead, else that CRM's lead with the person's
+  CRM id, else the clinic's lead with that phone, else a new lead (source = the CRM).
+- **Consults only:** the service the clinic books consults as (booking
+  settings), or any service named "consult". Other visits are kept, not applied.
+- **Booked** → the lead is booked for that time (`bookedVia` "clinic_crm"); a new
+  time is a move. **Cancelled / no-show** at the booked time → rebooks, as the
+  desk's marks. **Arrived / completed** → showed. Do-not-call leads keep their status.
+- Each change is a `LeadActivity` (kind `crm`: `crm_booked`, `crm_moved`,
+  `crm_cancelled`, `crm_noshow`, `crm_showed`). No texts are sent for them, and
+  they don't count as dials. The flash sheet's rows follow (booked and showed leads).
+- A booking RevOS sent itself is only acted on when the clinic changes it in the CRM.
+
+Per CRM:
+
+| CRM | Reads appointments | Takes RevOS bookings | Notes |
+| --- | --- | --- | --- |
+| Zenoti | `GET /v1/appointments` a week at a time | yes | Zenoti doesn't document its status numbers, so each week is read with and without cancelled/no-shows: one only in the second was cancelled (a no-show once past). No webhook for regular appointments. |
+| Mindbody | `GET /appointment/staffappointments` + clients | yes | Webhooks `appointmentBooking.*` at `/api/webhooks/crm/mindbody`, signed (`X-Mindbody-Signature`, key in `MINDBODY_WEBHOOK_SIGNATURE_KEY`). Needs RevOS's Mindbody developer keys (`MINDBODY_*`). |
+| Boulevard | Admin API `appointments(locationId, query)` | no (goes on "Bookings to enter") | Needs RevOS's Boulevard app (`BOULEVARD_API_KEY`, `BOULEVARD_API_SECRET`, optional `BOULEVARD_ENV=sandbox`); the clinic enters its Business ID. |
+| Podium | no | no | Needs an approved Podium partner app; connecting records the request. |
+| Aesthetic Record | no | no | No public API. |
+
+None of these has run against a live account yet: the request shapes follow each
+vendor's docs. Check the first live sync's counts (`crm.appointments.sync`).
+
 ## Clinic notes in RevOS
 
 The patient's Notes tab shows clinic notes next to RevOS notes. They're read-only and marked with their source.
@@ -131,6 +167,11 @@ The Consults Booked and Daily Flash sheets weren't available as files (they're G
 They look back 60 days. All the numbers, plus how far calendar links reach (30 days back, 120 ahead), are settings on the schedule page (`ScheduleSettings`, super admins).
 
 ## Telemetry
+
+Two-way: `crm.appointments.sync` (counts, when anything changed),
+`crm.appointments.sync_failed` (the error, also on the integration),
+`crm.appointments.toggle`, `crm.appointments.webhook`, and the Bookings tab's
+`ui.call_center_bookings.two_way` (`on` / `off`).
 
 **Views:**
 - `ui.team_schedule.view`

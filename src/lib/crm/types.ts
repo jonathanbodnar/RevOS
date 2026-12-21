@@ -8,7 +8,7 @@
  */
 import type { LeadRecord } from "../call-center/import";
 
-export const CRM_PROVIDERS = ["zenoti", "mindbody", "aesthetic_record"] as const;
+export const CRM_PROVIDERS = ["zenoti", "mindbody", "boulevard", "podium", "aesthetic_record"] as const;
 export type CrmProvider = (typeof CRM_PROVIDERS)[number];
 
 export function isCrmProvider(v: unknown): v is CrmProvider {
@@ -101,6 +101,23 @@ export type CrmPersonRef = {
   lastName: string | null;
 };
 
+/** booked | cancelled | no_show | arrived | completed (each CRM's words mapped to these). */
+export type CrmAppointmentStatus = "booked" | "cancelled" | "no_show" | "arrived" | "completed";
+
+/** One appointment read from the CRM (src/lib/crm/appointments-sync.ts). */
+export type CrmAppointmentRecord = {
+  externalId: string;
+  /** Clinic wall clock, "YYYY-MM-DDTHH:mm", when the CRM gives local time... */
+  startLocal: string | null;
+  /** ...else the instant (ISO with an offset), turned into clinic time by the sync. */
+  startUtc?: string | null;
+  status: CrmAppointmentStatus;
+  /** The service or session type booked, for telling consults from other visits. */
+  serviceId: string | null;
+  serviceName: string | null;
+  person: CrmPersonRef;
+};
+
 /** One visit or chart note read from the CRM. */
 export type CrmNoteRecord = { externalId: string; notedAt: Date; author: string | null; body: string };
 
@@ -129,6 +146,11 @@ export interface CrmAdapter {
   bookingFields?(credentials: Credentials): Promise<BookingField[]>;
   /** A patient's visit notes, newest first. Only CRMs whose API exposes them have it. */
   fetchNotes?(credentials: Credentials, person: CrmPersonRef, opts: { limit: number }): Promise<CrmNoteRecord[]>;
+  /**
+   * Appointments starting from `fromDay` up to (not including) `toDay`, clinic
+   * local days ("YYYY-MM-DD"), cancelled and no-shows included. Two-way CRMs only.
+   */
+  fetchAppointments?(credentials: Credentials, opts: { fromDay: string; toDay: string }): Promise<CrmAppointmentRecord[]>;
 }
 
 export type CrmErrorKind = "input" | "auth" | "pending" | "rate" | "unavailable" | "upstream" | "not_found";

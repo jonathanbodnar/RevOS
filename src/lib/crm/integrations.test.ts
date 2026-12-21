@@ -89,6 +89,8 @@ test("views list every connector and never carry credentials", async () => {
   assert.deepEqual(views.map((v) => [v.provider, v.status]), [
     ["zenoti", "connected"],
     ["mindbody", "not_connected"],
+    ["boulevard", "not_connected"],
+    ["podium", "not_connected"],
     ["aesthetic_record", "not_connected"],
   ]);
   assert.doesNotMatch(JSON.stringify(views), /zk_test|credentials|enc:v1/);

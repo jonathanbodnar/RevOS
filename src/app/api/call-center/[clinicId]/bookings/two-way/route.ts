@@ -1,0 +1,29 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { bad, clinicRoute, readJson } from "@/lib/call-center/route-helpers";
+import { syncIntegrationAppointments } from "@/lib/crm/appointments-sync";
+import { bookingSettingsView, crmErrorResponse, setAppointmentsSync } from "@/lib/crm/integrations";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 90;
+
+const Body = z.strictObject({ on: z.boolean() });
+
+/**
+ * Two-way with the clinic's CRM (super admins): turn it on (and sync now) or
+ * off. Bookings made in the CRM then come into RevOS (src/lib/crm/appointments-sync.ts).
+ */
+export async function POST(req: Request, ctx: { params: Promise<{ clinicId: string }> }) {
+  const r = await clinicRoute(ctx.params);
+  if ("error" in r) return r.error;
+  if (r.session.user.originalRole !== "SUPER_ADMIN") return bad("Only super admins can change this.", 403);
+  const parsed = Body.safeParse(await readJson(req));
+  if (!parsed.success) return bad("Invalid input");
+  try {
+    const id = await setAppointmentsSync({ clinicId: r.clinicId, on: parsed.data.on, actorId: r.session.user.id, actorRole: r.session.user.originalRole });
+    const counts = parsed.data.on ? await syncIntegrationAppointments(id) : null;
+    return NextResponse.json({ data: { view: await bookingSettingsView(r.clinicId), counts } });
+  } catch (e) {
+    return crmErrorResponse(e);
+  }
+}

@@ -193,6 +193,12 @@ export const OUTCOME_LABEL: Record<string, string> = {
   winback: "Win-back: plan ended, back on the list",
   winback_followup: "Win-back: follow-up",
   fee_pending: "Fee waiting for approval",
+  // The clinic's own CRM (kind "crm", src/lib/crm/appointments-sync.ts).
+  crm_booked: "Booked in the clinic's CRM",
+  crm_moved: "Moved in the clinic's CRM",
+  crm_cancelled: "Cancelled in the clinic's CRM",
+  crm_noshow: "No-show in the clinic's CRM",
+  crm_showed: "Showed (clinic's CRM)",
 };
 
 export type OutcomeButton = {

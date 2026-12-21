@@ -192,6 +192,7 @@ model Clinic {
 
   // Automated patient flows (src/lib/flows/): this clinic's overrides.
   flowSettings     ClinicFlowSettings?
+  crmAppointments CrmAppointment[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -1369,10 +1370,51 @@ model ClinicIntegration {
   /// Non-secret ids a booking needs. Zenoti: serviceId (+ therapistId).
   /// Mindbody: locationId, sessionTypeId, staffId.
   bookingConfig   Json?
+  /// Two-way: consults booked, moved or cancelled in the CRM come into RevOS
+  /// (src/lib/crm/appointments-sync.ts). Off until a super admin turns it on.
+  appointmentsSync   Boolean   @default(false)
+  lastAppointmentsAt DateTime?
+  /// Short message from the last failed appointments sync (never a vendor body).
+  appointmentsError  String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
   @@unique([clinicId, provider])
+}
+
+/// A clinic CRM's appointment as RevOS last saw it, and what RevOS did with
+/// it (src/lib/crm/appointments-sync.ts), so a sync acts only on changes.
+model CrmAppointment {
+  id               String    @id @default(cuid())
+  clinicId         String
+  clinic           Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// zenoti | mindbody | boulevard
+  provider         String
+  /// The CRM's appointment id.
+  externalId       String
+  /// The lead it's for (a plain column, like ConsultBooking.leadId).
+  leadId           String?
+  /// The CRM's id for the person.
+  personExternalId String?
+  startsAt         DateTime
+  /// Clinic wall clock, "YYYY-MM-DDTHH:mm".
+  startLocal       String
+  /// booked | cancelled | no_show | arrived | completed
+  status           String
+  serviceName      String?
+  /// A consult (applied to the lead) or another visit (kept, not applied).
+  isConsult        Boolean   @default(true)
+  /// Booked by RevOS (a ConsultBooking it sent), not by the clinic.
+  fromRevos        Boolean   @default(false)
+  firstSeenAt      DateTime  @default(now())
+  lastSeenAt       DateTime  @default(now())
+  /// status|startLocal last applied to the lead; unchanged appointments do nothing.
+  appliedKey       String?
+  appliedAt        DateTime?
+
+  @@unique([clinicId, provider, externalId])
+  @@index([clinicId, startsAt])
+  @@index([leadId])
 }
 
 /// The one-page link a clinic gets to connect its CRM and upload lead files.

@@ -64,6 +64,15 @@ const SPECS: Record<string, ModelSpec> = {
     }),
   },
   leadActivity: { defaults: (now) => ({ at: now, userId: null, touch: null, scheduledAt: null, note: null, callId: null }) },
+  clinicIntegration: {
+    unique: [["clinicId", "provider"]],
+    defaults: () => ({ status: "connected", bookingsEnabled: false, bookingConfig: null, appointmentsSync: false, lastAppointmentsAt: null, appointmentsError: null, externalId: null }),
+  },
+  crmAppointment: {
+    unique: [["clinicId", "provider", "externalId"]],
+    defaults: (now) => ({ leadId: null, personExternalId: null, serviceName: null, isConsult: true, fromRevos: false, firstSeenAt: now, lastSeenAt: now, appliedKey: null, appliedAt: null }),
+  },
+  consultBooking: { defaults: () => ({ crmProvider: null, crmExternalId: null }) },
   clinic: { defaults: () => ({ isActive: true, address: null, city: null, state: null, zip: null, phone: null }) },
   clinicPhoneNumber: { unique: [["e164"]], defaults: () => ({ isDefault: true }) },
   callRules: { key: "clinicId" },

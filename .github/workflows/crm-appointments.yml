@@ -1,0 +1,26 @@
+# Two-way CRM: every 10 minutes, bring in consults clinics booked, moved or
+# cancelled in their own CRM (src/lib/crm/appointments-sync.ts). Only clinics
+# whose integration has appointments turned on are read. Uses CRON_SECRET.
+name: CRM appointments
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: crm-appointments
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync appointments
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS --max-time 95 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://revosportal.com/api/cron/crm-appointments")
+          echo "$resp" | head -c 2000
+          echo "$resp" | grep -q '"ok":true'
