@@ -121,7 +121,7 @@ export async function implementorDayText(day: Day): Promise<ImplementorDay> {
   if (submitted) {
     lines.push(`*Total (submitted):* ${t.consults} consults · Sold ${t.sold} · Close ${formatRatio(t.closeRatio)} · Down payments ${money(t.downPaymentCents)}`);
   }
-  lines.push(`<${appUrl()}/admin/flash-reports?day=${day}|Open the flash reports in RevOS>`);
+  lines.push(`<${appUrl()}/admin/flash-reports?from=${day}&to=${day}|Open the flash reports in RevOS>`);
   return {
     text: lines.join("\n"),
     reports: reports.length,
@@ -178,8 +178,9 @@ export async function runEveningReport(kind: EveningReportKind, now: Date, opts:
     counts = { dials: r.dials, callers: r.report.callers.length, booked: r.report.booked };
   }
   if (opts.force) text = `_Test post from RevOS. The real one goes at ${cfg.hour - 12} PM Central._\n${text}`;
-  const delivery = await postSlackMessage(channel, text);
+  // A report waits longer than an alert for Slack, so a slow answer isn't taken as a failure (and posted again).
+  const delivery = await postSlackMessage(channel, text, { timeoutMs: 20_000 });
   const sent = !!delivery?.accepted;
-  await record({ sent, channelSet: true, status: delivery?.status ?? 0, slackError: delivery?.slackError ?? null, ...counts });
+  await record({ sent, channelSet: true, channel, status: delivery?.status ?? 0, slackError: delivery?.slackError ?? null, ...counts });
   return { kind, day, sent, ...(delivery?.slackError ? { slackError: delivery.slackError } : {}) };
 }

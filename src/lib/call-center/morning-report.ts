@@ -71,7 +71,7 @@ export async function runMorningReport(now: Date, opts: { force?: boolean } = {}
     }
     accepted = status >= 200 && status < 300;
   } else {
-    const d = await postSlackMessage(botChannel!, teamReportText(report));
+    const d = await postSlackMessage(botChannel!, teamReportText(report), { timeoutMs: 20_000 });
     status = d?.status ?? 0;
     accepted = !!d?.accepted;
   }
@@ -80,7 +80,7 @@ export async function runMorningReport(now: Date, opts: { force?: boolean } = {}
     action: MORNING_REPORT_ACTION,
     targetType: "CallCenterReport",
     targetId: report.day,
-    metadata: { ...base, channel: url ? "slack" : "slack_bot", sent: accepted, accepted, status },
+    metadata: { ...base, channel: url ? "slack" : "slack_bot", slackChannel: botChannel, sent: accepted, accepted, status },
   });
   return { day: report.day, sent: accepted, status };
 }

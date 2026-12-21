@@ -75,17 +75,17 @@ export function failedPaymentSlackText(
  * Post to a Slack channel (a #name the bot was invited to, or a channel id)
  * as RevOS's bot (SLACK_BOT_TOKEN). Null when there's no token.
  */
-export async function postSlackMessage(channel: string, text: string): Promise<NonNullable<AlertDelivery> | null> {
+export async function postSlackMessage(channel: string, text: string, opts: { timeoutMs?: number } = {}): Promise<NonNullable<AlertDelivery> | null> {
   const token = process.env.SLACK_BOT_TOKEN;
   if (!token || !channel.trim()) return null;
-  return postAsSlackBot(token, channel.trim(), text);
+  return postAsSlackBot(token, channel.trim(), text, opts.timeoutMs);
 }
 
 /**
  * A Slack app's bot posting to one channel. Slack answers 200 with
  * { ok: false, error } when it refuses, so `ok` is what counts.
  */
-async function postAsSlackBot(token: string, channel: string, text: string): Promise<NonNullable<AlertDelivery>> {
+async function postAsSlackBot(token: string, channel: string, text: string, timeoutMs = 5000): Promise<NonNullable<AlertDelivery>> {
   let status = 0;
   let ok = false;
   let slackError: string | undefined;
@@ -94,7 +94,7 @@ async function postAsSlackBot(token: string, channel: string, text: string): Pro
       method: "POST",
       headers: { "Content-Type": "application/json; charset=utf-8", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ channel, text, unfurl_links: false, unfurl_media: false }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
     status = res.status;
@@ -167,7 +167,7 @@ export async function notifyFailedPayment(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
     status = res.status;
