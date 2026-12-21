@@ -190,10 +190,10 @@ test("Zenoti: an appointment missing from the on-the-books list was cancelled (o
   assert.equal(calls.length, 2);
 });
 
-test("a past appointment is recorded, never applied, and never makes a lead", async () => {
+test("a past booking is recorded, never applied; nothing past makes a lead", async () => {
   appts = [appt({ startLocal: "2026-12-20T10:00", status: "completed" }), appt({ externalId: "A2", startLocal: "2026-12-20T11:00" })];
   const c = (await syncIntegrationAppointments("int-1", NOW))!;
-  assert.equal(c.past, 2);
+  assert.equal(c.past, 1);
   assert.equal(db.tables.lead.length, 0);
 });
 
@@ -236,4 +236,34 @@ test("one sync at a time per integration", async () => {
   appts = [appt()];
   assert.equal(await syncIntegrationAppointments("int-1", NOW), null);
   assert.equal(db.tables.lead.length, 0);
+});
+
+test("a no-show or show is marked after the fact; a booking made in the past isn't", async () => {
+  appts = [appt()];
+  await syncIntegrationAppointments("int-1", NOW);
+  const after = new Date("2026-12-23T22:00:00Z");
+  appts = [appt({ status: "no_show" })];
+  await syncIntegrationAppointments("int-1", after);
+  assert.equal(lead()!.stage, "resched");
+  assert.ok(outcomes().includes("crm_noshow"));
+});
+
+test("the clinic moving a call-center booking keeps it the call center's", async () => {
+  db.tables.lead.push({ id: "lead-6", clinicId: "clinic-a", phone: "2145550123", stage: "booked", apptAt: new Date("2026-12-23T20:30:00Z"), bookedVia: "phone", firstName: "Pat" });
+  db.tables.consultBooking.push({ id: "cb-6", clinicId: "clinic-a", leadId: "lead-6", apptAt: new Date("2026-12-23T20:30:00Z"), crmProvider: "zenoti", crmExternalId: "S1", crmStatus: "sent", cancelledAt: null, createdAt: NOW });
+  appts = [appt({ externalId: "S1" })];
+  await syncIntegrationAppointments("int-1", NOW);
+  appts = [appt({ externalId: "S1", startLocal: "2026-12-24T10:00" })];
+  await syncIntegrationAppointments("int-1", NOW);
+  assert.equal((lead()!.apptAt as Date).toISOString(), "2026-12-24T16:00:00.000Z");
+  assert.equal(lead()!.bookedVia, "phone");
+  assert.equal((db.tables.consultBooking[0].apptAt as Date).toISOString(), "2026-12-24T16:00:00.000Z");
+});
+
+test("someone else's consult on a shared phone doesn't book this lead", async () => {
+  db.tables.lead.push({ id: "lead-7", clinicId: "clinic-a", phone: "2145550123", stage: "cycle", apptAt: null, firstName: "Maria" });
+  appts = [appt({ person: { externalId: "G9", firstName: "Sofia", lastName: "Doe", email: null, phone: "2145550123" } })];
+  const c = (await syncIntegrationAppointments("int-1", NOW))!;
+  assert.equal(c.kept, 1);
+  assert.equal(lead()!.stage, "cycle");
 });

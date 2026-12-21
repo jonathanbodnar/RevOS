@@ -51,7 +51,7 @@ import { CRM_PROVIDERS, CrmError, type CrmAppointmentRecord, type CrmProvider } 
 export const SYNC_DAYS_BACK = 1;
 export const SYNC_DAYS_AHEAD = 30;
 /** How long one sync may hold an integration. */
-const LEASE_MS = 3 * 60_000;
+const LEASE_MS = 5 * 60_000;
 const PRUNE_AFTER_MS = 2 * 86_400_000;
 const ACTION = "crm.appointments.sync";
 
@@ -102,15 +102,19 @@ export async function syncIntegrationAppointments(integrationId: string, now = n
   const clinic = await prisma.clinic.findUnique({ where: { id: row.clinicId }, select: { isActive: true } });
   if (!clinic?.isActive) return emptyCounts();
   // The lease (also leaves updatedAt alone: "the clinic's CRM" is the most recently updated one).
+  const lease = new Date(now.getTime() + LEASE_MS);
   const got = await prisma.clinicIntegration.updateMany({
     where: { id: row.id, OR: [{ appointmentsSyncingUntil: null }, { appointmentsSyncingUntil: { lt: now } }] },
-    data: { appointmentsSyncingUntil: new Date(now.getTime() + LEASE_MS), updatedAt: row.updatedAt },
+    data: { appointmentsSyncingUntil: lease, updatedAt: row.updatedAt },
   });
   if (got.count !== 1) return null;
   try {
     return await syncHeld(row, now, actor);
   } finally {
-    await prisma.clinicIntegration.updateMany({ where: { id: row.id }, data: { appointmentsSyncingUntil: null, updatedAt: row.updatedAt } }).catch(() => undefined);
+    // Only our own lease (a sync that ran past it may have been followed by another).
+    await prisma.clinicIntegration
+      .updateMany({ where: { id: row.id, appointmentsSyncingUntil: lease }, data: { appointmentsSyncingUntil: null, updatedAt: row.updatedAt } })
+      .catch(() => undefined);
   }
 }
 
@@ -195,11 +199,14 @@ async function syncHeld(
   const applied: { id: string; key: string; leadId: string | null }[] = [];
 
   for (const w of todo) {
-    const upcoming = w.startsAt > now;
-    const lead = upcoming ? await leadFor(row.clinicId, provider, w, w.rec.status === "booked", counts) : null;
-    if (!upcoming) counts.past++;
+    // A booking only counts while it's upcoming; a cancel, no-show or show is
+    // marked after the fact (each needs the lead booked at that very time).
+    const pastBooking = w.rec.status === "booked" && w.startsAt <= now;
+    const found = pastBooking ? null : await leadFor(row.clinicId, provider, w, w.rec.status === "booked", counts);
+    const lead = found?.lead ?? null;
+    if (pastBooking) counts.past++;
     else if (lead) {
-      const outcome = await applyToLead(row.clinicId, lead, w, now, tz, todo, counts);
+      const outcome = await applyToLead(row.clinicId, lead, w, now, tz, work, counts, found!.byPhoneOnly);
       if (outcome) counts[outcome === "crm_booked" ? "booked" : outcome === "crm_moved" ? "moved" : outcome === "crm_showed" ? "showed" : "cancelled"]++;
     }
     if (w.prev) applied.push({ id: w.prev.id, key: w.key, leadId: lead?.id ?? null });
@@ -223,14 +230,16 @@ function phonesOf(rec: CrmAppointmentRecord): string[] {
   return Array.from(new Set(all));
 }
 
-async function leadFor(clinicId: string, provider: CrmProvider, w: { rec: CrmAppointmentRecord; prev?: { leadId: string | null } | null }, mayCreate: boolean, counts: ApptSyncCounts): Promise<LeadRow | null> {
+type Found = { lead: LeadRow; byPhoneOnly: boolean };
+
+async function leadFor(clinicId: string, provider: CrmProvider, w: { rec: CrmAppointmentRecord; prev?: { leadId: string | null } | null }, mayCreate: boolean, counts: ApptSyncCounts): Promise<Found | null> {
   if (w.prev?.leadId) {
     const l = await prisma.lead.findFirst({ where: { id: w.prev.leadId, clinicId }, select: LEAD_SELECT });
-    if (l) return l;
+    if (l) return { lead: l, byPhoneOnly: false };
   }
   if (w.rec.person.externalId) {
     const l = await prisma.lead.findFirst({ where: { clinicId, source: provider, externalId: w.rec.person.externalId }, select: LEAD_SELECT });
-    if (l) return l;
+    if (l) return { lead: l, byPhoneOnly: false };
   }
   const phones = phonesOf(w.rec);
   if (!phones.length) {
@@ -238,7 +247,7 @@ async function leadFor(clinicId: string, provider: CrmProvider, w: { rec: CrmApp
     return null;
   }
   const byPhone = await prisma.lead.findFirst({ where: { clinicId, phone: { in: phones } }, select: LEAD_SELECT });
-  if (byPhone) return byPhone;
+  if (byPhone) return { lead: byPhone, byPhoneOnly: true };
   if (!mayCreate) return null;
   // Someone already the clinic's patient isn't a lead for the call center.
   const patient = await prisma.customer.findFirst({ where: { clinicId, phone: { in: phones } }, select: { id: true } });
@@ -258,11 +267,12 @@ async function leadFor(clinicId: string, provider: CrmProvider, w: { rec: CrmApp
       select: LEAD_SELECT,
     });
     counts.newLeads++;
-    return created;
+    return { lead: created, byPhoneOnly: false };
   } catch (e) {
     // Another run made it a moment ago.
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      return prisma.lead.findFirst({ where: { clinicId, phone: phones[0] }, select: LEAD_SELECT });
+      const l = await prisma.lead.findFirst({ where: { clinicId, phone: phones[0] }, select: LEAD_SELECT });
+      return l ? { lead: l, byPhoneOnly: false } : null;
     }
     throw e;
   }
@@ -274,11 +284,12 @@ type Outcome = "crm_booked" | "crm_moved" | "crm_cancelled" | "crm_noshow" | "cr
 async function applyToLead(
   clinicId: string,
   lead: LeadRow,
-  w: { rec: CrmAppointmentRecord; startsAt: Date; prev?: { appliedKey: string | null; fromRevos: boolean } | null },
+  w: { rec: CrmAppointmentRecord; startsAt: Date; prev?: { appliedKey: string | null; fromRevos: boolean; firstSeenAt?: Date } | null },
   now: Date,
   tz: string,
   batch: { rec: CrmAppointmentRecord; startsAt: Date }[],
   counts: ApptSyncCounts,
+  byPhoneOnly: boolean,
 ): Promise<Outcome | null> {
   const day = dayInTz(now, tz);
   const status = w.rec.status;
@@ -302,16 +313,28 @@ async function applyToLead(
     if (lead.stage === "dnc") return kept(counts);
     // RevOS cancelled or moved this very consult: the CRM just hasn't caught up.
     if (booking && (booking.cancelledAt || booking.changedAt)) return kept(counts);
+    // Or RevOS cancelled or moved one of this lead's consults since the CRM's appointment was first seen
+    // (a move then a cancel leaves no row at this time).
+    const since = w.prev?.firstSeenAt ?? new Date(now.getTime() - 30 * 86_400_000);
+    const revosChanged = await prisma.consultBooking.findFirst({
+      where: { clinicId, leadId: lead.id, updatedAt: { gte: since }, OR: [{ cancelledAt: { not: null } }, { changedAt: { not: null } }] },
+      select: { id: true },
+    });
+    if (revosChanged && lead.stage !== "booked") return kept(counts);
+    // A shared phone: someone else's consult doesn't book this lead.
+    if (byPhoneOnly && !sameName(lead.firstName, w.rec.person.firstName)) return kept(counts);
     if (lead.stage === "booked") {
       const movedByClinic = lead.bookedVia === "clinic_crm" || (!!w.prev?.fromRevos && seenBooked);
       if (!movedByClinic || (lead.apptAt && lead.apptAt > now && !sameName(lead.firstName, w.rec.person.firstName))) return kept(counts);
       outcome = "crm_moved";
+      // A move keeps who booked it (a call-center booking stays the call center's).
+      patch = { apptAt: w.startsAt, nextDueDay: null, callbackAt: null, needsTextDay: null, ...RESET_CONFIRMS };
     } else if (lead.stage === "showed") {
       return kept(counts);
     } else {
       outcome = "crm_booked";
+      patch = { stage: "booked", apptAt: w.startsAt, bookedVia: "clinic_crm", nextDueDay: null, callbackAt: null, needsTextDay: null, ...RESET_CONFIRMS };
     }
-    patch = { stage: "booked", apptAt: w.startsAt, bookedVia: "clinic_crm", nextDueDay: null, callbackAt: null, needsTextDay: null, ...RESET_CONFIRMS };
   } else if (status === "arrived" || status === "completed") {
     if (!(lead.stage === "booked" && atThisTime)) return null;
     outcome = "crm_showed";
@@ -333,6 +356,11 @@ async function applyToLead(
     if (booking && (outcome === "crm_cancelled" || outcome === "crm_noshow") && !booking.cancelledAt) {
       // The clinic ended it in its CRM: nothing for them to cancel there.
       await tx.consultBooking.update({ where: { id: booking.id }, data: { cancelledAt: now, cancelNeedsCrm: false } });
+    }
+    if (outcome === "crm_moved" && lead.apptAt) {
+      // The clinic moved it in its CRM: RevOS's row follows, and there's nothing left to enter or change there.
+      const old = await tx.consultBooking.findFirst({ where: { clinicId, leadId: lead.id, apptAt: lead.apptAt, cancelledAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, crmStatus: true } });
+      if (old) await tx.consultBooking.update({ where: { id: old.id }, data: { apptAt: w.startsAt, ...(old.crmStatus === "to_enter" ? { crmStatus: "entered", enteredAt: now } : {}) } });
     }
     return true;
   });

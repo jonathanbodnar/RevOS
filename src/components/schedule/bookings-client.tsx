@@ -245,7 +245,7 @@ function TwoWay({ clinicId, settings, isSuper, tz }: { clinicId: string; setting
       return;
     }
     const c = d.data?.counts;
-    setMsg({ ok: true, text: c ? `Synced: ${c.seen ?? 0} appointments read, ${(c.booked ?? 0) + (c.moved ?? 0)} booked or moved, ${c.cancelled ?? 0} cancelled.` : "Turned off." });
+    setMsg({ ok: true, text: c ? `Synced: ${c.seen ?? 0} appointments read, ${(c.booked ?? 0) + (c.moved ?? 0)} booked or moved, ${c.cancelled ?? 0} cancelled.` : on ? "A sync is already running; it'll show here in a minute." : "Turned off." });
     router.refresh();
   }
   const last = settings.lastAppointmentsAt ? new Date(settings.lastAppointmentsAt).toLocaleString("en-US", { timeZone: tz }) : null;
