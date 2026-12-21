@@ -24,16 +24,22 @@
  * Payments recorded by hand in RevOS (cash, Care Credit, other outside
  * payments) are OutsidePayment rows, not charges, so they never show here.
  *
- * Matching: by Fortis transaction id first. A refund matches the RevOS charge
- * of the sale it refunded: same card token, sale before the refund, the
- * charge's recorded refunds covering it. Fortis gives no link from a refund to
- * its sale, so the token is the tie.
+ * Matching: by Fortis transaction id first. A row from LunarPay days is
+ * linkable only on proof: same amount, a day either side, the patient's own
+ * card (its Fortis token, or both last fours), and no other pairing possible
+ * either way. A refund matches the RevOS charge of a sale it could have
+ * refunded (same card token, sale before it) whose recorded refunds still
+ * cover it; to fix one, only the newest such sale counts (anything else goes
+ * to a person). Fortis gives no link from a refund to its sale, so the token
+ * is the tie.
  */
 import { prisma } from "@/lib/prisma";
 import { fortis, type FortisTransaction } from "@/lib/fortis";
 
 const IN_REVOS_SOURCES = new Set([12, 13, 17]);
 export const PAID_CODES = new Set([101, 102, 191]);
+/** Sales that moved money (102 is only a hold). */
+export const SALE_CODES = new Set([101, 191]);
 export const REFUND_CODE = 111;
 const VOID_CODE = 201;
 const DECLINED_CODE = 301;
@@ -89,8 +95,19 @@ const cents = (t: FortisTransaction) => Math.round(t.transaction_amount ?? 0);
 export function salesARefundCouldBe(history: FortisTransaction[], refund: FortisTransaction): FortisTransaction[] {
   const at = refund.created_ts ?? Number.MAX_SAFE_INTEGER;
   return history
-    .filter((s) => PAID_CODES.has(fortisStatus(s)) && (s.created_ts ?? 0) <= at && cents(s) >= cents(refund))
+    .filter((s) => SALE_CODES.has(fortisStatus(s)) && s.reason_code_id === 1000 && (s.created_ts ?? 0) <= at && cents(s) >= cents(refund))
     .sort((a, b) => (b.created_ts ?? 0) - (a.created_ts ?? 0));
+}
+
+/**
+ * Whether a Fortis sale was on this patient's card: a saved card with its
+ * token must be theirs, and when both sides know the last four they must be
+ * the same (a patient can pay two plans from two cards). With neither, no.
+ */
+export function isSameCard(tokenOwner: string | undefined, customerId: string, fortisLastFour?: string | null, chargeLastFour?: string | null): boolean {
+  if (tokenOwner && tokenOwner !== customerId) return false;
+  if (fortisLastFour && chargeLastFour) return fortisLastFour === chargeLastFour;
+  return !!tokenOwner;
 }
 
 /** Fortis refund ids RevOS already recorded (a refund from RevOS, or one recorded from this scan). */
@@ -127,7 +144,7 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
   const charges = await prisma.charge.findMany({
     where: {
       createdAt: { gte: new Date(opts.from.getTime() - 86_400_000), lte: new Date(opts.to.getTime() + 86_400_000) },
-      status: { in: ["paid", "refunded", "pending"] },
+      status: { in: ["paid", "refunded", "pending", "authorized"] },
     },
     select: {
       id: true,
@@ -204,48 +221,67 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
     }
   }
 
-  // Amount + card + day for rows that only carry the old processor's id.
-  const loose = charges.filter((c) => !usedCharges.has(c.id) && !c.fortisTransactionId);
+  // Rows from LunarPay days (no Fortis id): linkable only on proof, and only
+  // when the pairing is the one possible both ways.
+  const loose = charges.filter((c) => !usedCharges.has(c.id) && !c.fortisTransactionId && (c.status === "paid" || c.status === "refunded"));
+  const tokens = Array.from(new Set(unmatchedTxns.map((t) => t.token_id).filter((x): x is string => !!x)));
+  const cardOwner = new Map(
+    tokens.length
+      ? (
+          await prisma.paymentMethod.findMany({ where: { fortisAccountVaultId: { in: tokens } }, select: { fortisAccountVaultId: true, customerId: true } })
+        ).map((p) => [p.fortisAccountVaultId!, p.customerId])
+      : [],
+  );
+  const pairs: { t: FortisTransaction; c: (typeof loose)[number] }[] = [];
   for (const t of unmatchedTxns) {
-    const amount = cents(t);
-    const tDay = tsDay(t.created_ts);
-    const near = new Set([tDay, day(new Date(Date.parse(`${tDay}T00:00:00Z`) - 86_400_000)), day(new Date(Date.parse(`${tDay}T00:00:00Z`) + 86_400_000))]);
-    const hit = loose.find(
-      (c) =>
-        !usedCharges.has(c.id) &&
-        c.amountCents === amount &&
-        near.has(day(c.createdAt)) &&
-        (!t.last_four || !c.paymentMethod?.lastDigits || c.paymentMethod.lastDigits === t.last_four),
-    );
-    if (hit) {
-      usedCharges.add(hit.id);
-      result.matchedByAmountCardDay += 1;
-      result.linkable.push({
-        chargeId: hit.id,
-        customerId: hit.customerId,
-        fortisTransactionId: String(t.id),
-        amountCents: amount,
-        day: day(hit.createdAt),
-        lastFour: t.last_four ?? null,
-        kind: hit.lunarpayChargeId?.startsWith("recon:") ? "backfilled placeholder" : "no Fortis id",
-        fix: "link",
-        ref: String(t.id),
-      });
-    } else {
-      result.inFortisNotRevos.push({
-        fortisTransactionId: String(t.id),
-        amountCents: amount,
-        day: tDay,
-        lastFour: t.last_four ?? null,
-        kind: fortisStatus(t) === 102 ? "auth-only" : "sale",
-        source: source(t),
-        fix: "record_or_explain",
-      });
+    if (!SALE_CODES.has(fortisStatus(t))) continue;
+    const at = (t.created_ts ?? 0) * 1000;
+    for (const c of loose) {
+      if (c.amountCents !== cents(t) || Math.abs(c.createdAt.getTime() - at) > 2 * 86_400_000) continue;
+      if (isSameCard(cardOwner.get(t.token_id ?? ""), c.customerId, t.last_four, c.paymentMethod?.lastDigits)) pairs.push({ t, c });
     }
   }
+  const perTxn = new Map<string, number>();
+  const perCharge = new Map<string, number>();
+  for (const p of pairs) {
+    perTxn.set(String(p.t.id), (perTxn.get(String(p.t.id)) ?? 0) + 1);
+    perCharge.set(p.c.id, (perCharge.get(p.c.id) ?? 0) + 1);
+  }
+  const linked = new Set<string>();
+  for (const { t, c } of pairs) {
+    if (perTxn.get(String(t.id)) !== 1 || perCharge.get(c.id) !== 1) continue;
+    usedCharges.add(c.id);
+    linked.add(String(t.id));
+    result.matchedByAmountCardDay += 1;
+    result.linkable.push({
+      chargeId: c.id,
+      customerId: c.customerId,
+      fortisTransactionId: String(t.id),
+      amountCents: c.amountCents,
+      day: day(c.createdAt),
+      lastFour: t.last_four ?? null,
+      kind: c.lunarpayChargeId?.startsWith("recon:") ? "backfilled placeholder" : "no Fortis id",
+      fix: "link",
+      ref: String(t.id),
+    });
+  }
+  for (const t of unmatchedTxns) {
+    if (linked.has(String(t.id))) continue;
+    const several = (perTxn.get(String(t.id)) ?? 0) > 1;
+    const hold = fortisStatus(t) === 102;
+    result.inFortisNotRevos.push({
+      fortisTransactionId: String(t.id),
+      amountCents: cents(t),
+      day: tsDay(t.created_ts),
+      lastFour: t.last_four ?? null,
+      kind: hold ? "hold (auth-only)" : several ? "sale (more than one RevOS row could be it)" : "sale",
+      source: source(t),
+      fix: hold ? undefined : "record_or_explain",
+    });
+  }
 
-  // Refunds. Matched by the card token to the sale they refunded, then to that
-  // sale's RevOS charge, whose recorded refunds must still cover this one. A
+  // Refunds. Matched by the card token to a sale it could have refunded, then
+  // to that sale's RevOS charge, whose recorded refunds must still cover it. A
   // refund RevOS recorded itself (its audit row names the Fortis refund id)
   // always matches.
   const refunds = txns.filter((s) => fortisStatus(s) === REFUND_CODE);
@@ -263,31 +299,36 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
       left.set(chargeId, l - amount);
       return true;
     };
+    // Each card's history once, a few at a time.
     const histories = new Map<string, FortisTransaction[]>();
-    const history = async (token: string) => {
-      if (!histories.has(token)) histories.set(token, await fortis.listByToken(token));
-      return histories.get(token)!;
-    };
+    const refundTokens = Array.from(new Set(refunds.map((t) => t.token_id).filter((x): x is string => !!x)));
+    for (let i = 0; i < refundTokens.length; i += 5) {
+      const batch = refundTokens.slice(i, i + 5);
+      const got = await Promise.all(batch.map((tok) => fortis.listByToken(tok)));
+      batch.forEach((tok, j) => histories.set(tok, got[j]));
+    }
 
     // Ones RevOS recorded first, so they use up their charge's refunds before a guess does.
     const unresolved: { t: FortisTransaction; candidates: FortisTransaction[] }[] = [];
     for (const t of [...refunds].sort((a, b) => Number(recorded.has(String(b.id))) - Number(recorded.has(String(a.id))))) {
       const amount = cents(t);
-      const candidates = t.token_id ? salesARefundCouldBe(await history(t.token_id), t) : [];
+      const candidates = t.token_id ? salesARefundCouldBe(histories.get(t.token_id) ?? [], t) : [];
       const viaToken = candidates.map((s) => refundedByFortisId.get(String(s.id))).find((c) => c && (left.get(c.id) ?? 0) >= amount);
       if (viaToken && take(viaToken.id, amount)) continue;
       if (recorded.has(String(t.id))) continue;
       unresolved.push({ t, candidates });
     }
 
-    const saleIds = Array.from(new Set(unresolved.flatMap((u) => u.candidates.map((s) => String(s.id)))));
-    const saleCharges = saleIds.length
+    const newest = Array.from(new Set(unresolved.map((u) => u.candidates[0]).filter(Boolean).map((s) => String(s.id))));
+    const saleCharges = newest.length
       ? await prisma.charge.findMany({
-          where: { fortisTransactionId: { in: saleIds } },
-          select: { id: true, customerId: true, amountCents: true, refundedCents: true, fortisTransactionId: true },
+          where: { fortisTransactionId: { in: newest } },
+          select: { id: true, customerId: true, amountCents: true, refundedCents: true, status: true, fortisTransactionId: true },
         })
       : [];
     const chargeOfSale = new Map(saleCharges.map((c) => [c.fortisTransactionId!, c]));
+    // A marked sale covers refunds up to its own amount.
+    const explainedLeft = new Map<string, number>();
 
     for (const { t, candidates } of unresolved) {
       const amount = cents(t);
@@ -305,19 +346,24 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
         kind: "refund",
         source: source(t),
       };
-      const explainedSale = candidates.find((s) => notes.has(String(s.id)));
-      if (explainedSale) {
-        result.explained.push({ ...row, reason: `refund of ${explainedSale.id}: ${notes.get(String(explainedSale.id))}` });
-        continue;
+      const sale = candidates[0];
+      if (sale && notes.has(String(sale.id))) {
+        const room = explainedLeft.get(String(sale.id)) ?? cents(sale);
+        if (room >= amount) {
+          explainedLeft.set(String(sale.id), room - amount);
+          result.explained.push({ ...row, reason: `refund of ${sale.id}: ${notes.get(String(sale.id))}` });
+          continue;
+        }
       }
-      // The newest sale it could refund that RevOS has, with room for it.
-      const charge = candidates
-        .map((s) => chargeOfSale.get(String(s.id)))
-        .find((c) => c && c.amountCents - c.refundedCents >= amount);
-      if (charge) {
+      // Only the newest sale it could refund: RevOS has it, it's a payment, and it has room.
+      const charge = sale ? chargeOfSale.get(String(sale.id)) : undefined;
+      if (charge && (charge.status === "paid" || charge.status === "refunded") && charge.amountCents - (left.get(charge.id) ?? charge.refundedCents) >= amount) {
         result.refundsNotInRevos.push({ ...row, chargeId: charge.id, customerId: charge.customerId, fix: "record_refund", ref: charge.id });
       } else {
-        result.refundsNotInRevos.push({ ...row, kind: candidates.length ? "refund (its sale isn't in RevOS)" : "refund (no sale on that card)" });
+        result.refundsNotInRevos.push({
+          ...row,
+          kind: !sale ? "refund (no sale on that card)" : !charge ? "refund (its sale isn't in RevOS)" : "refund (needs a person)",
+        });
       }
     }
   }
@@ -330,7 +376,7 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
       c.createdAt <= opts.to &&
       !(c.status === "refunded" && c.refundedCents >= c.amountCents && !c.fortisTransactionId),
   );
-  const claimed = new Set<string>();
+  const claimed = await claimedRealCharges();
   for (const c of unbacked) {
     const row: ScanRow = {
       chargeId: c.id,
@@ -354,37 +400,55 @@ export async function scanUnmatchedPayments(opts: { from: Date; to: Date }): Pro
 
 type Placeholder = { id: string; customerId: string; amountCents: number; createdAt: Date; lunarpayChargeId: string | null };
 
+/** Real charges already paired with a removed placeholder (fortis_scan.remove_duplicate), so none stands behind two. */
+export async function claimedRealCharges(): Promise<Set<string>> {
+  const rows = await prisma.auditLog.findMany({ where: { action: "fortis_scan.remove_duplicate" }, select: { metadata: true } });
+  const out = new Set<string>();
+  for (const r of rows) {
+    try {
+      const m = JSON.parse(r.metadata ?? "{}") as { duplicateOf?: unknown };
+      if (typeof m.duplicateOf === "string") out.add(m.duplicateOf);
+    } catch {
+      // not JSON
+    }
+  }
+  return out;
+}
+
 /**
- * The real, Fortis-backed charge a `recon:` placeholder from the old LunarPay
- * reconciler repeats, or null:
- *  - an installment (`recon:schedule:<plan>:<item>`): the charge the patient's
- *    plan itself names for that item (its fortisTransactionId), same amount;
+ * The real charge a `recon:` placeholder from the old LunarPay reconciler
+ * repeats, or null. The real one must be Fortis-backed, paid and never
+ * refunded (a refunded one may be the duplicate, and the placeholder the
+ * payment that was kept), and not already behind another placeholder:
+ *  - an installment (`recon:schedule:<plan>:<item>`): the charge that plan
+ *    (LunarPay plan id <plan>) names for that item, same amount;
  *  - a renewal (`recon:sub:...`): a charge of the same patient and amount
  *    within 3 days (a monthly cycle never repeats that close).
- * `claimed` holds real charges already paired with a placeholder, so one real
- * charge never stands behind two.
+ * removeDuplicate also checks Fortis before deleting (payment-fix.ts).
  */
 export async function findDuplicateOf(p: Placeholder, claimed: Set<string> = new Set()): Promise<{ id: string; fortisTransactionId: string | null } | null> {
-  const item = /^recon:schedule:\d+:(\d+)$/.exec(p.lunarpayChargeId ?? "")?.[1];
-  if (item) {
-    const plans = await prisma.paymentSchedule.findMany({ where: { customerId: p.customerId }, select: { paymentsJson: true } });
-    for (const plan of plans) {
-      let items: { id?: unknown; fortisTransactionId?: unknown; status?: unknown }[] = [];
-      try {
-        const parsed = JSON.parse(plan.paymentsJson ?? "[]");
-        if (Array.isArray(parsed)) items = parsed;
-      } catch {
-        continue;
-      }
-      const it = items.find((x) => String(x.id) === item && x.status === "paid" && typeof x.fortisTransactionId === "string");
-      if (!it) continue;
-      const real = await prisma.charge.findUnique({
-        where: { fortisTransactionId: it.fortisTransactionId as string },
-        select: { id: true, customerId: true, amountCents: true, fortisTransactionId: true },
-      });
-      if (real && real.id !== p.id && real.customerId === p.customerId && real.amountCents === p.amountCents && !claimed.has(real.id)) return real;
+  const isReal = (r: { id: string; status: string; refundedCents: number; customerId: string; amountCents: number }) =>
+    r.id !== p.id && r.status === "paid" && r.refundedCents === 0 && r.customerId === p.customerId && r.amountCents === p.amountCents && !claimed.has(r.id);
+  const sched = /^recon:schedule:(\d+):(\d+)$/.exec(p.lunarpayChargeId ?? "");
+  if (sched) {
+    const plan = await prisma.paymentSchedule.findFirst({
+      where: { customerId: p.customerId, lunarpayScheduleId: Number(sched[1]) },
+      select: { paymentsJson: true },
+    });
+    let items: { id?: unknown; fortisTransactionId?: unknown; status?: unknown }[] = [];
+    try {
+      const parsed = JSON.parse(plan?.paymentsJson ?? "[]");
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      return null;
     }
-    return null;
+    const it = items.find((x) => String(x.id) === sched[2] && x.status === "paid" && typeof x.fortisTransactionId === "string");
+    if (!it) return null;
+    const real = await prisma.charge.findUnique({
+      where: { fortisTransactionId: it.fortisTransactionId as string },
+      select: { id: true, customerId: true, amountCents: true, status: true, refundedCents: true, fortisTransactionId: true },
+    });
+    return real && isReal(real) ? real : null;
   }
   if (!p.lunarpayChargeId?.startsWith("recon:sub:")) return null;
   const near = await prisma.charge.findMany({
@@ -392,15 +456,16 @@ export async function findDuplicateOf(p: Placeholder, claimed: Set<string> = new
       customerId: p.customerId,
       amountCents: p.amountCents,
       fortisTransactionId: { not: null },
-      status: { in: ["paid", "refunded"] },
+      status: "paid",
+      refundedCents: 0,
       createdAt: { gte: new Date(p.createdAt.getTime() - DUPLICATE_WINDOW_MS), lte: new Date(p.createdAt.getTime() + DUPLICATE_WINDOW_MS) },
       id: { not: p.id },
     },
-    select: { id: true, createdAt: true, fortisTransactionId: true },
+    select: { id: true, customerId: true, amountCents: true, status: true, refundedCents: true, createdAt: true, fortisTransactionId: true },
   });
   return (
     near
-      .filter((r) => !claimed.has(r.id))
+      .filter(isReal)
       .sort((a, b) => Math.abs(a.createdAt.getTime() - p.createdAt.getTime()) - Math.abs(b.createdAt.getTime() - p.createdAt.getTime()))[0] ?? null
   );
 }

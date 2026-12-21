@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { fortis, FORTIS_ID } from "@/lib/fortis";
 import { runBilling, settleFoundAttempt } from "@/lib/billing";
 import { scanUnmatchedPayments } from "@/lib/payment-scan";
-import { explainSale, FixError, linkCharge, recordRefund, recordSale, removeDuplicate, unexplainSale } from "@/lib/payment-fix";
+import { explainSale, FixError, linkCharge, RECORD_KINDS, recordRefund, recordSale, removeDuplicate, unexplainSale } from "@/lib/payment-fix";
 import { payments } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
@@ -40,8 +40,8 @@ const Body = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("fix_link"), chargeId: CUID, fortisTransactionId: FORTIS_TXN }),
   z.object({ action: z.literal("fix_remove_duplicate"), chargeId: CUID }),
-  z.object({ action: z.literal("fix_record"), fortisTransactionId: FORTIS_TXN, customerId: CUID }),
-  z.object({ action: z.literal("fix_record_refund"), fortisTransactionId: FORTIS_TXN }),
+  z.object({ action: z.literal("fix_record"), fortisTransactionId: FORTIS_TXN, customerId: CUID, kind: z.enum(RECORD_KINDS) }),
+  z.object({ action: z.literal("fix_record_refund"), fortisTransactionId: FORTIS_TXN, expectChargeId: CUID.optional() }),
   z.object({ action: z.literal("fix_explain"), fortisTransactionId: FORTIS_TXN, reason: z.string().trim().min(3).max(300) }),
   z.object({ action: z.literal("fix_unexplain"), fortisTransactionId: FORTIS_TXN }),
 ]);

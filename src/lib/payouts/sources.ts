@@ -95,7 +95,7 @@ export async function refundTimelines(charges: { id: string; amountCents: number
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   for (const part of chunks([...byId.keys()])) {
     const rows = await prisma.auditLog.findMany({
-      where: { targetType: "Charge", targetId: { in: part }, action: { in: ["charge.refund", "charge.refunded.webhook"] } },
+      where: { targetType: "Charge", targetId: { in: part }, action: { in: ["charge.refund", "charge.refunded.webhook", "fortis_scan.record_refund"] } },
       select: { targetId: true, action: true, createdAt: true, metadata: true },
     });
     for (const a of rows) {
@@ -105,7 +105,9 @@ export async function refundTimelines(charges: { id: string; amountCents: number
       // The webhook carries the processor's refunded total (or says it's all refunded).
       const webhook = a.action === "charge.refunded.webhook";
       const total = webhook ? (m.fullRefund === true ? ch.amountCents : num(m.refundedCents)) : num(m.totalRefundedCents);
-      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at: a.createdAt, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount) }]);
+      // A refund recorded later from the unmatched-payments scan is dated when Fortis made it.
+      const at = a.action === "fortis_scan.record_refund" && typeof m.refundedAt === "string" ? new Date(m.refundedAt) : a.createdAt;
+      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount) }]);
     }
   }
   for (const c of byId.values()) out.set(c.id, refundSteps(c, logged.get(c.id) ?? []));

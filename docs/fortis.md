@@ -75,20 +75,20 @@ Rows it couldn't fill, and the `failed:` / `recon:` placeholders, have no Fortis
 
 ## Unmatched payments
 
-`src/lib/payment-scan.ts` compares Fortis and RevOS for a date range; `src/lib/payment-fix.ts` holds the fixes. Each fix checks the transaction at Fortis first, refuses anything that doesn't fit, and writes one `fortis_scan.*` audit row naming what it changed.
+`src/lib/payment-scan.ts` compares Fortis and RevOS for a date range; `src/lib/payment-fix.ts` holds the fixes. Fortis is the truth. Each fix checks the transaction there first and refuses anything that doesn't fit or could fit more than one way. It writes its change and one `fortis_scan.*` audit row in one transaction, guarded on what it read, so a fix can be undone exactly and two people can't both apply it.
 
 | List | Meaning | Fix |
 | --- | --- | --- |
-| In Fortis, not in RevOS | An approved sale no charge records | **Record on patient** (dated when Fortis made it, with that card's refunds up to the next sale), or **Not a patient payment** (a `FortisTxnNote` with why) |
-| Linkable | A row from LunarPay days with no Fortis id that matches one sale on amount, card last four and day | **Link** (sets `fortisTransactionId`) |
-| Duplicate placeholders | A `recon:` row from the old LunarPay reconciler for a payment a real charge already records: for an installment, the plan names that charge for the item; for a renewal, same patient and amount within 3 days | **Remove duplicate** (only a plain paid row on no payout, payroll or billing row; the audit row keeps every field) |
+| In Fortis, not in RevOS | An approved sale no charge records (a hold, 102, is listed but is never a payment) | **Record on patient** (as a sale, renewal or installment, dated when Fortis made it; its refunds are then recorded one by one), or **Not a patient payment** (a `FortisTxnNote` with why) |
+| Linkable | A row from LunarPay days with no Fortis id that is provably one sale: same amount, a day either side, the patient's own card (a saved card with that Fortis token is theirs, and the last fours agree when both are known), and no other pairing possible either way | **Link** (sets `fortisTransactionId`) |
+| Duplicate placeholders | A `recon:` row from the old LunarPay reconciler for a payment a real charge (Fortis-backed, paid, never refunded, not behind another placeholder) already records: for an installment, that plan names the charge for the item; for a renewal, same patient and amount within 3 days | **Remove duplicate**: also checks Fortis has no unrecorded sale of that amount within 3 days, and only removes a plain paid row on no payout, payroll, billing or fee row. The audit row keeps every field |
 | In RevOS, not in Fortis | Any other paid row with no money behind it | By hand |
-| Refunds not in RevOS | A Fortis refund no charge shows. Fortis doesn't link a refund to its sale; the card token does (same token, sale before the refund, for at least its amount) | **Record refund** on the sale's charge |
-| Explained | Sales marked as not patient payments, and the refunds on the same card that refund them | **Remove note** |
+| Refunds not in RevOS | A Fortis refund no charge shows. Fortis doesn't link a refund to its sale; the card token does. Only the newest sale on that card before the refund counts | **Record refund** when that sale's charge is in RevOS and has room; otherwise a person decides |
+| Explained | Sales marked as not patient payments, and the refunds on the same card that refund them (up to the sale's amount) | **Remove note** |
 
-Payments recorded by hand (cash, Care Credit and other outside payments) are `OutsidePayment` rows, not charges, so the scan never lists them.
+Payments recorded by hand (cash, Care Credit and other outside payments) are `OutsidePayment` rows, not charges, so the scan never lists them. A refund recorded from the scan is dated when Fortis made it in payouts and reports (`refundedAt`).
 
-The **Fix unmatched payments** workflow (`POST /api/cron/fix-unmatched`, `CRON_SECRET`) runs the fixes that need no judgement (link, remove duplicates, record refunds) and explains the sale ids a person names in the run. Run it dry first. It's safe to run again: each run rescans. Recording a sale on a patient always needs a person.
+The **Fix unmatched payments** workflow (`POST /api/cron/fix-unmatched`, `CRON_SECRET`) runs link and remove duplicate, and explains the sale ids a person names in the run. It never records a sale or a refund: those need a person. Run it dry first, a month at a time. The fixes stop starting after 60 s (`stoppedEarly`), and a re-run continues. Every run writes a `fortis_scan.run` row, with each refusal and why, even when it fails part way.
 
 ## Telemetry
 

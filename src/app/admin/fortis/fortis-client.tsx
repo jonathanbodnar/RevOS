@@ -39,8 +39,8 @@ type Action =
 type Fix =
   | { action: "fix_link"; chargeId: string; fortisTransactionId: string }
   | { action: "fix_remove_duplicate"; chargeId: string }
-  | { action: "fix_record"; fortisTransactionId: string; customerId: string }
-  | { action: "fix_record_refund"; fortisTransactionId: string }
+  | { action: "fix_record"; fortisTransactionId: string; customerId: string; kind: "sale" | "renewal" | "installment" }
+  | { action: "fix_record_refund"; fortisTransactionId: string; expectChargeId?: string }
   | { action: "fix_explain"; fortisTransactionId: string; reason: string }
   | { action: "fix_unexplain"; fortisTransactionId: string };
 type OnFix = (key: string, body: Fix) => void;
@@ -278,11 +278,11 @@ const FIX_DONE: Record<Fix["action"], string> = {
 
 /** What each scan list means, shown above it. */
 const SCAN_HELP: Record<string, string> = {
-  inFortisNotRevos: "Approved in Fortis, missing in RevOS. Record it on the patient, or say why it isn't a patient payment.",
-  linkable: "RevOS rows from LunarPay days that match one Fortis sale. Link gives them the Fortis id.",
-  duplicatePlaceholders: "Rows the old LunarPay reconciler added for a month a real charge already covers. No money behind them.",
+  inFortisNotRevos: "Approved in Fortis, missing in RevOS. Record it on the patient (then record its refunds), or say why it isn't a patient payment.",
+  linkable: "RevOS rows from LunarPay days that are provably one Fortis sale (the patient's card, no other match). Link gives them the Fortis id.",
+  duplicatePlaceholders: "Rows the old LunarPay reconciler added for a payment a real charge already records. Remove checks Fortis first.",
   inRevosNotFortis: "Paid in RevOS with nothing in Fortis behind it. Check each by hand.",
-  refundsNotInRevos: "Refunded in Fortis, not shown in RevOS. Record it on the charge it refunded.",
+  refundsNotInRevos: "Refunded in Fortis, not shown in RevOS. Record refund puts it on the charge of the newest sale on that card; rows without the button need a person.",
   explained: "Marked as not patient payments, with the refunds on the same card.",
   madeOutsideRevos: "Made in the Fortis portal, not through RevOS.",
 };
@@ -386,8 +386,10 @@ function FixButtons({ row, list, ctx }: { row: Record<string, unknown>; list: st
             disabled={disabled}
             onClick={() => {
               const id = window.prompt("Patient id to record this payment on (from the patient's page address):")?.trim();
-              if (id) ctx.onFix(key, { action: "fix_record", fortisTransactionId: fortisId, customerId: id });
-              else trackEvent("ui.admin_fortis_move.dismiss", { detail: "fix_record" });
+              const kind = id ? window.prompt("Was it a sale, a renewal or an installment? (payouts split each differently)", "renewal")?.trim().toLowerCase() : null;
+              if (id && (kind === "sale" || kind === "renewal" || kind === "installment")) {
+                ctx.onFix(key, { action: "fix_record", fortisTransactionId: fortisId, customerId: id, kind });
+              } else trackEvent("ui.admin_fortis_move.dismiss", { detail: id && kind ? "fix_record:bad_kind" : "fix_record" });
             }}
           >
             Record on patient…
@@ -427,7 +429,7 @@ function FixButtons({ row, list, ctx }: { row: Record<string, unknown>; list: st
       );
     case "record_refund":
       return (
-        <button className={btn} disabled={disabled} onClick={() => ctx.onFix(key, { action: "fix_record_refund", fortisTransactionId: fortisId })}>
+        <button className={btn} disabled={disabled} onClick={() => ctx.onFix(key, { action: "fix_record_refund", fortisTransactionId: fortisId, expectChargeId: chargeId || undefined })}>
           Record refund
         </button>
       );

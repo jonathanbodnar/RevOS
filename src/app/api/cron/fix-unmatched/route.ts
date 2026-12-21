@@ -4,7 +4,7 @@ import { payments } from "@/lib/payments";
 import { logAudit } from "@/lib/audit";
 import { FORTIS_ID } from "@/lib/fortis";
 import { scanUnmatchedPayments, type ScanResult } from "@/lib/payment-scan";
-import { explainSale, FixError, linkCharge, recordRefund, removeDuplicate } from "@/lib/payment-fix";
+import { explainSale, FixError, linkCharge, removeDuplicate } from "@/lib/payment-fix";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
@@ -31,14 +31,17 @@ const counts = (s: ScanResult) => ({
  * judgement, plus explaining sales a person named in the run.
  *
  * POST ?dryRun=1|0&from=YYYY-MM-DD&to=YYYY-MM-DD, body { explain?: { ids, reason } }
- *   1. link each RevOS row from LunarPay days to the one Fortis sale it matches;
- *   2. remove `recon:` placeholders that repeat a real charge (within 3 days);
- *   3. record each Fortis refund on the charge for the sale it refunded;
- *   4. explain the named sales (only ones the scan lists as missing).
- * dryRun (the default) checks each at Fortis and writes nothing. Each write is
- * one fortis_scan.* audit row (src/lib/payment-fix.ts); the run, one
- * fortis_scan.run row. Answers the scan's counts before (and after) and each
- * fix's outcome. Recording a sale on a patient needs a person: not done here.
+ *   1. link each RevOS row from LunarPay days to the one Fortis sale it
+ *      provably is (the scan's "linkable": the patient's card, one-to-one);
+ *   2. remove `recon:` placeholders that repeat a real charge, after checking
+ *      Fortis has no unrecorded sale they could stand for;
+ *   3. explain the named sales (only ones the scan lists as missing).
+ * Recording a sale or a refund needs a person (Admin → Fortis billing): not
+ * done here. dryRun (the default) runs every check, Fortis's included, and
+ * writes nothing. Each write is one fortis_scan.* audit row, written with it
+ * (src/lib/payment-fix.ts); each run, one fortis_scan.run row, even when it
+ * fails part way. Run a month at a time; the fixes stop starting after 60 s
+ * (stoppedEarly), and a re-run continues where it stopped.
  *
  * Auth: `Authorization: Bearer $CRON_SECRET`; off without CRON_SECRET.
  */
@@ -57,13 +60,17 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ ok: false, error: "Invalid body." }, { status: 400 });
   if (!payments.configured()) return NextResponse.json({ ok: false, error: "Fortis isn't configured." }, { status: 503 });
 
-  const started = Date.now();
   const actor = { id: null, role: "WORKFLOW" };
   const range = { from: new Date(`${from}T00:00:00Z`), to: new Date(`${to}T23:59:59Z`) };
+  const outcomes: { fix: string; id: string; ok: boolean; note?: string; result?: unknown }[] = [];
+  let before: ScanResult | null = null;
+  let after: ScanResult | null = null;
+  let stoppedEarly = false;
+  let failed: string | null = null;
   try {
-    const before = await scanUnmatchedPayments(range);
-    const outcomes: { fix: string; id: string; ok: boolean; note?: string; result?: unknown }[] = [];
-    let stoppedEarly = false;
+    before = await scanUnmatchedPayments(range);
+    // The budget is for the fixes, so a slow scan never leaves a run with none done.
+    const started = Date.now();
     const attempt = async (fix: string, id: string, run: () => Promise<unknown>) => {
       if (Date.now() - started > BUDGET_MS) {
         stoppedEarly = true;
@@ -72,18 +79,13 @@ export async function POST(req: Request) {
       try {
         outcomes.push({ fix, id, ok: true, result: await run() });
       } catch (e) {
-        if (!(e instanceof FixError)) throw e;
-        outcomes.push({ fix, id, ok: false, note: e.message });
+        // A refusal, or Fortis or the database failing on this one: noted, and the run goes on.
+        outcomes.push({ fix, id, ok: false, note: e instanceof FixError ? e.message : `error: ${e instanceof Error ? e.message.slice(0, 200) : "unknown"}` });
       }
     };
 
     for (const r of before.linkable) await attempt("link", r.chargeId!, () => linkCharge({ chargeId: r.chargeId!, fortisTransactionId: r.ref! }, actor, dryRun));
     for (const r of before.duplicatePlaceholders) await attempt("remove_duplicate", r.chargeId!, () => removeDuplicate({ chargeId: r.chargeId! }, actor, dryRun));
-    for (const r of before.refundsNotInRevos.filter((x) => x.fix === "record_refund")) {
-      await attempt("record_refund", r.fortisTransactionId!, async () =>
-        dryRun ? { chargeId: r.chargeId, wouldAddCents: r.amountCents } : recordRefund({ fortisTransactionId: r.fortisTransactionId! }, actor),
-      );
-    }
     const missing = new Set(before.inFortisNotRevos.map((r) => r.fortisTransactionId));
     for (const id of parsed.data.explain?.ids ?? []) {
       if (!missing.has(id)) {
@@ -93,7 +95,27 @@ export async function POST(req: Request) {
       await attempt("explain", id, () => explainSale({ fortisTransactionId: id, reason: parsed.data.explain!.reason }, actor, dryRun));
     }
 
-    const after = dryRun || stoppedEarly ? null : await scanUnmatchedPayments(range);
+    after = dryRun || stoppedEarly ? null : await scanUnmatchedPayments(range);
+    return NextResponse.json({
+      ok: true,
+      dryRun,
+      stoppedEarly,
+      before: counts(before),
+      after: after ? counts(after) : null,
+      tally: outcomes.reduce<Record<string, number>>((m, o) => ((m[`${o.fix}:${o.ok ? "ok" : "refused"}`] = (m[`${o.fix}:${o.ok ? "ok" : "refused"}`] ?? 0) + 1), m), {}),
+      outcomes,
+      left: after
+        ? { inFortisNotRevos: after.inFortisNotRevos, inRevosNotFortis: after.inRevosNotFortis, refundsNotInRevos: after.refundsNotInRevos }
+        : { inFortisNotRevos: before.inFortisNotRevos, inRevosNotFortis: before.inRevosNotFortis, refundsNotInRevos: before.refundsNotInRevos },
+    });
+  } catch (e) {
+    console.error("[fix-unmatched] failed", e);
+    failed = e instanceof Error ? e.message.slice(0, 200) : "unknown";
+    return NextResponse.json(
+      { ok: false, dryRun, error: "The clean-up failed; see the server log. It's safe to run again.", outcomes },
+      { status: 500 },
+    );
+  } finally {
     const tally = outcomes.reduce<Record<string, number>>((m, o) => ((m[`${o.fix}:${o.ok ? "ok" : "refused"}`] = (m[`${o.fix}:${o.ok ? "ok" : "refused"}`] ?? 0) + 1), m), {});
     await logAudit({
       actorId: null,
@@ -102,22 +124,18 @@ export async function POST(req: Request) {
       action: "fortis_scan.run",
       targetType: "Charge",
       targetId: "ALL",
-      metadata: { dryRun, from, to, before: counts(before), after: after ? counts(after) : null, tally, stoppedEarly },
+      metadata: {
+        dryRun,
+        from,
+        to,
+        before: before ? counts(before) : null,
+        after: after ? counts(after) : null,
+        tally,
+        stoppedEarly,
+        failed,
+        // Each refusal, so the run's record says why (ids and reasons only).
+        refused: outcomes.filter((o) => !o.ok).map((o) => ({ fix: o.fix, id: o.id, note: o.note })),
+      },
     });
-    return NextResponse.json({
-      ok: true,
-      dryRun,
-      stoppedEarly,
-      before: counts(before),
-      after: after ? counts(after) : null,
-      tally,
-      outcomes,
-      left: after
-        ? { inFortisNotRevos: after.inFortisNotRevos, inRevosNotFortis: after.inRevosNotFortis, refundsNotInRevos: after.refundsNotInRevos }
-        : { inFortisNotRevos: before.inFortisNotRevos, inRevosNotFortis: before.inRevosNotFortis, refundsNotInRevos: before.refundsNotInRevos },
-    });
-  } catch (e) {
-    console.error("[fix-unmatched] failed", e);
-    return NextResponse.json({ ok: false, dryRun, error: "The clean-up failed; see the server log. It's safe to run again." }, { status: 500 });
   }
 }
