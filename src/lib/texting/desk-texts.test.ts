@@ -75,7 +75,7 @@ test("voicemail counts as no answer", () => {
 
 test("a wording that loses the brand, the time or Reply YES when the address is left out is refused, and never sent", () => {
   const inline = "Premier Wellness: Your appointment at {{clinic}}, {{address}}, is booked for {{day}}, {{date}} at {{time}}. Questions? Call {{clinicPhone}}. Reply STOP to opt out.";
-  assert.ok(deskTextProblems("appt_booked", inline).some((p) => p.includes("own sentence")), deskTextProblems("appt_booked", inline).join(" | "));
+  assert.ok(deskTextProblems("appt_booked", inline).some((p) => p.includes("of their own")), deskTextProblems("appt_booked", inline).join(" | "));
   const yes = "Premier Wellness: Reminder, tomorrow at {{time}} at {{address}}, reply YES to confirm. Reply STOP to opt out.";
   assert.ok(deskTextProblems("appt_d1", yes).length > 0);
   // Saved anyway (say, before this check): the default goes instead.

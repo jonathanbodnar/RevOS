@@ -10,6 +10,7 @@ import { clientIp } from "@/lib/rate-limit";
 import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
 import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
 import { afterCardSaved } from "@/lib/flows/billing-texts";
+import { linkPlanIds } from "@/lib/flows/send";
 import { afterResponse, safely } from "@/lib/flows/send";
 
 const Body = z.object({
@@ -86,13 +87,12 @@ export async function POST(
     // retry uses it; nothing is charged now), and card requests stop.
     const linkFor = (() => {
       try {
-        const m = JSON.parse(sess.metadataJson ?? "{}") as { paymentScheduleId?: unknown };
-        return typeof m.paymentScheduleId === "string" ? m.paymentScheduleId : null;
+        return linkPlanIds(JSON.parse(sess.metadataJson ?? "{}"));
       } catch {
-        return null;
+        return [];
       }
     })();
-    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleId: linkFor });
+    await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleIds: linkFor });
     const textPhone = customer.phone ? usMobile(customer.phone) : null;
     if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
       const consent = await safely("save-card text consent", () =>

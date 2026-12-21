@@ -714,12 +714,12 @@ test("a declined plan installment gets the card-declined text once, and the card
   assert.equal((await billingRunTexts(declined, clock)).failedCard, 1);
   assert.match(sent.at(-1)!.text, /plan payment of \$519\.89 didn't go through\. Please update your card here: https:\/\/revosportal\.test\/pay\/save-card\//);
   assert.equal((await billingRunTexts(declined, clock)).failedCard, 0, "once per installment");
-  assert.equal(JSON.parse(String(db.tables.checkoutSession[0].metadataJson)).paymentScheduleId, "plan-1");
+  assert.deepEqual(JSON.parse(String(db.tables.checkoutSession[0].metadataJson)).paymentScheduleIds, ["plan-1"]);
   // A card saved through some other link doesn't touch a plan whose card still works.
   await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a" });
   assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-1")!.paymentMethodId, "pm-old");
   // Through the link sent for that plan: it goes on the plan.
-  await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a", paymentScheduleId: "plan-1" });
+  await afterCardSaved({ customerId: "cust-1", paymentMethodId: "pm-new", clinicId: "clinic-a", paymentScheduleIds: ["plan-1"] });
   assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-1")!.paymentMethodId, "pm-new");
   assert.equal(db.tables.paymentSchedule.find((p) => p.id === "plan-fine")!.paymentMethodId, "pm-old");
   assert.ok(db.tables.auditLog.some((a) => a.action === "payment_schedule.card_from_link"));
@@ -756,4 +756,30 @@ test("a declined last installment (the plan reads completed) still gets the card
   });
   const r = await billingRunTexts([{ kind: "installment", targetId: "plan-last", periodKey: "it-9", amountCents: 51989, outcome: "declined" }], clock);
   assert.equal(r.failedCard, 1);
+});
+
+test("a declined installment's text reuses the patient's open card link, which then stands for that plan too", async () => {
+  consent({ billing: true });
+  db.tables.checkoutSession.push({
+    id: "sess-open",
+    customerId: "cust-1",
+    clinicId: "clinic-a",
+    mode: "save_card",
+    status: "open",
+    url: "https://revosportal.test/pay/save-card/abc",
+    metadataJson: JSON.stringify({ flow: "card_request" }),
+    createdAt: clock,
+  });
+  db.tables.paymentSchedule.push({
+    id: "plan-2",
+    customerId: "cust-1",
+    clinicId: "clinic-a",
+    status: "active",
+    processor: "fortis",
+    paymentMethodId: "pm-old",
+    paymentsJson: JSON.stringify([{ id: "it-1", amount: 10000, date: "2026-12-08", status: "failed" }]),
+  });
+  await billingRunTexts([{ kind: "installment", targetId: "plan-2", periodKey: "it-1", amountCents: 10000, outcome: "declined" }], clock);
+  assert.ok(sent.at(-1)!.text.includes("https://revosportal.test/pay/save-card/abc"));
+  assert.deepEqual(JSON.parse(String(db.tables.checkoutSession[0].metadataJson)).paymentScheduleIds, ["plan-2"]);
 });

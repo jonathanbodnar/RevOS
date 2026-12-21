@@ -169,7 +169,7 @@ export const MAX_REASONS = 12;
 
 /** Not-interested reasons that mean they never wanted to hear from us: no follow-up offer text. */
 export function noFollowUpText(reason: string | null | undefined): boolean {
-  return !!reason && /\b(didn'?t|did not|never)\s+(ask|sign|request|want)|do not contact|don'?t contact|wrong (person|number)|\bstop\b|remove/i.test(reason);
+  return !!reason && /\b(didn'?t|did not|never)\s+(ask|sign|request|want)|\b(do not|don'?t|not to|no)\s+(contact|text|call)|wrong (person|number)|\bstop\b|remove|unsubscribe|opt(ed)? out/i.test(reason);
 }
 export const MAX_REASON_LENGTH = 40;
 
@@ -398,7 +398,7 @@ export function deskTextProblems(key: DeskTextKey, body: string): string[] {
       ["a very long address", { ...LONG, address: "x ".repeat(160) }],
     ] as const) {
       const p = renderedProblems(key, renderDeskText(t, vals, key), vals);
-      if (p.length) out.push(`For ${label}, the text ${p[0]}: keep {{address}} in its own sentence (it's left out when missing).`);
+      if (p.length) out.push(`For ${label}, the text ${p[0]}: keep {{address}} and {{clinicPhone}} each in a sentence of their own (left out when missing).`);
     }
   }
   if (plainText(t) !== t) out.push("Use plain letters and punctuation only (no emoji or curly quotes).");

@@ -315,7 +315,7 @@ export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = 
  * next scheduled retry uses it; nothing is charged now. Card requests for
  * this patient stop. Never throws.
  */
-export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null; paymentScheduleId?: string | null }) {
+export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null; paymentScheduleIds?: string[] }) {
   return safely("after card saved", async () => {
     const subs = await prisma.subscription.findMany({
       where: { customerId: input.customerId, status: "active", processor: "fortis" },
@@ -353,7 +353,7 @@ export async function afterCardSaved(input: { customerId: string; paymentMethodI
         : null;
       const usable = !!card?.isActive && !!card.fortisAccountVaultId;
       const declined = /"status"\s*:\s*"failed"/.test(p.paymentsJson ?? "");
-      if (p.id !== input.paymentScheduleId && usable) continue;
+      if (!(input.paymentScheduleIds ?? []).includes(p.id) && usable) continue;
       await prisma.paymentSchedule.update({ where: { id: p.id }, data: { paymentMethodId: input.paymentMethodId } });
       switched++;
       await logAudit({
