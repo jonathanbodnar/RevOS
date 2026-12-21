@@ -264,6 +264,24 @@ export const fortis = {
     const total = r.pagination?.total_count;
     return { list, more: typeof total === "number" ? opts.page * size < total : list.length === size };
   },
+
+  /** Every transaction on one card token (sales, refunds, declines), oldest first. */
+  async listByToken(tokenId: string): Promise<FortisTransaction[]> {
+    const out: FortisTransaction[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const q = listQuery(page, 100, [
+        ["location_id", "=", fortisConfig().locationId],
+        ["token_id", "=", tokenId],
+      ]);
+      q.set("order[0][key]", "created_ts");
+      q.set("order[0][operator]", "asc");
+      const r = await request<{ list?: FortisTransaction[]; data?: FortisTransaction[] }>("GET", `transactions?${q}`);
+      const list = r.list ?? r.data ?? [];
+      out.push(...list);
+      if (list.length < 100) break;
+    }
+    return out;
+  },
 };
 
 /** reason_code_id: approved / accepted. */

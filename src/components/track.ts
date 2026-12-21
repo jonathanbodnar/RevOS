@@ -19,6 +19,8 @@ export type AppEvent =
   | "ui.admin_fortis_move.run"
   | "ui.admin_fortis_move.error"
   | "ui.admin_fortis_move.open_patient"
+  | "ui.admin_fortis_move.fix"
+  | "ui.admin_fortis_move.dismiss"
   | "ui.payouts.open"
   | "ui.payouts.cancel"
   | "ui.payouts.csv"

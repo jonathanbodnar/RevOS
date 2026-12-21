@@ -502,6 +502,17 @@ model Charge {
   @@index([status, followUpStatus])
 }
 
+/// A Fortis sale a super admin marked as not a patient payment (a company-card
+/// test, say), and why. The unmatched-payments scan lists it, and the refunds
+/// on the same card that it covers, under "explained" instead of as missing.
+model FortisTxnNote {
+  id                  String   @id @default(cuid())
+  fortisTransactionId String   @unique
+  reason              String
+  actorId             String?
+  createdAt           DateTime @default(now())
+}
+
 model Subscription {
   id              String         @id @default(cuid())
   clinicId        String?
