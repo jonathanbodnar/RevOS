@@ -35,6 +35,8 @@ import {
   type ConnectOutcome,
   type CrmAdapter,
   type CrmBookingRequest,
+  type CrmAppointmentRecord,
+  type CrmAppointmentStatus,
   type CrmBookingResult,
   type CrmNoteRecord,
   type CrmPersonRef,
@@ -402,6 +404,86 @@ async function fetchNotes(creds: Credentials, person: CrmPersonRef, opts: { limi
   return out.sort((a, b) => b.notedAt.getTime() - a.notedAt.getTime()).slice(0, opts.limit);
 }
 
+// ── Appointments into RevOS (two-way; built to the v6 docs, not yet run live) ──
+//
+// GET /appointment/staffappointments?request.startDate&request.endDate
+//   &request.limit&request.offset → { Appointments: [{ Id, StartDateTime (site
+//   local), Status, ClientId, SessionTypeId }], PaginationResponse }, then the
+//   clients in batches: GET /client/clients?request.clientIds=…
+// Mindbody's appointment statuses: Booked, Confirmed, Requested (on the
+// books), Arrived, Completed, NoShow, Cancelled, LateCancelled.
+
+export function mindbodyStatus(raw: string | null): CrmAppointmentStatus {
+  const s = (raw ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  if (s === "noshow") return "no_show";
+  if (s.includes("cancel")) return "cancelled";
+  if (s === "arrived") return "arrived";
+  if (s === "completed") return "completed";
+  return "booked";
+}
+
+async function fetchAppointments(creds: Credentials, opts: { fromDay: string; toDay: string; config: Record<string, string> }): Promise<CrmAppointmentRecord[]> {
+  const reason = unavailableReason();
+  if (reason) throw new CrmError(reason, "unavailable");
+  const siteId = creds.siteId;
+  if (!siteId) throw new CrmError("Connect Mindbody again.", "auth");
+  // One Mindbody site can hold several RevOS clinics: only this clinic's location.
+  const locationId = opts.config.locationId;
+  if (!locationId) throw new CrmError("Pick the clinic's Mindbody location in the booking settings first.", "input");
+  const token = await issueToken(siteId);
+  const raw: Record<string, unknown>[] = [];
+  for (let offset = 0; offset < 10_000; offset += MINDBODY_PAGE_SIZE) {
+    const body = await call("GET", "/appointment/staffappointments", siteId, {
+      token,
+      query: [
+        ["request.startDate", `${opts.fromDay}T00:00:00`],
+        ["request.endDate", `${opts.toDay}T00:00:00`],
+        ["request.limit", String(MINDBODY_PAGE_SIZE)],
+        ["request.offset", String(offset)],
+        ["request.locationIds", locationId],
+      ],
+    });
+    const page = arr(body.Appointments).map(obj).filter((a) => !str(a.LocationId) || str(a.LocationId) === locationId);
+    raw.push(...page);
+    if (page.length < MINDBODY_PAGE_SIZE) break;
+  }
+  // The people, 50 at a time.
+  const ids = Array.from(new Set(raw.map((a) => str(a.ClientId)).filter((x): x is string => !!x)));
+  const people = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const body = await call("GET", "/client/clients", siteId, { token, query: ids.slice(i, i + 50).map((id) => ["request.clientIds", id] as [string, string]) });
+    for (const c of arr(body.Clients).map(obj)) {
+      const id = str(c.Id);
+      if (id) people.set(id, c);
+    }
+  }
+  const out: CrmAppointmentRecord[] = [];
+  for (const a of raw) {
+    const id = str(a.Id);
+    const start = str(a.StartDateTime);
+    const clientId = str(a.ClientId);
+    if (!id || !start || !clientId) continue;
+    const c = people.get(clientId) ?? {};
+    out.push({
+      externalId: id,
+      startLocal: start.slice(0, 16),
+      status: mindbodyStatus(str(a.Status)),
+      serviceId: str(a.SessionTypeId),
+      serviceName: str(obj(a.SessionType).Name) ?? null,
+      person: {
+        // The same id lead imports keep (clientRecord: UniqueId, else Id).
+        externalId: str(c.UniqueId) ?? clientId,
+        firstName: str(c.FirstName),
+        lastName: str(c.LastName),
+        email: str(c.Email),
+        phone: str(c.MobilePhone) ?? str(c.HomePhone) ?? str(c.WorkPhone),
+        phones: [str(c.MobilePhone), str(c.HomePhone), str(c.WorkPhone)],
+      },
+    });
+  }
+  return out;
+}
+
 export const mindbody: CrmAdapter = {
   provider: "mindbody",
   label: "Mindbody",
@@ -421,4 +503,5 @@ export const mindbody: CrmAdapter = {
   findAppointment,
   bookingFields,
   fetchNotes,
+  fetchAppointments,
 };

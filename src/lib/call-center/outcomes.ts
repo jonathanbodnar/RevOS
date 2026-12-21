@@ -86,7 +86,7 @@ const CONFIRM_FIELD: Record<Touch, "confirm48Day" | "confirm24Day" | "confirmDay
   d0: "confirmDayOfDay",
 };
 
-const RESET_CONFIRMS = { confirm48Day: null, confirm24Day: null, confirmDayOfDay: null, confirmedAt: null } as const;
+export const RESET_CONFIRMS = { confirm48Day: null, confirm24Day: null, confirmDayOfDay: null, confirmedAt: null } as const;
 
 /** "11/3" from a day, the Dial Desk's note prefix. */
 export function mmdd(day: Day): string {

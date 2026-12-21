@@ -89,6 +89,8 @@ test("views list every connector and never carry credentials", async () => {
   assert.deepEqual(views.map((v) => [v.provider, v.status]), [
     ["zenoti", "connected"],
     ["mindbody", "not_connected"],
+    ["boulevard", "not_connected"],
+    ["podium", "not_connected"],
     ["aesthetic_record", "not_connected"],
   ]);
   assert.doesNotMatch(JSON.stringify(views), /zk_test|credentials|enc:v1/);
@@ -156,7 +158,7 @@ test("Mindbody can't be connected until RevOS has its developer key", async () =
 test("disconnecting forgets the credentials", async () => {
   mock.method(prisma.clinicIntegration, "findUnique", async () => row());
   const view = await disconnectIntegration({ clinicId: "clinic-1", provider: "zenoti", actor: staff });
-  assert.deepEqual(integrationUpdates[0], { status: "disconnected", credentials: null, lastError: null });
+  assert.deepEqual(integrationUpdates[0], { status: "disconnected", credentials: null, lastError: null, appointmentsSync: false });
   assert.equal(view?.status, "disconnected");
   assert.equal(audits[0].action, "crm.disconnect");
 });

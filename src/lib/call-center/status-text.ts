@@ -144,7 +144,8 @@ export function statusLabel(lead: LabelLead, style: SheetStyle): string {
       return simple ? "Nurturing" : lead.callbackReason === "Not a good time" ? "Not a good time" : "Call Back";
     case "booked":
       if (simple) return "Booked";
-      return lead.bookedVia === "automation" ? "Booked through automation" : "Appointment Set via Phone";
+      // The call center's own booking is "via Phone"; the clinic's (online or its own CRM) isn't the call center's.
+      return lead.bookedVia === "automation" || lead.bookedVia === "clinic_crm" ? "Booked through automation" : "Appointment Set via Phone";
     case "resched":
       return "Booked then cancelled";
     case "handed":

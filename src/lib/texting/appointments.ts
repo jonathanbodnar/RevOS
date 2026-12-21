@@ -232,7 +232,7 @@ export async function textsAfterMark(input: {
 }
 
 /** Outcomes that set the current appointment time (the "booked at" for reminders). */
-const BOOKING_OUTCOMES = ["book", "resch", "appt"];
+const BOOKING_OUTCOMES = ["book", "resch", "appt", "crm_booked", "crm_moved"];
 // A clinic's first reminder can be up to 7 days ahead (src/lib/flows/settings.ts).
 const LOOK_AHEAD_MS = 7.5 * 86400_000;
 
@@ -253,7 +253,13 @@ async function queueDueReminders(now: Date, settings: TextingSettings): Promise<
   const clinics = await prisma.clinic.findMany({ where: { isActive: true }, select: { id: true } });
   if (!clinics.length) return { checked: 0, queued: 0 };
   const leads = await prisma.lead.findMany({
-    where: { clinicId: { in: clinics.map((c) => c.id) }, stage: "booked", apptAt: { gt: now, lte: new Date(now.getTime() + LOOK_AHEAD_MS) } },
+    // Consults the clinic booked in its own CRM get the clinic's reminders, not RevOS's on top.
+    where: {
+      clinicId: { in: clinics.map((c) => c.id) },
+      stage: "booked",
+      apptAt: { gt: now, lte: new Date(now.getTime() + LOOK_AHEAD_MS) },
+      OR: [{ bookedVia: null }, { bookedVia: { not: "clinic_crm" } }],
+    },
     select: { id: true, clinicId: true, phone: true, firstName: true, apptAt: true },
   });
   if (!leads.length) return { checked: 0, queued: 0 };

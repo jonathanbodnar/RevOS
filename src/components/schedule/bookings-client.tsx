@@ -70,6 +70,8 @@ export function BookingsClient({
 
       {isSuper && settings.connected && settings.canBook && settings.provider && <BookingSettings clinicId={clinicId} settings={settings} />}
 
+      {settings.connected && settings.provider && <TwoWay clinicId={clinicId} settings={settings} isSuper={isSuper} tz={tz} />}
+
       {error && <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">{error}</div>}
 
       {bookings.length === 0 ? (
@@ -217,5 +219,69 @@ function BookingSettings({ clinicId, settings }: { clinicId: string; settings: B
         </button>
       </div>
     </form>
+  );
+}
+
+/** Two-way with the CRM: bookings made there come into RevOS (src/lib/crm/appointments-sync.ts). */
+function TwoWay({ clinicId, settings, isSuper, tz }: { clinicId: string; settings: BookingSettingsView; isSuper: boolean; tz: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  async function set(on: boolean, syncNow = false) {
+    setBusy(true);
+    setMsg(null);
+    trackSchedule("ui.call_center_bookings.two_way", { target: settings.provider ?? undefined, detail: syncNow ? "sync_now" : on ? "on" : "off" });
+    const res = await fetch(`/api/call-center/${clinicId}/bookings/two-way`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on, ...(syncNow ? { syncNow: true } : {}) }),
+    }).catch(() => null);
+    const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string; data?: { counts: Record<string, number> | null } };
+    setBusy(false);
+    if (!res?.ok) {
+      const text = d.error || "Couldn't change it. Try again.";
+      setMsg({ ok: false, text });
+      trackSchedule("ui.call_center_bookings.error", { target: "two_way", detail: text });
+      return;
+    }
+    const c = d.data?.counts;
+    setMsg({ ok: true, text: c ? `Synced: ${c.seen ?? 0} appointments read, ${(c.booked ?? 0) + (c.moved ?? 0)} booked or moved, ${c.cancelled ?? 0} cancelled.` : on ? "A sync is already running; it'll show here in a minute." : "Turned off." });
+    router.refresh();
+  }
+  const last = settings.lastAppointmentsAt ? new Date(settings.lastAppointmentsAt).toLocaleString("en-US", { timeZone: tz }) : null;
+  return (
+    <section className="card-pad space-y-2 text-sm">
+      <h3 className="text-base font-semibold text-ink">Two-way with {settings.label}</h3>
+      {!settings.canSyncAppointments ? (
+        <p className="text-ink-muted">{settings.label} can&apos;t send RevOS its appointments yet, so bookings made there don&apos;t come in.</p>
+      ) : settings.appointmentsSync ? (
+        <p className="text-ink-muted">
+          On: consults booked, moved or cancelled in {settings.label} come into RevOS every 10 minutes (the call desk, reminders and the flash
+          sheet follow). {last ? `Last checked ${last}.` : "Not checked yet."}
+        </p>
+      ) : (
+        <p className="text-ink-muted">Off: bookings made in {settings.label} don&apos;t come into RevOS.</p>
+      )}
+      {settings.appointmentsError && <p className="text-red-700">Last try: {settings.appointmentsError}</p>}
+      {isSuper && settings.canSyncAppointments && (
+        <div className="flex gap-2">
+          {settings.appointmentsSync ? (
+            <>
+              <button className="btn-secondary" disabled={busy} onClick={() => void set(true, true)}>
+                {busy ? "Syncing…" : "Sync now"}
+              </button>
+              <button className="btn-ghost" disabled={busy} onClick={() => void set(false)}>
+                Turn off
+              </button>
+            </>
+          ) : (
+            <button className="btn-primary" disabled={busy} onClick={() => void set(true)}>
+              {busy ? "Turning on…" : `Bring ${settings.label} bookings into RevOS`}
+            </button>
+          )}
+        </div>
+      )}
+      {msg && <p className={msg.ok ? "text-emerald-700" : "text-red-700"}>{msg.text}</p>}
+    </section>
   );
 }

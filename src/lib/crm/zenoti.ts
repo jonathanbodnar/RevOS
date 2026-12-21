@@ -25,6 +25,7 @@ import {
   type ConnectOutcome,
   type CrmAdapter,
   type CrmBookingRequest,
+  type CrmAppointmentRecord,
   type CrmBookingResult,
   type CrmNoteRecord,
   type CrmPersonRef,
@@ -75,6 +76,8 @@ async function call(
   if (res.status === 429) throw new CrmError("Zenoti is busy right now. Try again in a minute.", "rate");
   if (res.status === 404) throw new CrmError("Zenoti couldn't find that record.", "not_found");
   if (res.status >= 400) throw new CrmError(`Zenoti returned an error (${res.status}). Try again later.`, "upstream");
+  // A list endpoint answers with a bare array (GET /v1/appointments).
+  if (Array.isArray(res.body)) return { items: res.body };
   const body = obj(res.body);
   // Zenoti reports failures in an `error` key (null on success).
   if (body.error) throw new CrmError("Zenoti returned an error. Try again later.", "upstream");
@@ -368,6 +371,94 @@ async function fetchNotes(creds: Credentials, person: CrmPersonRef, opts: { limi
     .slice(0, opts.limit);
 }
 
+// ── Appointments into RevOS (two-way; built to docs.zenoti.com, not yet run live) ──
+//
+// GET /v1/appointments?center_id&start_date&end_date[&include_no_show_cancel]
+//  - end_date is exclusive and the span is at most 7 days, so we ask a week at a time;
+//  - the answer is an array of appointments (plus block-out times, which have
+//    no guest and are skipped): appointment_id, start_time (center local, no
+//    offset), guest { id, first_name, last_name, email, mobile { display_number } },
+//    service { id, name }.
+//  - Zenoti doesn't document its status numbers. So each week is read twice:
+//    with include_no_show_cancel=false (what's still on the books) and true
+//    (everything). One only in the second was cancelled, or a no-show once
+//    its time has passed.
+
+/** Most days one appointments call covers (Zenoti's limit). */
+export const ZENOTI_APPT_SPAN_DAYS = 7;
+
+function addDay(d: string, n: number): string {
+  const t = new Date(`${d}T12:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+}
+
+function zenotiAppointment(raw: unknown): (CrmAppointmentRecord & { _start: string }) | null {
+  const a = obj(raw);
+  const id = str(a.appointment_id) ?? str(a.id);
+  const guest = obj(a.guest);
+  // The center's own time (the docs' start_time is center local; some answers also carry start_time_in_center).
+  const start = str(a.start_time_in_center) ?? str(a.start_time);
+  if (!id || !start || !str(guest.id)) return null;
+  const service = obj(a.service);
+  const mobile = obj(guest.mobile);
+  return {
+    externalId: id,
+    _start: start,
+    startLocal: start.slice(0, 16),
+    status: "booked",
+    serviceId: str(service.id),
+    serviceName: str(service.name) ?? str(a.service_name),
+    person: {
+      externalId: str(guest.id),
+      firstName: str(guest.first_name),
+      lastName: str(guest.last_name),
+      email: str(guest.email),
+      phone: str(mobile.display_number) ?? str(mobile.number) ?? str(guest.mobile_phone),
+      phones: [str(mobile.display_number), str(mobile.number), str(guest.mobile_phone)],
+    },
+  };
+}
+
+async function fetchAppointments(creds: Credentials, opts: { fromDay: string; toDay: string; nowLocal: string }): Promise<CrmAppointmentRecord[]> {
+  const { apiKey, centerId } = creds;
+  if (!apiKey || !centerId) throw new CrmError("Connect Zenoti again.", "auth");
+  const out = new Map<string, CrmAppointmentRecord>();
+  let first = true;
+  for (let from = opts.fromDay; from < opts.toDay; from = addDay(from, ZENOTI_APPT_SPAN_DAYS)) {
+    const end = addDay(from, ZENOTI_APPT_SPAN_DAYS) < opts.toDay ? addDay(from, ZENOTI_APPT_SPAN_DAYS) : opts.toDay;
+    // Everything first, then what's still on the books: one booked between the
+    // two reads is in the second only, never taken for a cancel.
+    const everything = new Map<string, CrmAppointmentRecord & { _start: string }>();
+    for (const all of [true, false]) {
+      if (!first) await http.sleep(ZENOTI_CALL_GAP_MS);
+      first = false;
+      const body = await get(apiKey, "/appointments", { center_id: centerId, start_date: from, end_date: end, include_no_show_cancel: String(all) });
+      const seen = new Set<string>();
+      for (const raw of arr(body.items ?? body.appointments)) {
+        const rec = zenotiAppointment(raw);
+        if (!rec) continue;
+        if (all) {
+          everything.set(rec.externalId, rec);
+          continue;
+        }
+        seen.add(rec.externalId);
+        const { _start: _s, ...appt } = rec;
+        out.set(appt.externalId, appt);
+      }
+      if (!all) {
+        for (const [id, rec] of everything) {
+          if (seen.has(id)) continue;
+          const { _start, ...appt } = rec;
+          // Gone from the books: a no-show once its time (clinic time) has passed, else cancelled.
+          out.set(id, { ...appt, status: _start.slice(0, 16) < opts.nowLocal ? "no_show" : "cancelled" });
+        }
+      }
+    }
+  }
+  return [...out.values()];
+}
+
 export const zenoti: CrmAdapter = {
   provider: "zenoti",
   label: "Zenoti",
@@ -386,4 +477,5 @@ export const zenoti: CrmAdapter = {
   findAppointment,
   bookingFields,
   fetchNotes,
+  fetchAppointments,
 };
