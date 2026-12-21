@@ -521,6 +521,8 @@ export type ClinicBalance = {
   outsideOwedCents: number;
   /** The Automations tier fee. */
   automationsCents: number;
+  /** Rows and money columns on the payouts sheet: + owed to the clinic, − owed by it. */
+  adjustmentsCents: number;
   payoutsCents: number;
   /** Payments the clinic made on invoices (they raise the balance back). */
   invoicePaymentsCents: number;
@@ -537,19 +539,25 @@ export function clinicBalance(
   let fees = 0;
   let outsideOwed = 0;
   let automations = 0;
+  let adjustments = 0;
   let net = 0;
   for (const l of lines) {
+    net += l.netCents;
+    if (l.method === "adjustment") {
+      adjustments += l.netCents;
+      continue;
+    }
     if (l.method === "revos") collectedShare += l.clinicShareCents;
     else if (l.method !== "automations") outsideOwed += l.collectedByClinicCents - l.clinicShareCents;
     fees += l.implementorFeeCents;
     automations += l.deductionCents;
-    net += l.netCents;
   }
   return {
     collectedShareCents: collectedShare,
     implementorFeesCents: fees,
     outsideOwedCents: outsideOwed,
     automationsCents: automations,
+    adjustmentsCents: adjustments,
     payoutsCents,
     invoicePaymentsCents,
     balanceCents: net - payoutsCents + invoicePaymentsCents,

@@ -4,38 +4,103 @@
  * columns and rows, and the totals Reports shows. Every change is one
  * payout_sheet.* audit row (no patient names or amounts typed as text).
  */
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { PayoutError } from "./errors";
 import { adjustmentLine, periodBounds, type PayoutLineDraft } from "./rules";
-import { cleanValue, columnView, dueEffect, isColumnType, MAX_COLUMNS, rowKeyOf, type SheetColumn } from "./sheet";
+import { cleanValue, columnView, dueEffect, isColumnType, isEditableRow, MAX_COLUMNS, rowKeyOf, type SheetColumn } from "./sheet";
+
+type Db = Prisma.TransactionClient;
+
+/** One sheet change or settle per clinic at a time (runs.ts settleRun takes it too). */
+export async function lockSheet(tx: Db, clinicId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payout-sheet:${clinicId}`}))`;
+}
+
+const PAID = ["paid", "refunded"];
+const splitCellKey = (lineKey: string) => {
+  // cell:<columnId>:<rowKey>, and a row key has a colon of its own.
+  const rest = lineKey.slice(5);
+  const at = rest.indexOf(":");
+  return at > 0 ? { columnId: rest.slice(0, at), rowKey: rest.slice(at + 1) } : null;
+};
+const idOf = (rowKey: string, kind: string) => (rowKey.startsWith(`${kind}:`) ? rowKey.slice(kind.length + 1) : null);
+
+type CellRow = { columnId: string; rowKey: string; occurredOn: Date; customerId: string | null; value: string; column: { effect: string } };
+
+/** Cells whose row still exists (a payment still paid, a row not removed): values on rows that are gone are never paid. */
+async function onLiveRows(db: Db, cells: CellRow[]): Promise<CellRow[]> {
+  const ids = (kind: string) => [...new Set(cells.flatMap((c) => (idOf(c.rowKey, kind) ? [idOf(c.rowKey, kind)!] : [])))];
+  const [charges, careCredits, outside, adjustments] = await Promise.all([
+    ids("charge").length ? db.charge.findMany({ where: { id: { in: ids("charge") }, status: { in: PAID } }, select: { id: true } }) : [],
+    ids("carecredit").length ? db.careCredit.findMany({ where: { id: { in: ids("carecredit") } }, select: { id: true } }) : [],
+    ids("outside").length ? db.outsidePayment.findMany({ where: { id: { in: ids("outside") } }, select: { id: true } }) : [],
+    ids("adjustment").length ? db.payoutAdjustment.findMany({ where: { id: { in: ids("adjustment") }, deletedAt: null }, select: { id: true } }) : [],
+  ]);
+  const live = new Set([
+    ...charges.map((r) => `charge:${r.id}`),
+    ...careCredits.map((r) => `carecredit:${r.id}`),
+    ...outside.map((r) => `outside:${r.id}`),
+    ...adjustments.map((r) => `adjustment:${r.id}`),
+  ]);
+  return cells.filter((c) => isEditableRow(c.rowKey) && live.has(c.rowKey));
+}
+
+const CELL_SELECT = { columnId: true, rowKey: true, occurredOn: true, customerId: true, value: true, column: { select: { effect: true } } } as const;
+const PAYING_COLUMN = { type: "money", effect: { in: ["add", "subtract"] }, archivedAt: null };
 
 /**
- * The sheet's lines for a clinic between two instants: rows Lisa added and
- * values in money columns that change the due. computeRunLines takes the
- * ones no other run holds.
+ * The sheet's lines for a clinic up to an instant: rows added and values in
+ * money columns that change the due, from any day (an old one is paid by the
+ * next run, like a late payment). computeRunLines takes the ones no other run
+ * holds; each line key is paid once.
  */
-export async function sheetLines(clinicId: string, from: Date, to: Date): Promise<PayoutLineDraft[]> {
+export async function sheetLines(clinicId: string, to: Date, db: Db = prisma): Promise<PayoutLineDraft[]> {
   const [adjustments, cells] = await Promise.all([
-    prisma.payoutAdjustment.findMany({ where: { clinicId, deletedAt: null, occurredOn: { gte: from, lt: to } }, select: { id: true, occurredOn: true, amountCents: true } }),
-    prisma.payoutSheetCell.findMany({
-      where: { clinicId, occurredOn: { gte: from, lt: to }, column: { type: "money", effect: { in: ["add", "subtract"] }, archivedAt: null } },
-      select: { columnId: true, rowKey: true, occurredOn: true, customerId: true, value: true, column: { select: { effect: true } } },
-    }),
+    db.payoutAdjustment.findMany({ where: { clinicId, deletedAt: null, occurredOn: { lt: to } }, select: { id: true, occurredOn: true, amountCents: true } }),
+    db.payoutSheetCell.findMany({ where: { clinicId, occurredOn: { lt: to }, column: PAYING_COLUMN }, select: CELL_SELECT }),
   ]);
   const out: PayoutLineDraft[] = [];
   for (const a of adjustments) if (a.amountCents) out.push(adjustmentLine({ lineKey: `adjustment:${a.id}`, occurredOn: a.occurredOn, cents: a.amountCents }));
-  for (const c of cells) {
+  for (const c of await onLiveRows(db, cells)) {
     const cents = dueEffect(c.column.effect, c.value);
     if (cents) out.push(adjustmentLine({ lineKey: `cell:${c.columnId}:${c.rowKey}`, occurredOn: c.occurredOn, cents, customerId: c.customerId }));
   }
   return out;
 }
 
+/**
+ * Settling: every sheet line on the run must still be what the sheet says
+ * (under lockSheet, so no value changes in between). Otherwise the person is
+ * asked to look again, rather than a run paying an old amount for a value
+ * that then shows as paid.
+ */
+export async function assertSheetLinesCurrent(tx: Db, runId: string): Promise<void> {
+  const lines = await tx.payoutLine.findMany({ where: { runId, kind: "adjustment" }, select: { lineKey: true, netCents: true } });
+  if (!lines.length) return;
+  const now = new Map<string, number>();
+  const adjIds = lines.flatMap((l) => (l.lineKey.startsWith("adjustment:") ? [l.lineKey.slice(11)] : []));
+  if (adjIds.length) {
+    for (const a of await tx.payoutAdjustment.findMany({ where: { id: { in: adjIds }, deletedAt: null }, select: { id: true, amountCents: true } })) now.set(`adjustment:${a.id}`, a.amountCents);
+  }
+  const keys = lines.flatMap((l) => (l.lineKey.startsWith("cell:") && splitCellKey(l.lineKey) ? [splitCellKey(l.lineKey)!] : []));
+  if (keys.length) {
+    const cells = await tx.payoutSheetCell.findMany({
+      where: { columnId: { in: [...new Set(keys.map((k) => k.columnId))] }, rowKey: { in: [...new Set(keys.map((k) => k.rowKey))] }, column: PAYING_COLUMN },
+      select: CELL_SELECT,
+    });
+    for (const c of await onLiveRows(tx, cells)) now.set(`cell:${c.columnId}:${c.rowKey}`, dueEffect(c.column.effect, c.value));
+  }
+  for (const l of lines) {
+    if (now.get(l.lineKey) !== l.netCents) throw new PayoutError("A value on the payouts sheet changed since this run was worked out. Look it over again before settling.", 409);
+  }
+}
+
 /** Line keys a settled run holds (their values can't change any more). */
-export async function settledKeys(keys: string[]): Promise<Set<string>> {
+export async function settledKeys(keys: string[], db: Db = prisma): Promise<Set<string>> {
   if (!keys.length) return new Set();
-  const rows = await prisma.payoutLine.findMany({ where: { lineKey: { in: keys }, run: { status: { in: ["paid", "invoiced", "closed"] } } }, select: { lineKey: true } });
+  const rows = await db.payoutLine.findMany({ where: { lineKey: { in: keys }, run: { status: { in: ["paid", "invoiced", "closed"] } } }, select: { lineKey: true } });
   return new Set(rows.map((r) => r.lineKey));
 }
 
@@ -59,6 +124,8 @@ export type SheetRow = {
   settled: boolean;
   /** A row Lisa added (edit or delete it while not settled). */
   adjustmentId: string | null;
+  /** Takes values in her columns (payments and added rows; see isEditableRow). */
+  editable: boolean;
 };
 
 export type SheetData = {
@@ -117,6 +184,7 @@ export async function sheetData(clinicId: string, month: string, now = new Date(
       netCents: l.netCents,
       settled: !!l.runId,
       adjustmentId: l.kind === "adjustment" && l.lineKey.startsWith("adjustment:") ? l.lineKey.slice(11) : null,
+      editable: isEditableRow(rowKeyOf(l)),
     });
   }
   const keys = rows.map((r) => r.rowKey);
@@ -141,71 +209,81 @@ type Actor = { id: string; role: string };
 const audit = (actor: Actor, clinicId: string | null, action: string, targetType: string, targetId: string, metadata: Record<string, unknown>) =>
   logAudit({ actorId: actor.id, actorRole: actor.role, clinicId, action, targetType, targetId, metadata });
 
+const todayCentral = () => dayOf(new Date());
+
 /**
- * The day and patient a row is for, from its own record when it has one (a
- * payment or a row Lisa added); the grid's are used only for the rest
- * (refund and fee lines). The day decides which run pays a money value.
+ * The day and patient a row is for, from its own record, and that it's this
+ * clinic's (a payment saved with the clinic or its patient, or one of the
+ * clinic's runs paid it). The day decides which run pays a money value.
  */
-async function rowFacts(rowKey: string, clinicId: string, given: { day: string; customerId: string | null }): Promise<{ day: string; customerId: string | null }> {
-  const at = rowKey.indexOf(":");
-  const kind = at > 0 ? rowKey.slice(0, at) : "";
-  const id = at > 0 ? rowKey.slice(at + 1) : "";
+async function rowFacts(rowKey: string, clinicId: string): Promise<{ day: string; customerId: string | null }> {
   const gone = () => new PayoutError("That row isn't on the sheet any more. Reload.", 404);
-  if (kind === "charge") {
-    const c = await prisma.charge.findUnique({ where: { id }, select: { customerId: true, createdAt: true } });
-    if (!c) throw gone();
+  const elsewhere = () => new PayoutError("That payment isn't this clinic's.", 409);
+  const paidHere = async (where: Prisma.PayoutLineWhereInput) => (await prisma.payoutLine.count({ where: { ...where, run: { clinicId } } })) > 0;
+  const id = rowKey.slice(rowKey.indexOf(":") + 1);
+  if (rowKey.startsWith("charge:")) {
+    const c = await prisma.charge.findUnique({ where: { id }, select: { customerId: true, createdAt: true, clinicId: true, status: true, customer: { select: { clinicId: true } } } });
+    if (!c || !PAID.includes(c.status)) throw gone();
+    if (c.clinicId !== clinicId && c.customer?.clinicId !== clinicId && !(await paidHere({ chargeId: id }))) throw elsewhere();
     return { day: dayOf(c.createdAt), customerId: c.customerId };
   }
-  if (kind === "carecredit") {
-    const c = await prisma.careCredit.findUnique({ where: { id }, select: { customerId: true, collectedOn: true } });
+  if (rowKey.startsWith("carecredit:")) {
+    const c = await prisma.careCredit.findUnique({ where: { id }, select: { customerId: true, collectedOn: true, clinicId: true, customer: { select: { clinicId: true } } } });
     if (!c) throw gone();
+    if (c.clinicId !== clinicId && c.customer?.clinicId !== clinicId && !(await paidHere({ careCreditId: id }))) throw elsewhere();
     return { day: dayOf(c.collectedOn), customerId: c.customerId };
   }
-  if (kind === "outside") {
-    const o = await prisma.outsidePayment.findUnique({ where: { id }, select: { customerId: true, collectedOn: true } });
+  if (rowKey.startsWith("outside:")) {
+    const o = await prisma.outsidePayment.findUnique({ where: { id }, select: { customerId: true, collectedOn: true, clinicId: true } });
     if (!o) throw gone();
+    if (o.clinicId !== clinicId && !(await paidHere({ outsidePaymentId: id }))) throw elsewhere();
     return { day: dayOf(o.collectedOn), customerId: o.customerId };
   }
-  if (kind === "adjustment") {
-    const a = await prisma.payoutAdjustment.findFirst({ where: { id, clinicId, deletedAt: null }, select: { occurredOn: true } });
+  if (rowKey.startsWith("adjustment:")) {
+    const a = await prisma.payoutAdjustment.findFirst({ where: { id, deletedAt: null }, select: { occurredOn: true, clinicId: true } });
     if (!a) throw gone();
+    if (a.clinicId !== clinicId) throw elsewhere();
     return { day: dayOf(a.occurredOn), customerId: null };
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(given.day)) throw new PayoutError("That row has no day.", 400);
-  return given;
+  throw new PayoutError("Only payments and rows you added take values.", 400);
 }
 
 /** Set (or clear) one value. A money value that changes the due can't change once a settled run paid it. */
-export async function saveCell(
-  input: { columnId: string; rowKey: string; clinicId: string; day: string; customerId: string | null; value: string | null },
-  actor: Actor,
-): Promise<string | null> {
+export async function saveCell(input: { columnId: string; rowKey: string; clinicId: string; value: string | null }, actor: Actor): Promise<string | null> {
+  if (!isEditableRow(input.rowKey)) throw new PayoutError("Only payments and rows you added take values.", 400);
   const col = await prisma.payoutSheetColumn.findFirst({ where: { id: input.columnId, archivedAt: null } });
   if (!col) throw new PayoutError("That column was removed.", 404);
   const view = columnView(col);
   const value = cleanValue(view, input.value);
-  if (view.type === "money" && view.effect !== "none" && (await settledKeys([`cell:${col.id}:${input.rowKey}`])).size) {
-    throw new PayoutError("A settled payout run already paid this value. Add a row for any change instead.", 409);
-  }
-  const facts = await rowFacts(input.rowKey, input.clinicId, { day: input.day, customerId: input.customerId });
+  const facts = await rowFacts(input.rowKey, input.clinicId);
   const occurredOn = periodBounds(facts.day, facts.day).from;
+  const changesDue = view.type === "money" && view.effect !== "none";
   const where = { columnId_rowKey: { columnId: col.id, rowKey: input.rowKey } };
-  const before = await prisma.payoutSheetCell.findUnique({ where, select: { value: true } });
-  if (value === null) {
-    if (before) await prisma.payoutSheetCell.delete({ where });
-  } else {
-    await prisma.payoutSheetCell.upsert({
-      where,
-      create: { columnId: col.id, rowKey: input.rowKey, clinicId: input.clinicId, occurredOn, customerId: facts.customerId, value, updatedById: actor.id },
-      update: { value, updatedById: actor.id, clinicId: input.clinicId, occurredOn, customerId: facts.customerId },
-    });
-  }
+  const before = await prisma.$transaction(async (tx) => {
+    // Settling takes the same lock, so a value can't change between its check and the payout.
+    await lockSheet(tx, input.clinicId);
+    if (changesDue && (await settledKeys([`cell:${col.id}:${input.rowKey}`], tx)).size) {
+      throw new PayoutError("A settled payout run already paid this value. Add a row for any change instead.", 409);
+    }
+    const prev = await tx.payoutSheetCell.findUnique({ where, select: { value: true, clinicId: true } });
+    if (prev && prev.clinicId !== input.clinicId) throw new PayoutError("That value is on another clinic's sheet.", 409);
+    if (value === null) {
+      if (prev) await tx.payoutSheetCell.delete({ where });
+    } else {
+      await tx.payoutSheetCell.upsert({
+        where,
+        create: { columnId: col.id, rowKey: input.rowKey, clinicId: input.clinicId, occurredOn, customerId: facts.customerId, value, updatedById: actor.id },
+        update: { value, updatedById: actor.id },
+      });
+    }
+    return prev;
+  });
   await audit(actor, input.clinicId, "payout_sheet.cell", "PayoutSheetColumn", col.id, {
     rowKey: input.rowKey,
     type: view.type,
     // Amounts and numbers are money records; free text and choices aren't copied into the log.
     ...(view.type === "money" || view.type === "number" || view.type === "checkbox" || view.type === "date" ? { from: before?.value ?? null, to: value } : { changed: true }),
-    changesDue: view.type === "money" && view.effect !== "none",
+    changesDue,
   });
   return value;
 }
@@ -265,6 +343,7 @@ export async function addRow(input: { clinicId: string; day: string; description
   if (!description) throw new PayoutError("Say what it's for.", 400);
   if (!Number.isInteger(input.amountCents) || input.amountCents === 0 || Math.abs(input.amountCents) > 100_000_000) throw new PayoutError("Enter an amount (+ owed to the clinic, − owed by it).", 400);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new PayoutError("Pick a day.", 400);
+  if (input.day > todayCentral()) throw new PayoutError("Pick today or a day before (a run pays days that are over).", 400);
   const clinic = await prisma.clinic.findUnique({ where: { id: input.clinicId }, select: { id: true } });
   if (!clinic) throw new PayoutError("No such clinic.", 404);
   const row = await prisma.payoutAdjustment.create({
@@ -274,15 +353,19 @@ export async function addRow(input: { clinicId: string; day: string; description
   return row;
 }
 
-async function editableRow(id: string) {
-  const row = await prisma.payoutAdjustment.findFirst({ where: { id, deletedAt: null } });
+/** A row Lisa added, in a transaction under the clinic's lock: refused once a settled run paid it or a value on it. */
+async function lockedRow(tx: Db, id: string) {
+  const row = await tx.payoutAdjustment.findFirst({ where: { id, deletedAt: null } });
   if (!row) throw new PayoutError("That row was removed.", 404);
-  if ((await settledKeys([`adjustment:${id}`])).size) throw new PayoutError("A settled payout run already paid this row. Add another row for any change.", 409);
+  await lockSheet(tx, row.clinicId);
+  const cells = await tx.payoutSheetCell.findMany({ where: { rowKey: `adjustment:${id}` }, select: { columnId: true } });
+  if ((await settledKeys([`adjustment:${id}`, ...cells.map((c) => `cell:${c.columnId}:adjustment:${id}`)], tx)).size) {
+    throw new PayoutError("A settled payout run already paid this row. Add another row for any change.", 409);
+  }
   return row;
 }
 
 export async function updateRow(id: string, input: { day?: string; description?: string; amountCents?: number }, actor: Actor) {
-  const row = await editableRow(id);
   const data: Record<string, unknown> = {};
   if (input.description !== undefined) {
     const d = input.description.trim().slice(0, 200);
@@ -295,16 +378,28 @@ export async function updateRow(id: string, input: { day?: string; description?:
   }
   if (input.day !== undefined) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new PayoutError("Pick a day.", 400);
+    if (input.day > todayCentral()) throw new PayoutError("Pick today or a day before (a run pays days that are over).", 400);
     data.occurredOn = periodBounds(input.day, input.day).from;
   }
-  await prisma.payoutAdjustment.update({ where: { id }, data });
+  const row = await prisma.$transaction(async (tx) => {
+    const r = await lockedRow(tx, id);
+    await tx.payoutAdjustment.update({ where: { id }, data });
+    // Values on the row follow its day.
+    if (data.occurredOn) await tx.payoutSheetCell.updateMany({ where: { rowKey: `adjustment:${id}` }, data: { occurredOn: data.occurredOn as Date } });
+    return r;
+  });
   await audit(actor, row.clinicId, "payout_sheet.row_update", "PayoutAdjustment", id, { changed: Object.keys(data), fromCents: row.amountCents, toCents: input.amountCents ?? row.amountCents });
 }
 
+/** Remove a row Lisa added, with the values in her columns on it (they'd otherwise still be paid, on no row). */
 export async function deleteRow(id: string, actor: Actor) {
-  const row = await editableRow(id);
-  await prisma.payoutAdjustment.update({ where: { id }, data: { deletedAt: new Date() } });
-  await audit(actor, row.clinicId, "payout_sheet.row_delete", "PayoutAdjustment", id, { amountCents: row.amountCents });
+  const { row, values } = await prisma.$transaction(async (tx) => {
+    const r = await lockedRow(tx, id);
+    const gone = await tx.payoutSheetCell.deleteMany({ where: { rowKey: `adjustment:${id}` } });
+    await tx.payoutAdjustment.update({ where: { id }, data: { deletedAt: new Date() } });
+    return { row: r, values: gone.count };
+  });
+  await audit(actor, row.clinicId, "payout_sheet.row_delete", "PayoutAdjustment", id, { amountCents: row.amountCents, valuesRemoved: values });
 }
 
 export type ColumnTotals = { column: SheetColumn; byClinic: Map<string, number> };
@@ -313,13 +408,15 @@ export type ColumnTotals = { column: SheetColumn; byClinic: Map<string, number> 
  * Reports: each column shown in Reports, summed per clinic over a window
  * (money in cents, numbers as numbers, checkboxes counted).
  */
-export async function sheetTotals(from: Date | null, to: Date | null, clinicId?: string | null): Promise<ColumnTotals[]> {
+export async function sheetTotals(from: Date | null, to: Date | null, clinicId?: string | null, customerIds?: Set<string> | null): Promise<ColumnTotals[]> {
   const columns = (await activeColumns()).filter((c) => c.inReports && (c.type === "money" || c.type === "number" || c.type === "checkbox"));
   if (!columns.length) return [];
   const cells = await prisma.payoutSheetCell.findMany({
     where: {
       columnId: { in: columns.map((c) => c.id) },
       ...(clinicId ? { clinicId } : {}),
+      // An implementor filter: that implementor's patients' payments.
+      ...(customerIds ? { customerId: { in: [...customerIds] } } : {}),
       ...(from || to ? { occurredOn: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
     },
     select: { columnId: true, clinicId: true, value: true },
@@ -336,3 +433,18 @@ export async function sheetTotals(from: Date | null, to: Date | null, clinicId?:
 }
 
 export { dueEffect };
+
+/** What each sheet line is for: the row's own words, or the column's name (run statements and CSVs). */
+export async function sheetLineNotes(lineKeys: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const adjIds = lineKeys.flatMap((k) => (k.startsWith("adjustment:") ? [k.slice(11)] : []));
+  const cols = new Map(lineKeys.flatMap((k) => (k.startsWith("cell:") && splitCellKey(k) ? [[k, splitCellKey(k)!.columnId] as const] : [])));
+  const [adjustments, columns] = await Promise.all([
+    adjIds.length ? prisma.payoutAdjustment.findMany({ where: { id: { in: adjIds } }, select: { id: true, description: true } }) : [],
+    cols.size ? prisma.payoutSheetColumn.findMany({ where: { id: { in: [...new Set(cols.values())] } }, select: { id: true, label: true } }) : [],
+  ]);
+  for (const a of adjustments) out.set(`adjustment:${a.id}`, a.description);
+  const labels = new Map(columns.map((c) => [c.id, c.label]));
+  for (const [key, col] of cols) out.set(key, labels.get(col) ?? "Sheet");
+  return out;
+}

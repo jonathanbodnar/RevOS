@@ -34,6 +34,8 @@ export type AppEvent =
   | "ui.payout_sheet.column"
   | "ui.payout_sheet.row"
   | "ui.payout_sheet.error"
+  | "ui.payout_sheet.open"
+  | "ui.payout_sheet.dismiss"
   | "ui.automations.error"
   | "ui.outside_payment.error"
   | "ui.clinic_api_key.copy"

@@ -32,6 +32,8 @@ const shown = (col: SheetColumn, v: string | undefined): string => {
 const editable = (col: SheetColumn, v: string | undefined): string => (v === undefined ? "" : col.type === "money" ? (Number(v) / 100).toFixed(2) : v);
 
 type Pos = { r: number; c: number };
+/** An edit belongs to a row and a column, not a position: a reload that adds a payment above doesn't move it. */
+type Editing = { rowKey: string; colId: string; value: string };
 
 /**
  * The payouts sheet grid. Arrow keys, Tab and Enter move; typing or Enter
@@ -44,24 +46,33 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<Pos | null>(null);
-  const [editing, setEditing] = useState<{ pos: Pos; value: string } | null>(null);
+  const [editing, setEditingState] = useState<Editing | null>(null);
+  // The edit as it stands, read by Enter, Tab, Escape and blur: whichever comes first ends it, and only once.
+  const editRef = useRef<Editing | null>(null);
+  const setEditing = (e: Editing | null) => {
+    editRef.current = e;
+    setEditingState(e);
+  };
+  const loadSeq = useRef(0);
   const [panel, setPanel] = useState<"column" | "row" | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
+    // Only the latest load counts (an older one finishing late would show old values).
+    const seq = ++loadSeq.current;
     setLoading(true);
-    setError(null);
     try {
       const res = await fetch(`/api/admin/payouts/sheet?clinicId=${encodeURIComponent(props.clinicId)}&month=${props.month}`);
       const d = (await res.json().catch(() => ({}))) as { data?: SheetData; error?: string };
       if (!res.ok || !d.data) throw new Error(d.error || `Couldn't load (${res.status})`);
-      setData(d.data);
+      if (seq === loadSeq.current) setData(d.data);
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       const msg = e instanceof Error ? e.message : "Couldn't load.";
       setError(msg);
       trackEvent("ui.payout_sheet.error", { detail: `load:${msg}` });
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [props.clinicId, props.month]);
 
@@ -74,7 +85,7 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
   const width = FIXED.length + cols.length;
   const locked = useMemo(() => new Set(data?.lockedCells ?? []), [data]);
   const colAt = (c: number) => (c >= FIXED.length ? cols[c - FIXED.length] : null);
-  const isLocked = (row: SheetRow, col: SheetColumn) => locked.has(`cell:${col.id}:${row.rowKey}`);
+  const isLocked = (row: SheetRow, col: SheetColumn) => !row.editable || (col.type === "money" && col.effect !== "none" && locked.has(`cell:${col.id}:${row.rowKey}`));
   const valueOf = (row: SheetRow, col: SheetColumn) => data?.cells[col.id]?.[row.rowKey];
 
   async function save(row: SheetRow, col: SheetColumn, raw: string | null) {
@@ -83,6 +94,7 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
       value = cleanValue(col, raw);
     } catch (e) {
       setError(e instanceof Error ? e.message : "That isn't right for this column.");
+      trackEvent("ui.payout_sheet.error", { detail: `invalid:${col.type}` });
       return;
     }
     setData((d) => {
@@ -96,7 +108,7 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
     const res = await fetch("/api/admin/payouts/sheet/cells", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ columnId: col.id, rowKey: row.rowKey, clinicId: props.clinicId, day: row.day, customerId: row.customerId, value: raw }),
+      body: JSON.stringify({ columnId: col.id, rowKey: row.rowKey, clinicId: props.clinicId, value: raw }),
     }).catch(() => null);
     const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string };
     if (!res?.ok) {
@@ -118,16 +130,27 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
       void save(row, col, valueOf(row, col) === "true" ? "false" : "true");
       return;
     }
-    setEditing({ pos, value: initial ?? editable(col, valueOf(row, col)) });
+    setEditing({ rowKey: row.rowKey, colId: col.id, value: initial ?? editable(col, valueOf(row, col)) });
   }
 
+  /** End the edit and save it (once, whichever of Enter, Tab or leaving the cell came first). */
   function commit(move: Pos | null) {
-    if (!editing) return;
-    const col = colAt(editing.pos.c);
-    const row = rows[editing.pos.r];
-    if (col && row && editing.value !== editable(col, valueOf(row, col))) void save(row, col, editing.value);
+    const e = editRef.current;
+    if (!e) return;
     setEditing(null);
+    const col = cols.find((c) => c.id === e.colId);
+    const row = rows.find((r) => r.rowKey === e.rowKey);
+    if (col && row && e.value !== editable(col, valueOf(row, col))) void save(row, col, e.value);
     if (move) setSel(move);
+    gridRef.current?.focus();
+  }
+
+  /** Escape: nothing is saved. */
+  function cancel() {
+    const e = editRef.current;
+    if (!e) return;
+    setEditing(null);
+    trackEvent("ui.payout_sheet.dismiss", { detail: "edit" });
     gridRef.current?.focus();
   }
 
@@ -160,19 +183,19 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
   }
 
   async function columnAction(col: SheetColumn, action: "rename" | "reports" | "remove") {
-    trackEvent("ui.payout_sheet.column", { detail: action });
     let req: RequestInit | null = null;
     if (action === "rename") {
       const label = window.prompt("Column name", col.label)?.trim();
-      if (!label || label === col.label) return;
+      if (!label || label === col.label) return trackEvent("ui.payout_sheet.dismiss", { detail: "column:rename" });
       req = { method: "PATCH", body: JSON.stringify({ label }) };
     } else if (action === "reports") {
       req = { method: "PATCH", body: JSON.stringify({ inReports: !col.inReports }) };
     } else {
       const note = col.effect !== "none" ? " Values a settled payout run already paid stay paid; any not paid yet stop counting." : "";
-      if (!window.confirm(`Remove "${col.label}"?${note}`)) return;
+      if (!window.confirm(`Remove "${col.label}"?${note}`)) return trackEvent("ui.payout_sheet.dismiss", { detail: "column:remove" });
       req = { method: "DELETE" };
     }
+    trackEvent("ui.payout_sheet.column", { detail: action === "reports" ? (col.inReports ? "reports_off" : "reports_on") : action });
     const res = await fetch(`/api/admin/payouts/sheet/columns/${col.id}`, { ...req, headers: { "Content-Type": "application/json" } }).catch(() => null);
     if (!res?.ok) {
       const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string };
@@ -184,20 +207,23 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
 
   async function rowAction(row: SheetRow, action: "edit" | "delete") {
     if (!row.adjustmentId) return;
-    trackEvent("ui.payout_sheet.row", { detail: action });
     let req: RequestInit;
     if (action === "delete") {
-      if (!window.confirm(`Remove the row "${row.description ?? ""}"?`)) return;
+      if (!window.confirm(`Remove the row "${row.description ?? ""}" and any values in your columns on it?`)) return trackEvent("ui.payout_sheet.dismiss", { detail: "row:delete" });
       req = { method: "DELETE" };
     } else {
       const amount = window.prompt("Amount (+ owed to the clinic, − owed by it)", (row.netCents / 100).toFixed(2));
-      if (amount === null) return;
-      const cents = Math.round(Number(amount.replace(/[$,\s]/g, "")) * 100);
-      if (!Number.isFinite(cents) || cents === 0) return setError("Enter an amount.");
+      if (amount === null) return trackEvent("ui.payout_sheet.dismiss", { detail: "row:edit" });
+      const cents = Math.round(Number(amount.replace(/[$,\s−]/g, (m) => (m === "−" ? "-" : ""))) * 100);
+      if (!Number.isFinite(cents) || cents === 0) {
+        trackEvent("ui.payout_sheet.error", { detail: "invalid:row_amount" });
+        return setError("Enter an amount.");
+      }
       const description = window.prompt("What it's for", row.description ?? "")?.trim();
-      if (!description) return;
+      if (!description) return trackEvent("ui.payout_sheet.dismiss", { detail: "row:edit" });
       req = { method: "PATCH", body: JSON.stringify({ amountCents: cents, description }) };
     }
+    trackEvent("ui.payout_sheet.row", { detail: action });
     const res = await fetch(`/api/admin/payouts/sheet/rows/${row.adjustmentId}`, { ...req, headers: { "Content-Type": "application/json" } }).catch(() => null);
     if (!res?.ok) {
       const d = (res ? await res.json().catch(() => ({})) : {}) as { error?: string };
@@ -220,6 +246,11 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
     return out;
   }, [rows, cols, data]);
 
+  const togglePanel = (which: "column" | "row") => {
+    trackEvent(panel === which ? "ui.payout_sheet.dismiss" : "ui.payout_sheet.open", { detail: `${which}_form` });
+    setPanel(panel === which ? null : which);
+  };
+
   const go = (q: { clinicId?: string; month?: string }) => {
     trackEvent("ui.payout_sheet.pick", { detail: q.clinicId ? "clinic" : "month" });
     router.push(`/admin/payouts/sheet?clinicId=${encodeURIComponent(q.clinicId ?? props.clinicId)}&month=${q.month ?? props.month}`);
@@ -241,10 +272,10 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
         <label className="text-sm">
           Month <input type="month" className="input ml-1" value={props.month} onChange={(e) => e.target.value && go({ month: e.target.value })} />
         </label>
-        <button className="btn-secondary" onClick={() => setPanel(panel === "column" ? null : "column")}>
+        <button className="btn-secondary" onClick={() => togglePanel("column")}>
           + Column
         </button>
-        <button className="btn-secondary" onClick={() => setPanel(panel === "row" ? null : "row")}>
+        <button className="btn-secondary" onClick={() => togglePanel("row")}>
           + Row
         </button>
         {data && (
@@ -283,7 +314,7 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
                       {c.effect === "add" ? " (+due)" : c.effect === "subtract" ? " (−due)" : ""}
                       {c.inReports ? " ◆" : ""}
                     </span>
-                    <details className="inline-block ml-1">
+                    <details className="inline-block ml-1" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && trackEvent("ui.payout_sheet.open", { detail: "column_menu" })}>
                       <summary className="cursor-pointer list-none text-indigo-500">⋯</summary>
                       <div className="absolute z-20 mt-1 rounded border border-slate-200 bg-white p-1 text-left shadow">
                         <button className="block w-full px-2 py-1 text-left hover:bg-slate-50" onClick={() => void columnAction(c, "rename")}>
@@ -329,14 +360,14 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
                     const c = FIXED.length + i;
                     const on = sel?.r === r && sel.c === c;
                     const lock = isLocked(row, col);
-                    const isEditing = editing?.pos.r === r && editing.pos.c === c;
+                    const isEditing = editing?.rowKey === row.rowKey && editing.colId === col.id;
                     return (
                       <td
                         key={col.id}
                         onClick={() => setSel({ r, c })}
                         onDoubleClick={() => startEdit({ r, c })}
-                        title={lock ? "A settled payout run already paid this. Add a row for any change." : undefined}
-                        className={`min-w-[90px] whitespace-nowrap border-b border-r border-slate-100 px-2 py-1 ${col.type === "money" || col.type === "number" ? "text-right tabular-nums" : ""} ${on ? "outline outline-2 outline-indigo-400" : ""} ${lock ? "text-slate-400" : "text-slate-900"}`}
+                        title={!row.editable ? "Refund, commission and fee lines don't take values (they're worked out again each run)." : lock ? "A settled payout run already paid this. Add a row for any change." : undefined}
+                        className={`min-w-[90px] whitespace-nowrap border-b border-r border-slate-100 px-2 py-1 ${col.type === "money" || col.type === "number" ? "text-right tabular-nums" : ""} ${on ? "outline outline-2 outline-indigo-400" : ""} ${!row.editable ? "bg-slate-50" : ""} ${lock ? "text-slate-400" : "text-slate-900"}`}
                       >
                         {isEditing ? (
                           col.type === "select" ? (
@@ -347,8 +378,13 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
                               onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                               onBlur={() => commit(null)}
                               onKeyDown={(e) => {
-                                if (e.key === "Enter") commit({ r: Math.min(rows.length - 1, r + 1), c });
-                                if (e.key === "Escape") setEditing(null);
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  commit({ r: Math.min(rows.length - 1, r + 1), c });
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  cancel();
+                                }
                               }}
                             >
                               <option value="" />
@@ -373,15 +409,15 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
                                   e.preventDefault();
                                   commit({ r, c: Math.min(width - 1, c + (e.shiftKey ? -1 : 1)) });
                                 } else if (e.key === "Escape") {
-                                  setEditing(null);
-                                  gridRef.current?.focus();
+                                  e.preventDefault();
+                                  cancel();
                                 }
                               }}
                             />
                           )
                         ) : (
                           <>
-                            {lock ? "🔒 " : ""}
+                            {lock && row.editable ? "🔒 " : ""}
                             {shown(col, valueOf(row, col))}
                           </>
                         )}
@@ -425,7 +461,7 @@ export function SheetClient(props: { clinics: { id: string; name: string }[]; cl
         </div>
       )}
       <p className="text-xs text-slate-500">
-        Click a cell, then type or press Enter to edit (your columns only). Arrows, Tab and Enter move; Esc cancels; Delete clears;
+        Click a cell, then type or press Enter to edit (your columns, on payments and rows you added). Arrows, Tab and Enter move; Esc cancels; Delete clears;
         Ctrl/⌘+C and V copy and paste. 🔒: a settled payout run already paid it. ◆: shown in Reports.
       </p>
     </div>
@@ -504,8 +540,11 @@ function RowForm({ clinicId, month, onDone, onError }: { clinicId: string; month
   const [busy, setBusy] = useState(false);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const cents = Math.round(Number(amount.replace(/[$,\s]/g, "")) * 100);
-    if (!Number.isFinite(cents) || cents === 0) return onError("Enter an amount: + owed to the clinic, − owed by it.");
+    const cents = Math.round(Number(amount.replace(/[$,\s−]/g, (m) => (m === "−" ? "-" : ""))) * 100);
+    if (!Number.isFinite(cents) || cents === 0) {
+      trackEvent("ui.payout_sheet.error", { detail: "invalid:row_amount" });
+      return onError("Enter an amount: + owed to the clinic, − owed by it.");
+    }
     setBusy(true);
     trackEvent("ui.payout_sheet.row", { detail: cents > 0 ? "add:owed_to_clinic" : "add:owed_by_clinic" });
     const res = await fetch("/api/admin/payouts/sheet/rows", {
@@ -525,7 +564,7 @@ function RowForm({ clinicId, month, onDone, onError }: { clinicId: string; month
   return (
     <form onSubmit={submit} className="card-pad flex flex-wrap items-end gap-2 text-sm">
       <label>
-        Day <input type="date" className="input ml-1" value={day} onChange={(e) => setDay(e.target.value)} />
+        Day <input type="date" className="input ml-1" value={day} max={new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" })} onChange={(e) => setDay(e.target.value)} />
       </label>
       <label>
         What it&apos;s for <input className="input ml-1 w-64" required maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />

@@ -154,6 +154,7 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
                 <th className="text-right">Implementor fees</th>
                 <th className="text-right">Paid at clinic</th>
                 <th className="text-right">Automations</th>
+                <th className="text-right">Sheet</th>
                 <th className="text-right">Payouts</th>
                 <th className="text-right">Invoice payments</th>
                 <th className="text-right pr-5">Balance</th>
@@ -173,6 +174,7 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
                     <td className="text-right tabular-nums text-slate-600">{b.implementorFeesCents ? `−${formatMoneyCents(b.implementorFeesCents)}` : "—"}</td>
                     <td className="text-right tabular-nums text-slate-600">{b.outsideOwedCents ? `−${formatMoneyCents(b.outsideOwedCents)}` : "—"}</td>
                     <td className="text-right tabular-nums text-slate-600">{b.automationsCents ? `−${formatMoneyCents(b.automationsCents)}` : "—"}</td>
+                    <td className="text-right tabular-nums text-slate-600">{b.adjustmentsCents ? `${b.adjustmentsCents > 0 ? "+" : "−"}${formatMoneyCents(Math.abs(b.adjustmentsCents))}` : "—"}</td>
                     <td className="text-right tabular-nums text-slate-600">{b.payoutsCents ? `−${formatMoneyCents(b.payoutsCents)}` : "—"}</td>
                     <td className="text-right tabular-nums text-slate-600">{b.invoicePaymentsCents ? `+${formatMoneyCents(b.invoicePaymentsCents)}` : "—"}</td>
                     <td className={`text-right tabular-nums font-semibold pr-5 ${b.balanceCents < 0 ? "text-red-600" : "text-slate-900"}`}>{formatMoneyCents(b.balanceCents)}</td>

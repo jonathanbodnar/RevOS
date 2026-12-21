@@ -117,7 +117,12 @@ export default async function ReportsPage({
 
   const clinicCfg = new Map(clinics.map((c) => [c.id, c]));
   // The payouts sheet's columns Lisa shows in Reports, summed per clinic for the period.
-  const sheetCols = await sheetTotals(period.start ?? null, period.end ?? null, clinicId || null);
+  const sheetCols = await sheetTotals(
+    period.start ?? null,
+    period.end ?? null,
+    clinicId || null,
+    implementorId ? new Set((await prisma.customer.findMany({ where: { implementorId }, select: { id: true } })).map((c) => c.id)) : null,
+  );
 
   // Failed payments in scope (declines on manual charges, links, renewals,
   // installments). Never counted toward revenue — surfaced as a risk metric.
@@ -350,6 +355,8 @@ export default async function ReportsPage({
     outsideClinicShare: 0,
     // The RevOS Automations tier fee, taken from what's due to clinics.
     automations: 0,
+    // Payouts sheet rows and money columns: + owed to clinics, − owed by them.
+    sheetAdjustments: 0,
   };
 
   // Each clinic's balance comes from the clinic ledger payout runs, clinic
@@ -381,7 +388,8 @@ export default async function ReportsPage({
   for (const { ledger } of ledgers) {
     for (const l of scopedLines(ledger)) {
       t.implementorCommission += l.implementorFeeCents;
-      t.automations += l.deductionCents;
+      if (l.method === "adjustment") t.sheetAdjustments += l.netCents;
+      else t.automations += l.deductionCents;
       if (l.customerId && l.implementorFeeCents) feeByCustomer.set(l.customerId, (feeByCustomer.get(l.customerId) ?? 0) + l.implementorFeeCents);
     }
   }
@@ -735,6 +743,7 @@ export default async function ReportsPage({
         implementorFees: b.implementorFeesCents,
         outsideOwed: b.outsideOwedCents,
         automations: b.automationsCents,
+        adjustments: b.adjustmentsCents,
         payouts: b.payoutsCents,
         invoicePayments: b.invoicePaymentsCents,
         downCount: downs.count,
@@ -761,8 +770,9 @@ export default async function ReportsPage({
     t.recurringProcessingFee -
     t.processingCost -
     t.recurringProcessingCost;
+  // Sheet adjustments RevOS pays a clinic come out of it (and ones a clinic owes add to it).
   const revosNet =
-    revosShareTotal + feeResidual + t.automations - t.advancedCosts;
+    revosShareTotal + feeResidual + t.automations - t.advancedCosts - t.sheetAdjustments;
 
   const filtersJson = JSON.stringify({
     preset,
@@ -899,13 +909,14 @@ export default async function ReportsPage({
   csvLines.push(`Failed payments (amount attempted),${money(failedAmountCents)}`);
   csvLines.push(`Implementor commissions (from clinic share),${money(t.implementorCommission)}`);
   csvLines.push(`Automations tier fees (from clinic share),${money(t.automations)}`);
+  csvLines.push(`Payouts sheet adjustments (+ owed to clinics),${money(t.sheetAdjustments)}`);
   csvLines.push(`Advanced costs,${money(t.advancedCosts)}`);
   csvLines.push(`Payouts to clinics,${money(payoutsTotal)}`);
   csvLines.push(`Invoice payments from clinics,${money(invoicePaymentsTotal)}`);
   csvLines.push(`Balance still owed to clinics,${money(totalBalanceDue)}`);
   csvLines.push("");
   csvLines.push(
-    "Clinic,Clinic share collected,Implementor commissions,Paid at clinic (RevOS share owed),Automations tier,Payouts,Invoice payments,Balance due,Down payments,Avg down payment",
+    "Clinic,Clinic share collected,Implementor commissions,Paid at clinic (RevOS share owed),Automations tier,Sheet adjustments,Payouts,Invoice payments,Balance due,Down payments,Avg down payment",
   );
   for (const c of clinicBalances) {
     csvLines.push(
@@ -915,6 +926,7 @@ export default async function ReportsPage({
         money(c.implementorFees),
         money(c.outsideOwed),
         money(c.automations),
+        money(c.adjustments),
         money(c.payouts),
         money(c.invoicePayments),
         money(c.balanceDue),
@@ -1353,7 +1365,7 @@ export default async function ReportsPage({
               <p className="text-xs text-slate-500">
                 Balance due = clinic share of collected revenue − implementor
                 commissions − RevOS&apos;s share of what clinics collected
-                themselves − the Automations tier − payouts + invoice payments,
+                themselves − the Automations tier ± the payouts sheet − payouts + invoice payments,
                 the payout runs&apos; own numbers (a settled period as its run
                 paid it). Once a clinic is on payout runs, its payouts come from
                 settling a run, not from &quot;Log payout&quot;.
@@ -1382,6 +1394,7 @@ export default async function ReportsPage({
                   <th className="text-right">Implementor commissions</th>
                   <th className="text-right">Paid at clinic (RevOS take)</th>
                   <th className="text-right">Automations tier</th>
+                  <th className="text-right">Sheet</th>
                   <th className="text-right">Payouts</th>
                   <th className="text-right">Invoice payments</th>
                   <th className="text-right">Balance due</th>
@@ -1390,7 +1403,7 @@ export default async function ReportsPage({
               <tbody>
                 {clinicBalances.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="text-center text-slate-500 py-6">
+                    <td colSpan={10} className="text-center text-slate-500 py-6">
                       No clinic activity in this period.
                     </td>
                   </tr>
@@ -1422,6 +1435,9 @@ export default async function ReportsPage({
                     </td>
                     <td className="text-right text-slate-600">
                       {c.automations > 0 ? `−${formatMoneyCents(c.automations)}` : "—"}
+                    </td>
+                    <td className="text-right text-slate-600">
+                      {c.adjustments ? `${c.adjustments > 0 ? "+" : "−"}${formatMoneyCents(Math.abs(c.adjustments))}` : "—"}
                     </td>
                     <td className="text-right text-slate-600">
                       {c.payouts > 0 ? `−${formatMoneyCents(c.payouts)}` : "—"}

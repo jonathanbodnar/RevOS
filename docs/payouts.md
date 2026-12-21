@@ -246,14 +246,24 @@ read-only. On top:
   Reports" totals it per clinic on the Reports page (checkboxes counted).
   Removing a column hides it; what a settled run paid stays paid.
 - **Values** (`PayoutSheetCell`, one per column and row, `rowKey` from
-  `rowKeyOf`): the day and patient come from the row's own payment (or added
-  row) on the server. A value in a money column that changes the due is a line
-  `cell:<column>:<row>` (kind `adjustment`) that the next run takes from the
-  clinic's floor, like a late payment.
+  `rowKeyOf`): only on payments and added rows (`isEditableRow`; refund,
+  commission and fee lines are recomputed, so they take none). The server
+  takes the day and patient from the row's own record and checks it's the
+  clinic's. A value in a money column that changes the due is a line
+  `cell:<column>:<row>` (kind and method `adjustment`) that the next run takes,
+  whatever day it's on (each line key is paid once). Such a column takes no
+  minus: its setting says which way the money goes.
 - **Rows** (`PayoutAdjustment`): money owed to the clinic (+) or by it (−) on a
-  day, a line `adjustment:<id>` paid by the next run.
+  day (today or before), a line `adjustment:<id>` paid by the next run.
+  Removing one removes the values on it.
 - Once a settled run holds one of those lines, its value can't change and the
-  row can't be edited or removed (add another row). Every change is a
+  row can't be edited or removed (add another row). Saving a value and
+  settling a run take the same per-clinic lock (`lockSheet`), and settling
+  refuses a run whose sheet lines no longer match the sheet
+  (`assertSheetLinesCurrent`).
+- Balances show sheet lines as their own figure (`ClinicBalance.adjustmentsCents`:
+  the "Sheet" column on Payouts and Reports, "Adjustments" on clinic earnings,
+  `adjustmentsCents` in the clinic API); Reports takes them from RevOS NET. Every change is a
   `payout_sheet.*` audit row (cell, column_create, column_update,
   column_remove, row_add, row_update, row_delete), with amounts but not text
   typed into text or dropdown columns.

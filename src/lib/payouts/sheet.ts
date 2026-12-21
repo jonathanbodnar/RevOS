@@ -7,8 +7,9 @@
  *  - a money column can change the due (effect add / subtract): each value is
  *    its own line too (cell:<column>:<row>), paid by the next run;
  *  - any column can show its totals in Reports and on the Payouts page.
- * Once a run that holds one of those lines is settled, its value can't change
- * (add another row instead). Other columns (notes, a check number, a
+ * Only payments and added rows take values (isEditableRow). Once a run that
+ * holds one of those lines is settled, its value can't change (add another row
+ * instead); settling checks the values under the same lock as saving them. Other columns (notes, a check number, a
  * checkbox) can be edited any time. Every change is one payout_sheet.* audit row.
  *
  * This file is isomorphic (the grid checks values with it); the database side
@@ -38,8 +39,17 @@ export function rowKeyOf(l: Pick<PayoutLineDraft, "kind" | "lineKey" | "chargeId
   return l.lineKey;
 }
 
+/**
+ * Rows that take values: payments and rows added on the sheet, whose keys
+ * never change. Refund, commission and fee lines are recomputed (a run can
+ * merge or split them), so a value on one could be lost or paid twice.
+ */
+export function isEditableRow(rowKey: string): boolean {
+  return /^(charge|carecredit|outside|adjustment):[A-Za-z0-9_-]{1,60}$/.test(rowKey);
+}
+
 /** A value as stored, checked for its column's type; null clears it. */
-export function cleanValue(col: Pick<SheetColumn, "type" | "options">, raw: string | null): string | null {
+export function cleanValue(col: Pick<SheetColumn, "type" | "options"> & { effect?: Effect }, raw: string | null): string | null {
   if (raw === null) return null;
   const v = raw.trim();
   if (!v) return null;
@@ -53,7 +63,11 @@ export function cleanValue(col: Pick<SheetColumn, "type" | "options">, raw: stri
     }
     case "money": {
       const n = Number(v.replace(/[$,\s]/g, ""));
-      if (!Number.isFinite(n) || Math.abs(n) > 1e9) throw new PayoutError("Enter an amount, like 125.50 or -40.", 400);
+      if (!Number.isFinite(n) || Math.abs(n) > 1e9) throw new PayoutError("Enter an amount, like 125.50.", 400);
+      // A column that adds to or takes from the due already says which way: a minus would flip it.
+      if (n < 0 && col.effect && col.effect !== "none") {
+        throw new PayoutError(`This column ${col.effect === "add" ? "adds to" : "takes from"} the clinic's due. Enter the amount without a minus (add a row for the other way).`, 400);
+      }
       return String(Math.round(n * 100));
     }
     case "date":
@@ -67,11 +81,11 @@ export function cleanValue(col: Pick<SheetColumn, "type" | "options">, raw: stri
   }
 }
 
-/** What a money value does to the due: cents (+ owed to the clinic), or 0. */
+/** What a money value does to the due: cents (+ owed to the clinic), or 0. Values are never negative in these columns (cleanValue). */
 export function dueEffect(effect: string, value: string): number {
   const cents = Number(value);
-  if (!Number.isFinite(cents) || effect === "none") return 0;
-  return effect === "subtract" ? -Math.abs(cents) : effect === "add" ? Math.abs(cents) : 0;
+  if (!Number.isFinite(cents) || cents <= 0) return 0;
+  return effect === "subtract" ? -cents : effect === "add" ? cents : 0;
 }
 
 export const columnView = (c: { id: string; label: string; type: string; options: unknown; effect: string; inReports: boolean; position: number }): SheetColumn => ({

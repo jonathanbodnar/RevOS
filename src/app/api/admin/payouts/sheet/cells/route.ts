@@ -9,8 +9,6 @@ const Body = z.strictObject({
   columnId: z.string().min(1).max(40),
   rowKey: z.string().min(1).max(200),
   clinicId: z.string().min(1).max(40),
-  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  customerId: z.string().min(1).max(40).nullable(),
   value: z.string().max(500).nullable(),
 });
 

@@ -165,7 +165,19 @@ export function installPayoutsDb(db: PayoutsDb) {
       sheet.sheetCells = cells().filter((c) => c !== found);
       return found;
     },
+    updateMany: async (a: Row) => {
+      const hit = filter(cells(), a.where, { column: colOf });
+      for (const c of hit) Object.assign(c, a.data);
+      return { count: hit.length };
+    },
+    deleteMany: async (a: Row) => {
+      const hit = new Set(filter(cells(), a.where, { column: colOf }));
+      sheet.sheetCells = cells().filter((c) => !hit.has(c));
+      return { count: hit.size };
+    },
   });
+  // The sheet's lock (sheet-server.ts lockSheet): nothing to wait for in one process.
+  set("$executeRaw", async () => 1);
   set("payoutSheetColumn", {
     ...list(columns),
     create: async (a: Row) => {

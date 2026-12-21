@@ -53,6 +53,9 @@ const ACTIONS = [
   "ui.payout_sheet.column",
   "ui.payout_sheet.row",
   "ui.payout_sheet.error",
+  // Forms and a column's menu opened, and edits or prompts cancelled (detail = which).
+  "ui.payout_sheet.open",
+  "ui.payout_sheet.dismiss",
   // Clinic edit → Automations tier, and patient → Paid at clinic: errors shown.
   "ui.automations.error",
   "ui.outside_payment.error",
