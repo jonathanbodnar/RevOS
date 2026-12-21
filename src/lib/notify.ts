@@ -167,7 +167,7 @@ export async function notifyFailedPayment(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     });
     status = res.status;
