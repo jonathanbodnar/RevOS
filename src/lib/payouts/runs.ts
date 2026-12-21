@@ -14,6 +14,7 @@ import { prisma } from "../prisma";
 import { addDays, type Day } from "../call-center/time";
 import { PayoutError } from "./errors";
 import { nextInvoiceNumber } from "./invoices";
+import { sheetLines } from "./sheet-server";
 import { commissionStates } from "./commission";
 import {
   chunks,
@@ -297,6 +298,13 @@ export async function computeRunLines(
       const line = automationsLine(p, day);
       if (!takenKeys.has(line.lineKey)) lines.push(line);
     }
+  }
+  // The payouts sheet: rows Lisa added and money columns that change the due (sheet.ts), each once.
+  const sheet = await sheetLines(clinicId, from, to);
+  if (sheet.length) {
+    const held = await prisma.payoutLine.findMany({ where: { lineKey: { in: sheet.map((l) => l.lineKey) } }, select: { lineKey: true, runId: true } });
+    const takenSheet = new Set(held.filter((h) => !excluded.has(h.runId)).map((h) => h.lineKey));
+    for (const l of sheet) if (!takenSheet.has(l.lineKey)) lines.push(l);
   }
   lines.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
   return lines;

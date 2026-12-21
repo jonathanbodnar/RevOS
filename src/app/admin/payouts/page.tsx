@@ -124,6 +124,9 @@ export default async function PayoutsPage({ searchParams }: { searchParams: Prom
           <Link href="/admin/payroll" className="btn-secondary text-sm">
             Implementor payroll
           </Link>
+          <Link href="/admin/payouts/sheet" className="btn-secondary text-sm">
+            Sheet
+          </Link>
           {session.user.originalRole === "SUPER_ADMIN" && (
             <Link href="/admin/payouts/import" className="btn-secondary text-sm">
               Import a workbook

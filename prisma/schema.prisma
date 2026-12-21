@@ -192,6 +192,7 @@ model Clinic {
 
   // Automated patient flows (src/lib/flows/): this clinic's overrides.
   flowSettings     ClinicFlowSettings?
+  payoutAdjustments PayoutAdjustment[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -2238,4 +2239,65 @@ model ClinicAutomationsPeriod {
   updatedAt    DateTime  @updatedAt
 
   @@index([clinicId])
+}
+
+/// A column Lisa added to the payouts sheet (src/lib/payouts/sheet.ts).
+model PayoutSheetColumn {
+  id          String    @id @default(cuid())
+  label       String
+  /// text | number | money | date | checkbox | select
+  type        String
+  /// select: the choices.
+  options     Json?
+  /// money only: none | add | subtract. A value then changes what's due to
+  /// the clinic: its own payout line, paid by the next run.
+  effect      String    @default("none")
+  /// Its totals show in Reports and on the Payouts page.
+  inReports   Boolean   @default(false)
+  position    Int       @default(0)
+  createdById String?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  cells PayoutSheetCell[]
+}
+
+/// One value in a sheet column, on one row (a payment, or a row Lisa added).
+model PayoutSheetCell {
+  id          String            @id @default(cuid())
+  columnId    String
+  column      PayoutSheetColumn @relation(fields: [columnId], references: [id], onDelete: Cascade)
+  /// charge:<id> | refund:<lineKey> | outside:<id> | carecredit:<id> |
+  /// automations:<periodId>:<day> | commission:<customerId>:<n> | adjustment:<id>
+  rowKey      String
+  clinicId    String
+  /// The row's day: a value that changes the due is paid on it.
+  occurredOn  DateTime
+  customerId  String?
+  /// As typed: text, a number, cents for money, YYYY-MM-DD, "true"/"false".
+  value       String
+  updatedById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([columnId, rowKey])
+  @@index([clinicId, occurredOn])
+}
+
+/// A row Lisa added on the payouts sheet: money owed to the clinic (+) or by
+/// the clinic (−), paid by the next payout run (a line of its own).
+model PayoutAdjustment {
+  id          String    @id @default(cuid())
+  clinicId    String
+  clinic      Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  occurredOn  DateTime
+  description String
+  amountCents Int
+  createdById String?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([clinicId, occurredOn])
 }

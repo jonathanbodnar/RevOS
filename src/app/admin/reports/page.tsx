@@ -21,6 +21,7 @@ import {
   type RefundStep,
 } from "@/lib/payouts/rules";
 import { clinicLedger, type ClinicLedger } from "@/lib/payouts/ledger";
+import { sheetTotals } from "@/lib/payouts/sheet-server";
 import { clinicMoves, refundTimelines } from "@/lib/payouts/sources";
 import {
   parsePaymentsJson,
@@ -115,6 +116,8 @@ export default async function ReportsPage({
   ]);
 
   const clinicCfg = new Map(clinics.map((c) => [c.id, c]));
+  // The payouts sheet's columns Lisa shows in Reports, summed per clinic for the period.
+  const sheetCols = await sheetTotals(period.start ?? null, period.end ?? null, clinicId || null);
 
   // Failed payments in scope (declines on manual charges, links, renewals,
   // installments). Never counted toward revenue — surfaced as a risk metric.
@@ -1484,6 +1487,64 @@ export default async function ReportsPage({
             </div>
           )}
         </div>
+
+        {/* Payouts sheet columns shown in Reports */}
+        {sheetCols.length > 0 && (
+          <div className="card overflow-hidden">
+            <div className="px-5 py-3 border-b border-line">
+              <h3 className="text-sm font-semibold text-slate-900">Payouts sheet columns</h3>
+              <p className="text-xs text-slate-500">
+                The columns added on{" "}
+                <a href="/admin/payouts/sheet" className="underline">
+                  Payouts → Sheet
+                </a>{" "}
+                with &quot;Show in Reports&quot;, totalled per clinic for this period (checkboxes counted).
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-sm">
+                <thead className="bg-slate-50 text-xs text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2 text-left font-medium">Clinic</th>
+                    {sheetCols.map((sc) => (
+                      <th key={sc.column.id} className="px-4 py-2 text-right font-medium">
+                        {sc.column.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {clinics
+                    .filter((c) => sheetCols.some((sc) => sc.byClinic.has(c.id)))
+                    .map((c) => (
+                      <tr key={c.id} className="border-t border-slate-100">
+                        <td className="px-4 py-2">{c.name}</td>
+                        {sheetCols.map((sc) => {
+                          const v = sc.byClinic.get(c.id) ?? 0;
+                          return (
+                            <td key={sc.column.id} className="px-4 py-2 text-right tabular-nums">
+                              {sc.column.type === "money" ? formatMoneyCents(v) : v.toLocaleString("en-US")}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  <tr className="border-t border-slate-300 font-semibold">
+                    <td className="px-4 py-2">Total</td>
+                    {sheetCols.map((sc) => {
+                      const v = [...sc.byClinic.values()].reduce((a, b) => a + b, 0);
+                      return (
+                        <td key={sc.column.id} className="px-4 py-2 text-right tabular-nums">
+                          {sc.column.type === "money" ? formatMoneyCents(v) : v.toLocaleString("en-US")}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Advanced costs */}
         <div className="card overflow-hidden">

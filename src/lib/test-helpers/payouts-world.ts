@@ -129,6 +129,53 @@ export function installPayoutsDb(db: PayoutsDb) {
   set("payrollLine", list(() => db.payrollLines, { run: payrollRunOf }));
   set("clinicPayout", list(() => db.payouts, {}, (p) => ({ payoutRun: db.payoutRuns.find((r) => r.payoutId === p.id) ?? null })));
   set("clinicInvoicePayment", list(() => db.invoicePayments, { invoice: (p) => db.invoices.find((i) => i.id === p.invoiceId) }));
+  // The payouts sheet (sheet.ts): rows added, columns and their values, with the writes the sheet makes.
+  const sheet = db as { adjustments?: Row[]; sheetCells?: Row[]; sheetColumns?: Row[] };
+  const adjustments = () => (sheet.adjustments ??= []);
+  const cells = () => (sheet.sheetCells ??= []);
+  const columns = () => (sheet.sheetColumns ??= []);
+  const colOf = (c: Row) => columns().find((x) => x.id === c.columnId);
+  const byId = (rows: () => Row[]) => (where: Row) => {
+    const r = rows().find((x) => x.id === where.id);
+    if (!r) throw new Error("not found");
+    return r;
+  };
+  set("payoutAdjustment", {
+    ...list(adjustments),
+    create: async (a: Row) => {
+      const r = { id: `adj-${++seq}`, deletedAt: null, createdAt: new Date(), ...a.data };
+      adjustments().push(r);
+      return r;
+    },
+    update: async (a: Row) => Object.assign(byId(adjustments)(a.where), a.data),
+  });
+  const cellKey = (w: Row) => cells().find((c) => c.columnId === w.columnId_rowKey.columnId && c.rowKey === w.columnId_rowKey.rowKey);
+  set("payoutSheetCell", {
+    ...list(cells, { column: colOf }, (c) => ({ column: colOf(c) })),
+    findUnique: async (a: Row) => cellKey(a.where) ?? null,
+    upsert: async (a: Row) => {
+      const found = cellKey(a.where);
+      if (found) return Object.assign(found, a.update);
+      const r = { id: `cell-${++seq}`, ...a.create };
+      cells().push(r);
+      return r;
+    },
+    delete: async (a: Row) => {
+      const found = cellKey(a.where);
+      sheet.sheetCells = cells().filter((c) => c !== found);
+      return found;
+    },
+  });
+  set("payoutSheetColumn", {
+    ...list(columns),
+    create: async (a: Row) => {
+      const r = { id: `col-${++seq}`, archivedAt: null, createdAt: new Date(), options: null, ...a.data };
+      columns().push(r);
+      return r;
+    },
+    update: async (a: Row) => Object.assign(byId(columns)(a.where), a.data),
+    aggregate: async () => ({ _max: { position: columns().reduce<number | null>((m, c) => (m === null || c.position > m ? c.position : m), null) } }),
+  });
 }
 
 let seq = 0;
