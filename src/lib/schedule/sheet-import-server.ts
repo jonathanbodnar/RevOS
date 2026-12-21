@@ -228,7 +228,8 @@ async function importFlash(ctx: Ctx, rows: FlashHistoryRow[], report: ReportItem
   });
 
   const logins = await prisma.user.findMany({
-    where: { role: "IMPLEMENTOR", name: { not: null } },
+    // Not a flash link's sign-in-less login: it shares the implementor's name.
+    where: { role: "IMPLEMENTOR", name: { not: null }, NOT: { email: { endsWith: "@revosportal.invalid" } } },
     select: { id: true, name: true, implementorId: true },
   });
   const people: Person[] = logins.map((u) => ({ key: `u:${u.id}`, name: (u.name ?? "").trim(), userId: u.id, implementorId: u.implementorId }));

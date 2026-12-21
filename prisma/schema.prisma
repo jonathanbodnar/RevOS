@@ -192,6 +192,7 @@ model Clinic {
 
   // Automated patient flows (src/lib/flows/): this clinic's overrides.
   flowSettings     ClinicFlowSettings?
+  implementorsHere Implementor[] @relation("ImplementorDefaultClinic")
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -202,6 +203,18 @@ model Implementor {
   name            String
   commissionCents Int      @default(14000)
   isActive        Boolean  @default(true)
+  /// Their usual clinic: where they are on a work day unless the schedule
+  /// (TeamShift) says otherwise (src/lib/implementors/assignments.ts).
+  defaultClinicId String?
+  defaultClinic   Clinic?  @relation("ImplementorDefaultClinic", fields: [defaultClinicId], references: [id], onDelete: SetNull)
+  /// Days of the week they're at the default clinic (0 = Sunday).
+  workDays        Int[]    @default([1, 2, 3, 4, 5])
+  /// Their public flash link (/f/<token>): the token's sha256 for lookup, and
+  /// the token encrypted so admins can copy it again. Null: no link.
+  flashLinkHash   String?  @unique
+  flashLinkEnc    String?
+  flashLinkAt     DateTime?
+  flashLinkUsedAt DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

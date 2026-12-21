@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { submitFlashReport, timeOfDayLabel } from "@/lib/flash/server";
 import { bad, clinicCalendar, dayAllowed, flashRoute, FlashReportBody, readJson } from "@/lib/flash/route-helpers";
+import { flashAccessVia } from "@/lib/flash/access";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ clinicId: stri
   const { day, rows, notes } = parsed.data;
   const now = new Date();
   const cal = await clinicCalendar(r.clinic.id, now);
-  if (!dayAllowed(day, cal.today, r.session.user.originalRole)) return bad("That day can't be filled in here.");
+  const via = await flashAccessVia(r.user.id, r.session.user.originalRole, r.clinic.id);
+  if (!dayAllowed(day, cal.today, r.session.user.originalRole, via)) return bad("That day can't be filled in here.");
 
   const res = await submitFlashReport({
     clinicId: r.clinic.id,

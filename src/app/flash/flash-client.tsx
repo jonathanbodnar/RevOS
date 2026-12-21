@@ -8,6 +8,7 @@ import {
   CLOSE_TONE_CLASS,
   FLASH_METHOD_LABEL,
   FLASH_METHODS,
+  FLASH_METHOD_HINT,
   FLASH_STATUS_HELP,
   FLASH_STATUS_LABEL,
   FLASH_STATUSES,
@@ -63,8 +64,21 @@ export function FlashClient(props: {
   notes: string | null;
   /** Who the team schedule has at this clinic that day (RevOS 2.0). */
   onDuty?: string[];
+  /**
+   * Where the form saves and how it moves between days and clinics. The
+   * implementor's public link (/f/<token>) sets these; the signed-in /flash
+   * uses the defaults.
+   */
+  api?: { report: string; submit: string; events: string; page: string; print: boolean };
 }) {
   const { clinicId, day, today, locked } = props;
+  const api = props.api ?? {
+    report: `/api/flash/${clinicId}/report`,
+    submit: `/api/flash/${clinicId}/report/submit`,
+    events: "/api/flash/events",
+    page: "/flash",
+    print: true,
+  };
   const router = useRouter();
   const [rows, setRows] = useState<Row[]>(() => props.rows.map(toRow));
   const [suggestions, setSuggestions] = useState<FlashRowView[]>(props.suggestions);
@@ -90,14 +104,14 @@ export function FlashClient(props: {
 
   const track = useCallback(
     (event: Record<string, unknown>) => {
-      void fetch("/api/flash/events", {
+      void fetch(api.events, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...event, clinicId, day }),
         keepalive: true,
       }).catch(() => {});
     },
-    [clinicId, day],
+    [clinicId, day, api.events],
   );
 
   /** Errors are reported once per kind per page load, so a flaky connection doesn't flood the log. */
@@ -137,7 +151,7 @@ export function FlashClient(props: {
     const run = (async () => {
       setSaveState("saving");
       try {
-        const res = await fetch(`/api/flash/${clinicId}/report`, {
+        const res = await fetch(props.api ? `${api.report}?clinic=${encodeURIComponent(clinicId)}` : api.report, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload()),
@@ -167,7 +181,7 @@ export function FlashClient(props: {
     if (dirty.current) timer.current = setTimeout(() => void flush(), ok ? AUTOSAVE_MS : RETRY_MS);
     return ok;
     // payload() reads refs; clinicId and day are fixed for this page (it's keyed on them).
-  }, [clinicId, trackError]);
+  }, [clinicId, trackError, api.report, props.api]);
 
   // Autosave a moment after each change.
   useEffect(() => {
@@ -190,7 +204,7 @@ export function FlashClient(props: {
   async function go(next: { clinic?: string; day?: string }) {
     if (!(await flush()) && !window.confirm("Your last changes haven't saved yet. Leave anyway?")) return;
     const p = new URLSearchParams({ clinic: next.clinic ?? clinicId, day: next.day ?? day });
-    router.push(`/flash?${p.toString()}`);
+    router.push(`${api.page}?${p.toString()}`);
   }
 
   const update = (id: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -298,7 +312,7 @@ export function FlashClient(props: {
     const wasDirty = dirty.current;
     dirty.current = false;
     try {
-      const res = await fetch(`/api/flash/${clinicId}/report/submit`, {
+      const res = await fetch(props.api ? `${api.submit}?clinic=${encodeURIComponent(clinicId)}` : api.submit, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload()),
@@ -411,15 +425,17 @@ export function FlashClient(props: {
             ? `On the schedule here: ${props.onDuty.join(", ")}`
             : "Nobody is on the team schedule here this day."}
         </span>
-        <a
-          href={`/flash/print?clinic=${encodeURIComponent(clinicId)}&day=${day}`}
-          target="_blank"
-          rel="noopener"
-          className="btn-link"
-          onClick={() => trackSchedule("ui.flash.print_open", { target: clinicId, detail: day })}
-        >
-          Print this sheet
-        </a>
+        {api.print && (
+          <a
+            href={`/flash/print?clinic=${encodeURIComponent(clinicId)}&day=${day}`}
+            target="_blank"
+            rel="noopener"
+            className="btn-link"
+            onClick={() => trackSchedule("ui.flash.print_open", { target: clinicId, detail: day })}
+          >
+            Print this sheet
+          </a>
+        )}
       </div>
 
       {submittedLabel && (
@@ -757,7 +773,7 @@ function ConsultCard({
           </div>
           <div>
             <div className="label">Down payment paid with</div>
-            <div role="radiogroup" aria-label={`Down payment method for consult ${n}`} className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div role="radiogroup" aria-label={`Down payment method for consult ${n}`} className="grid grid-cols-4 gap-2 sm:grid-cols-8">
               {FLASH_METHODS.map((m) => {
                 const on = r.method === m;
                 return (
@@ -777,6 +793,11 @@ function ConsultCard({
                 );
               })}
             </div>
+            {r.method && FLASH_METHOD_HINT[r.method] && (
+              <p className="mt-1 text-xs text-ink-subtle">
+                {FLASH_METHOD_LABEL[r.method]}: {FLASH_METHOD_HINT[r.method]}.
+              </p>
+            )}
             {r.method === "other" && (
               <input
                 className="input mt-2 h-12 text-base"
