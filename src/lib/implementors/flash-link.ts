@@ -52,7 +52,7 @@ export async function createFlashLink(implementorId: string, now = new Date()): 
     const hasReal = await prisma.user.count({ where: { implementorId, role: "IMPLEMENTOR", NOT: { email: { endsWith: PLACEHOLDER_DOMAIN } } } });
     if (hasReal) throw new Error("Their login is turned off. Turn it back on in Admin → Users first.");
     await ensurePlaceholder(implementorId, imp.name);
-    if (!(await linkUser(implementorId))) throw new Error("Their link login is turned off. Turn it back on in Admin → Users first.");
+    if (!(await linkUser(implementorId))) throw new Error("Couldn't set up the link's login. Try again.");
   }
   const token = crypto.randomBytes(32).toString("base64url");
   const enc = encryptField(token);
@@ -107,7 +107,8 @@ async function ensurePlaceholder(implementorId: string, name: string): Promise<v
   await prisma.user.upsert({
     where: { email },
     create: { email, passwordHash: await hashPassword(crypto.randomBytes(32).toString("hex")), name, role: "IMPLEMENTOR", implementorId },
-    update: {},
+    // Making a link means it should work: its sign-in-less login is on again.
+    update: { isActive: true },
   });
 }
 

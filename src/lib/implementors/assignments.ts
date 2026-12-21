@@ -136,7 +136,16 @@ export async function setImplementorDays(input: {
   return prisma.$transaction(async (tx) => {
     const removed = await tx.teamShift.deleteMany({ where: { day: { in: days }, kind: { in: ["on_site", "remote", "out"] }, ...who } });
     let created = 0;
-    if (input.to_ !== "default") {
+    if (input.to_ === "default" && plan.defaultClinicId) {
+      // A line at their usual clinic on their work days, so a later sheet import doesn't put the old one back.
+      const work = days.filter((d) => plan.workDays.includes(dow(d)));
+      if (work.length) {
+        const r = await tx.teamShift.createMany({
+          data: work.map((day) => ({ day, kind: "on_site", userId: plan.loginId, implementorId: input.implementorId, label, clinicId: plan.defaultClinicId, createdById: input.actorId })),
+        });
+        created = r.count;
+      }
+    } else if (input.to_ !== "default") {
       const off = input.to_ === "off";
       const r = await tx.teamShift.createMany({
         data: days.map((day) => ({

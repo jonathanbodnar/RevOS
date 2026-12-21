@@ -119,6 +119,7 @@ export function ImplementorCalendar(props: {
                 key={d.day}
                 type="button"
                 onClick={(e) => {
+                  trackEvent("ui.admin_implementor.day_pick", { detail: e.shiftKey ? "range" : "day" });
                   // Click: that day. Shift-click: through that day.
                   if (e.shiftKey && d.day >= from) setTo(d.day);
                   else {

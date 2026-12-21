@@ -54,6 +54,7 @@ export type AppEvent =
   | "ui.admin_implementor.work_days"
   | "ui.admin_implementor.month"
   | "ui.admin_implementor.error"
+  | "ui.admin_implementor.day_pick"
   | "ui.admin_flow_settings.save"
   | "ui.admin_flow_settings.reset"
   | "ui.admin_flow_settings.preview"

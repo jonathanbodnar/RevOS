@@ -1,9 +1,9 @@
 import { headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
-import { flashClinics, requireFlashPage } from "@/lib/flash/access";
+import { flashAccessVia, flashClinics, requireFlashPage } from "@/lib/flash/access";
 import { isLocked, loadFlashDay, timeOfDayLabel } from "@/lib/flash/server";
-import { clinicCalendar, dayAllowed, earliestDay } from "@/lib/flash/route-helpers";
+import { ASSIGNED_PAST_DAYS, clinicCalendar, dayAllowed, earliestDay } from "@/lib/flash/route-helpers";
 import { dayInTz, formatDay } from "@/lib/call-center/time";
 import { DECRYPT_FAILED } from "@/lib/encryption";
 import { SCHEDULE_TIMEZONE } from "@/lib/schedule/team";
@@ -58,7 +58,8 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
   }
   const now = new Date();
   const cal = await clinicCalendar(clinic.id, now);
-  const day = typeof sp.day === "string" && dayAllowed(sp.day, cal.today, role) ? sp.day : cal.today;
+  const via = await flashAccessVia(user.id, role, clinic.id);
+  const day = typeof sp.day === "string" && dayAllowed(sp.day, cal.today, role, via) ? sp.day : cal.today;
   const [data, duty] = await Promise.all([loadFlashDay({ clinicId: clinic.id, userId: user.id, day, tz: cal.tz }), onDutyAt(clinic.id, day)]);
   const submittedAt = data.report?.submittedAt ?? null;
   const locked = isLocked(submittedAt, now, cal.tz);
@@ -105,7 +106,7 @@ export default async function FlashPage({ searchParams }: { searchParams: Promis
       clinicId={clinic.id}
       day={day}
       today={cal.today}
-      minDay={earliestDay(cal.today, role)}
+      minDay={via === "assigned" ? addDays(cal.today, -ASSIGNED_PAST_DAYS) : earliestDay(cal.today, role)}
       implementorName={user.implementorName}
       signerName={user.name}
       submittedLabel={submittedLabel}

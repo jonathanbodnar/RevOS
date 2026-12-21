@@ -14,7 +14,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   const imp = await prisma.implementor.findUnique({ where: { id }, select: { id: true, isActive: true, flashLinkHash: true } });
   if (!imp) return NextResponse.json({ error: "Not found" }, { status: 404 });
   if (!imp.isActive) return NextResponse.json({ error: "Activate the implementor first." }, { status: 409 });
-  const token = await createFlashLink(id);
+  let token: string;
+  try {
+    token = await createFlashLink(id);
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Couldn't make the link." }, { status: 409 });
+  }
   await logAudit({
     actorId: g.session.user.id,
     actorRole: g.session.user.originalRole,

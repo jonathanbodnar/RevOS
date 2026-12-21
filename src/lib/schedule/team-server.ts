@@ -268,6 +268,8 @@ export type ScheduleImportResult = {
   lines: number;
   created: number;
   already: number;
+  /** Lines skipped because an implementor's day was set by hand (their calendar wins). */
+  handSet: number;
   byKind: Record<ShiftKind, number>;
   /** Names matched to people, with how many lines each. */
   matched: { name: string; lines: number }[];
@@ -313,15 +315,16 @@ export async function importSchedule(input: ScheduleImportInput, actor: Actor): 
         })
       : [];
   const have = new Set(existing.map(shiftKey));
-  // Days set by hand (an implementor's calendar) win over the sheet for that person.
+  // An implementor's days set by hand (their calendar, or the editor) win over the sheet for them.
   const manual = new Set(
     existing
-      .filter((e) => !e.importId && (e.kind === "on_site" || e.kind === "remote" || e.kind === "out"))
+      .filter((e) => !e.importId && !!e.implementorId && (e.kind === "on_site" || e.kind === "remote" || e.kind === "out"))
       .flatMap((e) => [e.userId ? `${e.day}|u:${e.userId}` : null, e.implementorId ? `${e.day}|i:${e.implementorId}` : null].filter((x): x is string => !!x)),
   );
   const setByHand = (s: (typeof parsed.shifts)[number]) =>
     (s.kind === "on_site" || s.kind === "remote" || s.kind === "out") &&
     ((s.userId && manual.has(`${s.day}|u:${s.userId}`)) || (s.implementorId && manual.has(`${s.day}|i:${s.implementorId}`)));
+  const handSet = parsed.shifts.filter((s) => !have.has(shiftKey(s)) && setByHand(s)).length;
   const fresh = parsed.shifts.filter((s) => !have.has(shiftKey(s)) && !setByHand(s));
   const sum = summarize(parsed.shifts, parsed.problems);
   const result: ScheduleImportResult = {
@@ -329,7 +332,8 @@ export async function importSchedule(input: ScheduleImportInput, actor: Actor): 
     days: { first: parsed.firstDay, last: parsed.lastDay },
     lines: parsed.shifts.length,
     created: fresh.length,
-    already: parsed.shifts.length - fresh.length,
+    already: parsed.shifts.length - fresh.length - handSet,
+    handSet,
     ...sum,
     problems: parsed.problems.slice(0, 300),
   };
