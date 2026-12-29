@@ -109,7 +109,8 @@ test("cases on one sale are numbered by when they came: the later one is a pre-a
   ]);
   assert.deepEqual(cases.map((c) => [c.caseNumber, c.cycle]), [["B", 2], ["A", 1], ["C", 1]]);
   assert.equal(cycleLabel(2), "Pre-arbitration / 2nd");
-  assert.equal(cycleLabel(3), "3rd case");
+  assert.equal(cycleLabel(3), "3rd");
+  assert.equal(cycleLabel(11), "11th");
   assert.equal(disputeStatusLabel("REVERSED"), "Reversed (money back to us)");
 });
 

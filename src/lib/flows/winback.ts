@@ -13,7 +13,8 @@
  * It stops when they book, reply STOP, start a new plan, or are marked do
  * not call. A patient who disputed a charge with their bank (any dispute,
  * open or not: src/lib/disputes) is never won back: their enrolment is
- * recorded as stopped ("disputed") and nothing is sent. A lead with a call back still ahead is left as it is (the offer
+ * recorded as stopped ("disputed") and nothing is sent. A lead with a call
+ * back still ahead is left as it is (the offer
  * text still goes), and before any lead changes, what the desk had (stage,
  * call back, lost reason, appointment) goes into its history. Only endings in
  * the last WINBACK_LOOKBACK_DAYS are enrolled, so switching it on doesn't put

@@ -23,11 +23,14 @@ const ordinal = (n: number) => {
   return `${n}${({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
 };
 
-/** Which case on the sale this is: a later one is a second chargeback or a pre-arbitration. */
+/**
+ * Which case on the sale this is ("… case" follows it): a later one is a
+ * second chargeback or a pre-arbitration.
+ */
 export function cycleLabel(cycle: number): string {
   if (cycle <= 1) return "1st";
   if (cycle === 2) return "Pre-arbitration / 2nd";
-  return `${ordinal(cycle)} case`;
+  return ordinal(cycle);
 }
 
 /**
