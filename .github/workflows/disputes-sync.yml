@@ -1,0 +1,32 @@
+# Card disputes: every 6 hours, read Fortis's chargeback report into RevOS
+# (Admin → Disputes, the patient's page) and post new cases and status
+# changes to the alerts channel (src/lib/disputes/fortis-sync.ts). Reads
+# Fortis only; changes no payment. Uses CRON_SECRET.
+name: Disputes sync
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: disputes-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Sync disputes
+        env:
+          AUTH: "Authorization: Bearer ${{ secrets.CRON_SECRET }}"
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS --max-time 95 -o resp.json -w '%{http_code}' -H "$AUTH" "https://revosportal.com/api/cron/disputes-sync" || true)
+            if [ "$code" != "200" ]; then echo "HTTP $code:"; cat resp.json || true; exit 1; fi
+            head -c 2000 resp.json; echo
+            if [ "$(jq -r '.more' resp.json)" != "true" ]; then break; fi
+            echo "stopped early; running again"
+          done

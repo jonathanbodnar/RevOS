@@ -141,6 +141,14 @@ const ACTIONS = [
   "ui.admin_clinics.link_open",
   "ui.admin_clinics.link_make",
   "ui.admin_clinics.link_error",
+  // Admin → Disputes: a patient opened (target = patient, detail = the case's
+  // status), "Mark handled" opened / saved / cancelled (detail = which), a
+  // filter picked (detail = which), and errors shown. Saves are logged by
+  // their route as dispute.handled.
+  "ui.disputes.open_patient",
+  "ui.disputes.handle",
+  "ui.disputes.filter",
+  "ui.disputes.error",
 ] as const;
 
 const Body = z.object({

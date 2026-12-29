@@ -195,6 +195,7 @@ model Clinic {
   payoutAdjustments PayoutAdjustment[]
   crmAppointments CrmAppointment[]
   implementorsHere Implementor[] @relation("ImplementorDefaultClinic")
+  disputes        Dispute[]
 }
 
 // Sales implementors. Customers are attributed to an implementor either via
@@ -293,6 +294,7 @@ model Customer {
   cancellationRequests CancellationRequest[]
   /// Texts to and from this patient (welcome, receipts, card requests, ...).
   smsMessages         SmsMessage[]
+  disputes            Dispute[]
 
   @@index([clinicId])
   @@index([email])
@@ -510,6 +512,8 @@ model Charge {
   followUpById   String? // User.id of the admin who changed it (no FK — mirrors KPIFlag.resolvedById)
 
   createdAt DateTime @default(now())
+
+  disputes Dispute[]
 
   @@index([clinicId])
   @@index([customerId])
@@ -2357,4 +2361,56 @@ model PayoutAdjustment {
   updatedAt   DateTime  @updatedAt
 
   @@index([clinicId, occurredOn])
+}
+
+/// A card dispute (chargeback) Fortis reports on one of our sales: one row
+/// per case. A later case on the same sale (a second chargeback or a
+/// pre-arbitration) is its own row with a higher `cycle`. Synced from Fortis's
+/// chargeback report every 6 hours (src/lib/disputes/fortis-sync.ts); read on
+/// Admin → Disputes and the patient's page. See docs/disputes.md.
+model Dispute {
+  id                  String    @id @default(cuid())
+  /// Fortis's sequence_case: one per case.
+  caseNumber          String    @unique
+  /// The sale's order_number: the same on every case for that sale.
+  orderNumber         String?
+  /// The disputed sale in Fortis, when the order number found it.
+  fortisTransactionId String?
+  chargeId            String?
+  charge              Charge?   @relation(fields: [chargeId], references: [id], onDelete: SetNull)
+  customerId          String?
+  customer            Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  clinicId            String?
+  clinic              Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  last4               String?
+  cardBrand           String?
+  amountCents         Int
+  reason              String?
+  /// As Fortis reports it: OPEN | CLOSED | REVERSED (the money came back to us).
+  status              String
+  /// 1 = the first case on the sale; 2+ = a later one (second chargeback, pre-arbitration).
+  cycle               Int       @default(1)
+  /// The sale's day and the day the case arrived (UTC midnight, as Fortis reports them).
+  transactionOn       DateTime?
+  receivedOn          DateTime?
+  /// How the sale was found: order_number | card_amount_date | none.
+  matchedBy           String    @default("none")
+  firstSeenAt         DateTime  @default(now())
+  lastSyncedAt        DateTime  @default(now())
+  /// When RevOS first saw the current status (the row's creation for a new case).
+  statusChangedAt     DateTime  @default(now())
+  /// When the Slack alert for the current status was sent (null: not yet).
+  alertedAt           DateTime?
+  /// "Mark handled" on Admin → Disputes: who, when, and their note.
+  notes               String?
+  handledById         String?
+  handledAt           DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([customerId])
+  @@index([chargeId])
+  @@index([clinicId])
+  @@index([status])
+  @@index([orderNumber])
 }

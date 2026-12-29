@@ -11,7 +11,9 @@
  *      back at the top of the list.
  *
  * It stops when they book, reply STOP, start a new plan, or are marked do
- * not call. A lead with a call back still ahead is left as it is (the offer
+ * not call. A patient who disputed a charge with their bank (any dispute,
+ * open or not: src/lib/disputes) is never won back: their enrolment is
+ * recorded as stopped ("disputed") and nothing is sent. A lead with a call back still ahead is left as it is (the offer
  * text still goes), and before any lead changes, what the desk had (stage,
  * call back, lost reason, appointment) goes into its history. Only endings in
  * the last WINBACK_LOOKBACK_DAYS are enrolled, so switching it on doesn't put
@@ -34,6 +36,7 @@ import { winBackTimes, DAY_MS } from "./rules";
 import { safely, sendFlowText } from "./send";
 import { isPaused } from "./settings";
 import { renderTemplate } from "./templates";
+import { customersWithDisputes } from "../disputes/queries";
 
 export const WINBACK_LOOKBACK_DAYS = 90;
 /** At most this many new win-back enrolments per cron call (the rest wait for the next). */
@@ -92,6 +95,7 @@ export async function endedPlans(now: Date): Promise<Ended[]> {
 
 /** Why a win-back should stop now, or null. */
 async function stopReason(en: { customerId: string; startedAt: Date; leadId: string | null }, phone: string | null): Promise<string | null> {
+  if ((await customersWithDisputes([en.customerId])).size) return "disputed";
   const newPlan = await prisma.subscription.count({ where: { customerId: en.customerId, status: "active" } }) +
     (await prisma.paymentSchedule.count({ where: { customerId: en.customerId, status: "active" } }));
   if (newPlan) return "new_plan";
@@ -219,6 +223,7 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
 
   const ended = await endedPlans(now);
   counts.ended = ended.length;
+  const disputed = await customersWithDisputes(ended.map((e) => e.customerId));
   let enrolledThisRun = 0;
   for (const e of ended) {
     // Bounded: the rest are enrolled on the next call or run.
@@ -237,6 +242,15 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     const settings = await settingsFor(clinicId);
     const [first] = winBackTimes(e.endedAt, settings.winBackDays, settings.winBackSecondDays);
     try {
+      if (disputed.has(e.customerId)) {
+        // Disputed a charge with their bank: recorded once, stopped, nothing sent.
+        await prisma.flowEnrollment.create({
+          data: { flow: "winback", clinicId, customerId: e.customerId, refKey: `ended:${e.planId}`, startedAt: e.endedAt, nextAt: null, status: "stopped", stopReason: "disputed" },
+        });
+        counts.stopped++;
+        await logAudit({ actorRole: "SYSTEM", clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: e.customerId, metadata: { reason: "disputed", planId: e.planId } });
+        continue;
+      }
       await prisma.flowEnrollment.create({
         data: { flow: "winback", clinicId, customerId: e.customerId, refKey: `ended:${e.planId}`, startedAt: e.endedAt, nextAt: first },
       });

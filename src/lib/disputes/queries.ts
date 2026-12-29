@@ -1,0 +1,158 @@
+/**
+ * Reading disputes (chargebacks) for Admin → Disputes, the patient's page and
+ * the flows. The rows come from Fortis (./fortis-sync.ts).
+ */
+import { prisma } from "../prisma";
+import { decryptField } from "../encryption";
+
+/**
+ * Whether a patient, or one card, has a dispute still open with the bank.
+ * Nothing uses it to hold billing yet: that waits on JB (docs/disputes.md).
+ */
+export async function hasOpenDispute(by: { customerId: string } | { paymentMethodId: string }): Promise<boolean> {
+  const where = "customerId" in by ? { customerId: by.customerId } : { charge: { paymentMethodId: by.paymentMethodId } };
+  return (await prisma.dispute.count({ where: { ...where, status: "OPEN" } })) > 0;
+}
+
+/** Customers (of these) with any dispute, open or not. */
+export async function customersWithDisputes(customerIds: string[]): Promise<Set<string>> {
+  if (!customerIds.length) return new Set();
+  const rows = await prisma.dispute.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true }, distinct: ["customerId"] });
+  return new Set(rows.map((r) => r.customerId).filter((x): x is string => !!x));
+}
+
+export type PatientDispute = {
+  id: string;
+  chargeId: string | null;
+  amountCents: number;
+  reason: string | null;
+  status: string;
+  cycle: number;
+  transactionOn: Date | null;
+  receivedOn: Date | null;
+};
+
+/** A patient's disputes for their page's banner, open first, then newest. */
+export async function patientDisputes(customerId: string): Promise<PatientDispute[]> {
+  const rows = await prisma.dispute.findMany({
+    where: { customerId },
+    orderBy: [{ receivedOn: "desc" }, { caseNumber: "desc" }],
+    select: { id: true, chargeId: true, amountCents: true, reason: true, status: true, cycle: true, transactionOn: true, receivedOn: true },
+  });
+  return [...rows.filter((r) => r.status === "OPEN"), ...rows.filter((r) => r.status !== "OPEN")];
+}
+
+export const DISPUTE_FILTERS = ["all", "open", "unhandled"] as const;
+export type DisputeFilter = (typeof DISPUTE_FILTERS)[number];
+
+export type DisputeRow = {
+  id: string;
+  caseNumber: string;
+  status: string;
+  reason: string | null;
+  cycle: number;
+  amountCents: number;
+  last4: string | null;
+  cardBrand: string | null;
+  transactionOn: string | null;
+  receivedOn: string | null;
+  matchedBy: string;
+  clinic: { id: string; name: string } | null;
+  customer: {
+    id: string;
+    clinicId: string | null;
+    name: string;
+    /** First name and last initial, for the billing department. */
+    shortName: string;
+    isActive: boolean;
+  } | null;
+  implementor: string | null;
+  charge: { id: string; createdAt: string; amountCents: number; refundedCents: number; status: string } | null;
+  /** The patient's plans now: whether RevOS is still billing them. */
+  plan: { active: number; nextPaymentOn: string | null; lastEndedAt: string | null };
+  lastInBodyOn: string | null;
+  cancelRequests: number;
+  notesCount: number;
+  handled: { at: string; by: string | null; note: string | null } | null;
+};
+
+/** Every dispute for Admin → Disputes: open first, then newest received. */
+export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> {
+  const where = filter === "open" ? { status: "OPEN" } : filter === "unhandled" ? { handledAt: null } : {};
+  const rows = await prisma.dispute.findMany({
+    where,
+    orderBy: [{ receivedOn: "desc" }, { caseNumber: "desc" }],
+    take: 500,
+    include: {
+      clinic: { select: { id: true, name: true } },
+      customer: { select: { id: true, clinicId: true, firstName: true, lastName: true, isActive: true, implementor: { select: { name: true } } } },
+      charge: { select: { id: true, createdAt: true, amountCents: true, refundedCents: true, status: true } },
+    },
+  });
+  const customerIds = [...new Set(rows.map((r) => r.customerId).filter((x): x is string => !!x))];
+  const handlerIds = [...new Set(rows.map((r) => r.handledById).filter((x): x is string => !!x))];
+  const none = Promise.resolve([] as never[]);
+  const [subs, schedules, scans, requests, notes, crmNotes, handlers] = await Promise.all([
+    customerIds.length
+      ? prisma.subscription.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, nextPaymentOn: true, cancelledAt: true } })
+      : none,
+    customerIds.length ? prisma.paymentSchedule.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true } }) : none,
+    customerIds.length
+      ? prisma.inBodyTest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _max: { testedAt: true } })
+      : none,
+    customerIds.length ? prisma.cancellationRequest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
+    customerIds.length
+      ? prisma.customerNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds }, deletedAt: null }, _count: { _all: true } })
+      : none,
+    customerIds.length ? prisma.crmNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
+    handlerIds.length ? prisma.user.findMany({ where: { id: { in: handlerIds } }, select: { id: true, name: true, email: true } }) : none,
+  ]);
+  const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
+  const countOf = (list: { customerId: string | null; _count: { _all: number } }[], id: string) => list.find((x) => x.customerId === id)?._count._all ?? 0;
+
+  const out = rows.map((r): DisputeRow => {
+    const cid = r.customerId;
+    const theirSubs = cid ? subs.filter((s) => s.customerId === cid) : [];
+    const active = theirSubs.filter((s) => s.status === "active");
+    const activeSchedules = cid ? schedules.filter((s) => s.customerId === cid && s.status === "active").length : 0;
+    const next = active.map((s) => s.nextPaymentOn).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+    const ended = theirSubs.map((s) => s.cancelledAt).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+    const handler = r.handledById ? handlers.find((u) => u.id === r.handledById) : null;
+    const first = r.customer?.firstName?.trim() ?? "";
+    const last = r.customer?.lastName?.trim() ?? "";
+    return {
+      id: r.id,
+      caseNumber: r.caseNumber,
+      status: r.status,
+      reason: r.reason,
+      cycle: r.cycle,
+      amountCents: r.amountCents,
+      last4: r.last4,
+      cardBrand: r.cardBrand,
+      transactionOn: day(r.transactionOn),
+      receivedOn: day(r.receivedOn),
+      matchedBy: r.matchedBy,
+      clinic: r.clinic ? { id: r.clinic.id, name: r.clinic.name.trim() } : null,
+      customer: r.customer
+        ? {
+            id: r.customer.id,
+            clinicId: r.customer.clinicId,
+            name: [first, last].filter(Boolean).join(" ") || "Patient",
+            shortName: [first, last ? `${last[0]}.` : ""].filter(Boolean).join(" ") || "Patient",
+            isActive: r.customer.isActive,
+          }
+        : null,
+      implementor: r.customer?.implementor?.name ?? null,
+      charge: r.charge
+        ? { id: r.charge.id, createdAt: r.charge.createdAt.toISOString(), amountCents: r.charge.amountCents, refundedCents: r.charge.refundedCents, status: r.charge.status }
+        : null,
+      plan: { active: active.length + activeSchedules, nextPaymentOn: day(next), lastEndedAt: day(ended) },
+      lastInBodyOn: cid ? day(scans.find((s) => s.customerId === cid)?._max.testedAt ?? null) : null,
+      cancelRequests: cid ? countOf(requests, cid) : 0,
+      notesCount: cid ? countOf(notes, cid) + countOf(crmNotes, cid) : 0,
+      handled: r.handledAt ? { at: r.handledAt.toISOString(), by: handler?.name || handler?.email || null, note: decryptField(r.notes) } : null,
+    };
+  });
+  // Open first (the ones that still need an answer), then the rest; newest received first within each.
+  return [...out.filter((r) => r.status === "OPEN"), ...out.filter((r) => r.status !== "OPEN")];
+}

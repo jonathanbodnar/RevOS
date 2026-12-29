@@ -90,7 +90,11 @@ export type AppEvent =
   | "ui.admin_clinics.link_copy"
   | "ui.admin_clinics.link_open"
   | "ui.admin_clinics.link_make"
-  | "ui.admin_clinics.link_error";
+  | "ui.admin_clinics.link_error"
+  | "ui.disputes.open_patient"
+  | "ui.disputes.handle"
+  | "ui.disputes.filter"
+  | "ui.disputes.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

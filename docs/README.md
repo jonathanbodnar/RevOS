@@ -15,6 +15,7 @@ Start with the root [`AGENTS.md`](../AGENTS.md), then dive into any node below.
    auth guard, and purpose.
 5. Subsystem deep dives:
    - [`fortis.md`](./fortis.md) — Fortis direct and RevOS billing (since Dec 2026), Admin → Fortis billing, and the history of the move off LunarPay.
+   - [`disputes.md`](./disputes.md) — card disputes (chargebacks) from Fortis: Admin → Disputes, the patient banner, Slack alerts.
    - [`payments.md`](./payments.md) — payment concepts, fees, failed charges, and what old LunarPay-era records hold.
    - [`reporting.md`](./reporting.md) — revenue-share math + clinic-balance formula.
    - [`payouts.md`](./payouts.md) — payout runs, invoices to clinics, implementor payroll,
