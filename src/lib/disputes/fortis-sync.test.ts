@@ -4,7 +4,7 @@ import { prisma } from "../prisma";
 import { isolatePrisma } from "../test-helpers/prisma";
 import { memoryDb, type MemoryDb } from "../test-helpers/memory-db";
 import { fortis, type FortisChargeback, type FortisTransaction } from "../fortis";
-import { disputeSlackText, syncDisputes, toCases } from "./fortis-sync";
+import { disputeSlackText, numberCycles, syncDisputes, toCases } from "./fortis-sync";
 import { cycleLabel, disputeStatusLabel, refundedAndChargedBack } from "./labels";
 import { hasOpenDispute, patientDisputes } from "./queries";
 import { markDisputeHandled } from "./handle";
@@ -67,7 +67,7 @@ function withJoins() {
 
 beforeEach(() => {
   restorePrisma = isolatePrisma();
-  db = memoryDb(["dispute", "charge", "customer", "clinic", "implementor", "auditLog", "subscription", "paymentSchedule"], { now: () => clock });
+  db = memoryDb(["dispute", "charge", "customer", "clinic", "implementor", "auditLog", "subscription", "paymentSchedule", "paymentMethod", "billingAttempt"], { now: () => clock });
   withJoins();
   report = [];
   sales = [];
@@ -134,7 +134,9 @@ test("the first import keeps every case, matched by order number, and posts one 
 
 test("a new case after the first import is alerted once, with the plan still billing and the implementor", async () => {
   seed();
-  db.tables.dispute.push({ id: "old", caseNumber: "old-1", status: "CLOSED", amountCents: 100, cycle: 1, alertedAt: clock, statusChangedAt: clock, firstSeenAt: clock, matchedBy: "none" });
+  // Imported two days ago (the first import is long done).
+  const earlier = new Date(clock.getTime() - 2 * 24 * 60 * 60 * 1000);
+  db.tables.dispute.push({ id: "old", caseNumber: "old-1", status: "CLOSED", amountCents: 100, cycle: 1, alertedAt: earlier, statusChangedAt: earlier, firstSeenAt: earlier, matchedBy: "none" });
   db.tables.subscription.push({ id: "sub-1", customerId: "cust-1", status: "active", nextPaymentOn: new Date("2027-01-09T00:00:00Z") });
   report = [cb({}), cb({ sequence_case: "old-1", order_number: "1", status: "CLOSED", transaction_amount: 100 })];
   sales = [sale(T(1), "100000000001")];
@@ -153,6 +155,47 @@ test("a new case after the first import is alerted once, with the plan still bil
   assert.equal(audits("dispute.alert").filter((a) => JSON.parse(String(a.metadata)).accepted).length, 1);
   await syncDisputes(clock);
   assert.equal(slack.length, 1, "never twice for the same case and status");
+});
+
+test("a new case puts the plan on the disputed card on hold before its alert, which says what's held and what still bills", async () => {
+  seed({
+    charges: [
+      { id: "ch-1", customerId: "cust-1", clinicId: "clinic-a", amountCents: 26014, refundedCents: 0, status: "paid", fortisTransactionId: T(1), paymentMethodId: "pm-1", paymentLinkId: null, createdAt: new Date("2026-12-09T02:00:00Z"), customer: { clinicId: "clinic-a" } },
+    ],
+  });
+  const earlier = new Date(clock.getTime() - 2 * 24 * 60 * 60 * 1000);
+  db.tables.dispute.push({ id: "old", caseNumber: "old-1", status: "CLOSED", amountCents: 100, cycle: 1, alertedAt: earlier, statusChangedAt: earlier, firstSeenAt: earlier, matchedBy: "none", firstImport: true, billingAction: "historic" });
+  db.tables.auditLog.push({ id: "summary", action: "dispute.alert", targetType: "Dispute", targetId: "ALL", metadata: "{}", createdAt: earlier });
+  db.tables.paymentMethod.push(
+    { id: "pm-1", customerId: "cust-1", lastDigits: "4242", expMonth: "09", expYear: "28", isActive: true, blockedAt: null },
+    { id: "pm-9", customerId: "cust-1", lastDigits: "1111", expMonth: "01", expYear: "30", isActive: true, blockedAt: null },
+  );
+  db.tables.subscription.push(
+    { id: "sub-1", customerId: "cust-1", status: "active", heldAt: null, paymentMethodId: "pm-1", nextPaymentOn: new Date("2027-01-09T00:00:00Z") },
+    { id: "sub-2", customerId: "cust-1", status: "active", heldAt: null, paymentMethodId: "pm-9", nextPaymentOn: new Date("2027-01-15T00:00:00Z") },
+  );
+  // memoryDb ignores include/select: the charge on the case, the card on each plan.
+  const findDispute = prisma.dispute.findUnique.bind(prisma.dispute);
+  mock.method(prisma.dispute, "findUnique", async (a: Row) => {
+    const d = (await findDispute(a as never)) as Row | null;
+    return d ? { ...d, charge: db.tables.charge.find((c) => c.id === d.chargeId) ?? null } : null;
+  });
+  const subs = prisma.subscription.findMany.bind(prisma.subscription);
+  mock.method(prisma.subscription, "findMany", async (a: Row = {}) =>
+    ((await subs(a as never)) as Row[]).map((r) => ({ ...r, paymentMethod: db.tables.paymentMethod.find((p) => p.id === r.paymentMethodId) ?? null })),
+  );
+  report = [cb({}), cb({ sequence_case: "old-1", order_number: "1", status: "CLOSED", transaction_amount: 100 })];
+  sales = [sale(T(1), "100000000001")];
+  const r = await syncDisputes(clock);
+  assert.deepEqual([r.firstImport, r.created, r.billing.held], [false, 1, 1]);
+  assert.notEqual(db.tables.subscription.find((x) => x.id === "sub-1")!.heldAt, null);
+  assert.equal(db.tables.subscription.find((x) => x.id === "sub-2")!.heldAt, null);
+  assert.notEqual(db.tables.paymentMethod.find((x) => x.id === "pm-1")!.blockedAt, null);
+  assert.equal(slack.length, 1);
+  assert.match(slack[0].text, /Billing held for subscription \(was due Jan 9, 2027\): the disputed card is blocked/);
+  assert.match(slack[0].text, /Still billing: subscription on ••1111, next Jan 15, 2027/);
+  // The historic case never held anything.
+  assert.equal(audits("dispute.billing_held").length, 1);
 });
 
 test("a status change is recorded and alerted once; a refused post is tried again on the next run", async () => {
@@ -240,4 +283,49 @@ test("helpers: open disputes by patient or card, the banner's order, refunded-an
   const a = audits("dispute.handled")[0];
   assert.deepEqual(JSON.parse(String(a.metadata)).noteLength, 36);
   await assert.rejects(markDisputeHandled("nope", "", { id: "u-1", role: "SUPER_ADMIN" }), /isn't there/);
+});
+
+test("a pre-arbitration stays the 2nd case once the report stops listing the 1st, and a stored number never goes down", () => {
+  const later = toCases([cb({ sequence_case: "B", date_received_ts: ts("2026-12-27T00:00:00Z") })]);
+  assert.equal(later[0].cycle, 1);
+  numberCycles(later, [{ caseNumber: "A", orderNumber: "100000000001", receivedOn: new Date("2026-12-01T00:00:00Z"), cycle: 1 }]);
+  assert.equal(later[0].cycle, 2);
+  const again = toCases([cb({ sequence_case: "B" })]);
+  numberCycles(again, [{ caseNumber: "B", orderNumber: "100000000001", receivedOn: new Date("2026-12-27T00:00:00Z"), cycle: 2 }]);
+  assert.equal(again[0].cycle, 2);
+});
+
+test("a row Fortis sends without a status or amount keeps what was stored, with no status change or alert", async () => {
+  seed();
+  sales = [sale(T(1), "100000000001")];
+  report = [cb({})];
+  await syncDisputes(clock);
+  report = [cb({ status: null, transaction_amount: null })];
+  const second = await syncDisputes(new Date(clock.getTime() + 60_000));
+  assert.equal(second.statusChanged, 0);
+  assert.equal(disputes()[0].status, "OPEN");
+  assert.equal(disputes()[0].amountCents, 26014);
+  assert.equal(audits("dispute.status_changed").length, 0);
+});
+
+test("a first import that stopped part way finishes as the first import: still one summary, no alert per old case", async () => {
+  seed();
+  sales = [sale(T(1), "100000000001")];
+  // A first run stopped after one case (no summary posted yet).
+  db.tables.dispute.push({
+    id: "d-early", caseNumber: "7600000001", orderNumber: "100000000001", amountCents: 26014, status: "OPEN", cycle: 1, matchedBy: "order_number",
+    firstSeenAt: new Date(clock.getTime() - 5 * 60_000), statusChangedAt: new Date(clock.getTime() - 5 * 60_000), alertedAt: new Date(clock.getTime() - 5 * 60_000), lastSyncedAt: clock,
+  });
+  report = [cb({}), cb({ sequence_case: "7600000002", order_number: "100000000098" })];
+  const r = await syncDisputes(clock);
+  assert.equal(r.firstImport, true);
+  assert.equal(r.created, 1);
+  assert.equal(slack.length, 1);
+  assert.match(slack[0].text, /now tracks card disputes/);
+  // After that, a new case alerts on its own.
+  report = [...report, cb({ sequence_case: "7600000003", order_number: "100000000097" })];
+  const next = await syncDisputes(new Date(clock.getTime() + 60_000));
+  assert.equal(next.firstImport, false);
+  assert.equal(slack.length, 2);
+  assert.match(slack[1].text, /Card dispute/);
 });

@@ -149,6 +149,7 @@ const ACTIONS = [
   "ui.disputes.handle",
   "ui.disputes.filter",
   "ui.disputes.error",
+  "ui.patient.dispute_banner.open_disputes",
   // Billing held for a card dispute (patient page, Admin → Disputes): Resume
   // opened / saved / cancelled (target = the plan, detail = where), a card
   // unblocked (target = the card) and errors shown. Saves are logged by their

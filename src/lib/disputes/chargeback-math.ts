@@ -12,8 +12,8 @@
  *     (its received day), so a pre-arbitration after a reversal takes it out
  *     again;
  *   - it comes back when RevOS first saw REVERSED. A case that was already
- *     REVERSED on the very first import comes back on its own received day,
- *     so an old reversed case nets to nothing.
+ *     REVERSED when the first import kept it comes back on its own received
+ *     day, so an old reversed case nets to nothing.
  * CLOSED doesn't say who won, so it counts as charged back (docs/disputes.md).
  */
 
@@ -25,6 +25,8 @@ export type ChargebackCase = {
   receivedOn: Date | null;
   firstSeenAt: Date;
   statusChangedAt: Date;
+  /** Kept by the first import (Dispute.firstImport): history, not news. */
+  firstImport: boolean;
 };
 
 /** One change: the money went out (charged back) or came back (reversed). */
@@ -35,12 +37,8 @@ export type ChargebackTimeline = { cents: number; steps: ChargebackStep[] };
 
 const time = (d: Date) => d.getTime();
 
-/**
- * The timeline from a charge's cases. `firstImportAt` is when the very first
- * import ran (the earliest firstSeenAt of any case): cases seen then are
- * history, not news.
- */
-export function chargebackTimeline(cases: ChargebackCase[], chargeAmountCents: number, firstImportAt: Date | null): ChargebackTimeline {
+/** The timeline from a charge's cases. */
+export function chargebackTimeline(cases: ChargebackCase[], chargeAmountCents: number): ChargebackTimeline {
   const sorted = [...cases].sort(
     (a, b) => a.cycle - b.cycle || (a.receivedOn ? time(a.receivedOn) : time(a.firstSeenAt)) - (b.receivedOn ? time(b.receivedOn) : time(b.firstSeenAt)) || a.caseNumber.localeCompare(b.caseNumber),
   );
@@ -62,10 +60,9 @@ export function chargebackTimeline(cases: ChargebackCase[], chargeAmountCents: n
     if (!out) push(arrived, true, c.caseNumber);
     if (c.status === "REVERSED") {
       const reversedWhenFirstSeen = time(c.statusChangedAt) === time(c.firstSeenAt);
-      const historic = !!firstImportAt && time(c.firstSeenAt) === time(firstImportAt);
-      // Seen reversed on the first import: it came back the day it arrived (nets to nothing).
+      // Kept reversed by the first import: it came back the day it arrived (nets to nothing).
       // Seen reversed later: from when RevOS saw it (its creation, or the status change).
-      push(reversedWhenFirstSeen && historic ? arrived : c.statusChangedAt, false, c.caseNumber);
+      push(reversedWhenFirstSeen && c.firstImport ? arrived : c.statusChangedAt, false, c.caseNumber);
     }
   }
   return { cents, steps };

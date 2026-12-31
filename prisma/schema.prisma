@@ -2413,6 +2413,9 @@ model Dispute {
   statusChangedAt     DateTime  @default(now())
   /// When the Slack alert for the current status was sent (null: not yet).
   alertedAt           DateTime?
+  /// Kept by the first import (fortis-sync.ts isFirstImport): history, not news. It never holds billing, and a case
+  /// already reversed then nets to nothing in payouts (chargeback-math.ts).
+  firstImport         Boolean   @default(false)
   /// What RevOS did about billing when the case came in: held | nothing_to_hold | historic (from the first import) | reversed (arrived already reversed).
   billingAction       String?
   billingActionAt     DateTime?

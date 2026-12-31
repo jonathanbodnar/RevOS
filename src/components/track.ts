@@ -95,6 +95,7 @@ export type AppEvent =
   | "ui.disputes.handle"
   | "ui.disputes.filter"
   | "ui.disputes.error"
+  | "ui.patient.dispute_banner.open_disputes"
   | "ui.billing_hold.resume_open"
   | "ui.billing_hold.resume_save"
   | "ui.billing_hold.resume_cancel"

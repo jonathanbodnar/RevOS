@@ -14,7 +14,6 @@ import { chargebackTimeline, chargedBackBefore } from "../disputes/chargeback-ma
 
 const NOW = new Date("2027-03-01T15:00:00Z");
 const RENEWAL = calcFee(25_000).totalCents; // $260.14
-const FIRST_IMPORT = new Date("2026-10-01T12:00:00Z");
 type Row = Record<string, unknown>;
 
 let db: PayoutsDb;
@@ -24,8 +23,6 @@ beforeEach(() => {
   restore = isolatePrisma();
   db = payoutsDb();
   db.customers.push({ id: "p", clinicId: "A", implementorId: "imp", firstName: "Pat", lastName: "Example", email: null });
-  // The first import ran before any of these cases: they're news, not history.
-  db.disputes.push({ id: "d0", caseNumber: "old-0", chargeId: "elsewhere", cycle: 1, status: "CLOSED", amountCents: 100, receivedOn: new Date("2026-09-01"), firstSeenAt: FIRST_IMPORT, statusChangedAt: FIRST_IMPORT });
   installPayoutsDb(db);
 });
 afterEach(() => {
@@ -42,7 +39,7 @@ const share = () => chargeLine(db.charges[0] as never, { revosDownPaymentSharePc
 /** A case on a charge, received `on`; RevOS saw it `seen` (default: that day at noon). */
 const dispute = (chargeId: string, on: string, over: Row = {}) => {
   const seen = new Date(`${on}T12:00:00Z`);
-  const d = { id: `d${++n}`, caseNumber: `case-${n}`, chargeId, cycle: 1, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date(`${on}T00:00:00Z`), firstSeenAt: seen, statusChangedAt: seen, ...over };
+  const d = { id: `d${++n}`, caseNumber: `case-${n}`, chargeId, cycle: 1, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date(`${on}T00:00:00Z`), firstSeenAt: seen, statusChangedAt: seen, firstImport: false, ...over };
   db.disputes.push(d);
   return d;
 };
@@ -63,19 +60,20 @@ async function ledgerNet() {
 
 test("the money's state: out when a case arrives, back only while the latest case is reversed", () => {
   const seen = (d: string) => new Date(`${d}T12:00:00Z`);
-  const c1 = { caseNumber: "1", cycle: 1, status: "REVERSED", amountCents: RENEWAL, receivedOn: new Date("2026-12-01"), firstSeenAt: seen("2026-12-01"), statusChangedAt: seen("2026-12-13") };
-  const c2 = { caseNumber: "2", cycle: 2, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date("2026-12-27"), firstSeenAt: seen("2026-12-27"), statusChangedAt: seen("2026-12-27") };
-  const t = chargebackTimeline([c2, c1], RENEWAL, FIRST_IMPORT);
+  const c1 = { caseNumber: "1", cycle: 1, status: "REVERSED", amountCents: RENEWAL, receivedOn: new Date("2026-12-01"), firstSeenAt: seen("2026-12-01"), statusChangedAt: seen("2026-12-13"), firstImport: false };
+  const c2 = { caseNumber: "2", cycle: 2, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date("2026-12-27"), firstSeenAt: seen("2026-12-27"), statusChangedAt: seen("2026-12-27"), firstImport: false };
+  const t = chargebackTimeline([c2, c1], RENEWAL);
   assert.deepEqual(t.steps.map((s) => [s.caseNumber, s.out]), [["1", true], ["1", false], ["2", true]]);
   assert.equal(chargedBackBefore(t, new Date("2026-12-05")), RENEWAL);
   assert.equal(chargedBackBefore(t, new Date("2026-12-20")), 0);
   assert.equal(chargedBackBefore(t, new Date("2026-12-28")), RENEWAL);
-  // Already reversed on the very first import: nets to nothing (out and back the day it arrived).
-  const old = chargebackTimeline([{ ...c1, firstSeenAt: FIRST_IMPORT, statusChangedAt: FIRST_IMPORT }], RENEWAL, FIRST_IMPORT);
+  // Already reversed when the first import kept it: nets to nothing (out and back the day it arrived).
+  const kept = new Date("2026-12-29T12:00:00Z");
+  const old = chargebackTimeline([{ ...c1, firstSeenAt: kept, statusChangedAt: kept, firstImport: true }], RENEWAL);
   assert.equal(old.steps[0].at.getTime(), old.steps[1].at.getTime());
   assert.equal(chargedBackBefore(old, new Date("2026-12-05")), 0);
   // CLOSED doesn't say we won: still charged back.
-  assert.equal(chargedBackBefore(chargebackTimeline([{ ...c1, status: "CLOSED" }], RENEWAL, FIRST_IMPORT), new Date("2027-01-01")), RENEWAL);
+  assert.equal(chargedBackBefore(chargebackTimeline([{ ...c1, status: "CLOSED" }], RENEWAL), new Date("2027-01-01")), RENEWAL);
 });
 
 test("1. a chargeback in an open period: the run that pays the renewal takes the clinic's share back", async () => {

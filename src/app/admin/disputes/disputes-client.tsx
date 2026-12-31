@@ -153,7 +153,7 @@ function DisputeRowView({ r, canOpenPatient, canUnblock, clinics }: { r: Dispute
         {r.holds && <BillingHoldControls where="disputes" plans={r.holds.plans} cards={r.holds.cards} canResume canUnblock={canUnblock} compact />}
       </td>
       <td className="text-xs text-slate-600">
-        {r.customer ? (
+        {r.customer && r.cancelRequests != null ? (
           <>
             <div>Last InBody: {day(r.lastInBodyOn)}</div>
             <div>

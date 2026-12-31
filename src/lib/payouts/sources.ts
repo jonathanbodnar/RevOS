@@ -96,22 +96,21 @@ export async function chargebackTimelines(charges: { id: string; amountCents: nu
   const out = new Map<string, ChargebackTimeline>();
   if (!charges.length) return out;
   const byId = new Map(charges.map((c) => [c.id, c]));
-  const cases: { chargeId: string | null; caseNumber: string; cycle: number; status: string; amountCents: number; receivedOn: Date | null; firstSeenAt: Date; statusChangedAt: Date }[] = [];
+  const cases: { chargeId: string | null; caseNumber: string; cycle: number; status: string; amountCents: number; receivedOn: Date | null; firstSeenAt: Date; statusChangedAt: Date; firstImport: boolean }[] = [];
   for (const part of chunks([...byId.keys()])) {
     cases.push(
       ...(await prisma.dispute.findMany({
         where: { chargeId: { in: part } },
-        select: { chargeId: true, caseNumber: true, cycle: true, status: true, amountCents: true, receivedOn: true, firstSeenAt: true, statusChangedAt: true },
+        select: { chargeId: true, caseNumber: true, cycle: true, status: true, amountCents: true, receivedOn: true, firstSeenAt: true, statusChangedAt: true, firstImport: true },
       })),
     );
   }
   if (!cases.length) return out;
-  const firstImportAt = await firstDisputeImportAt();
   const of = new Map<string, typeof cases>();
   for (const c of cases) if (c.chargeId) of.set(c.chargeId, [...(of.get(c.chargeId) ?? []), c]);
   for (const [id, list] of of) {
     const ch = byId.get(id);
-    if (ch) out.set(id, chargebackTimeline(list, ch.amountCents, firstImportAt));
+    if (ch) out.set(id, chargebackTimeline(list.map((c) => ({ ...c, firstImport: !!c.firstImport })), ch.amountCents));
   }
   return out;
 }
@@ -136,12 +135,6 @@ export async function chargebackLineNotes(lines: { lineKey: string; kind: string
     out.set(l.lineKey, l.netCents < 0 || (l.netCents === 0 && step?.out) ? `Chargeback${c}` : step && !step.out ? `Chargeback reversed${c}` : `Chargeback, refunded since${c}`);
   }
   return out;
-}
-
-/** When the first dispute import ran: the earliest case RevOS has (its cases are history, not news). */
-export async function firstDisputeImportAt(): Promise<Date | null> {
-  const first = await prisma.dispute.findFirst({ orderBy: { firstSeenAt: "asc" }, select: { firstSeenAt: true } });
-  return first?.firstSeenAt ?? null;
 }
 
 /** Of these charges, the ones with a dispute matched to them. */

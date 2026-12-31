@@ -51,6 +51,7 @@ import { CustomerTexts } from "./customer-texts";
 import { patientDisputes } from "@/lib/disputes/queries";
 import { patientHolds } from "@/lib/disputes/billing-hold";
 import { BillingHoldControls } from "@/components/billing-hold-controls";
+import { DisputesLink } from "./disputes-link";
 import { cycleLabel, disputeDay, disputeStatusLabel, isOpenDispute } from "@/lib/disputes/labels";
 
 /**
@@ -478,7 +479,7 @@ export default async function CustomerDetailPage({
             Fortis{canPerformSensitiveActions ? (
               <>
                 {" "}
-                (<Link href="/admin/disputes" className="underline">Admin → Disputes</Link>)
+                (<DisputesLink open={disputes.filter((d) => d.status === "OPEN").length} />)
               </>
             ) : null}
             .

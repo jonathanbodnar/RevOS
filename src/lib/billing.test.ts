@@ -375,3 +375,27 @@ test("a run stops starting new charges when its time budget is used up, and says
   assert.equal(charge.mock.callCount(), 0);
   assert.equal(sum.more, true);
 });
+
+test("a plan on hold for a card dispute is never charged, retried or sent to collections", async () => {
+  const m = setup({ subs: [dueSub({ heldAt: new Date("2027-01-02T00:00:00Z"), heldReason: "card_disputed" })] });
+  const charge = approved();
+  const failed = mock.method(prisma.charge, "upsert", async () => ({ id: "x" }));
+  const sum = await runBilling({ now: NOW });
+  assert.equal(charge.mock.callCount(), 0);
+  assert.equal(m.claim.mock.callCount(), 0, "no attempt row: nothing was tried");
+  assert.equal(failed.mock.callCount(), 0, "no failed payment, so no collections or update-card texts");
+  assert.equal(sum.counts.held, 1);
+  assert.equal(m.subUpdate.mock.callCount(), 0, "the plan stays as it is until someone resumes it");
+});
+
+test("a plan found on a blocked card is put on hold, not charged", async () => {
+  const blocked = { ...card, blockedAt: new Date("2027-01-02T00:00:00Z"), blockedDisputeId: "d-1" };
+  const m = setup({ subs: [dueSub({ heldAt: null, paymentMethod: blocked })] });
+  const charge = approved();
+  const sum = await runBilling({ now: NOW });
+  assert.equal(charge.mock.callCount(), 0);
+  assert.equal(sum.counts.held, 1);
+  const upd = subData(m);
+  assert.deepEqual(upd.where, { id: "sub-1", heldAt: null });
+  assert.deepEqual([upd.data.heldReason, upd.data.heldDisputeId], ["card_disputed", "d-1"]);
+});

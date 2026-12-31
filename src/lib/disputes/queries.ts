@@ -32,12 +32,18 @@ export type PatientDispute = {
 
 /** A patient's disputes for their page's banner, open first, then newest. */
 export async function patientDisputes(customerId: string): Promise<PatientDispute[]> {
-  const rows = await prisma.dispute.findMany({
-    where: { customerId },
-    orderBy: [{ receivedOn: "desc" }, { caseNumber: "desc" }],
-    select: { id: true, chargeId: true, amountCents: true, reason: true, status: true, cycle: true, transactionOn: true, receivedOn: true },
-  });
-  return [...rows.filter((r) => r.status === "OPEN"), ...rows.filter((r) => r.status !== "OPEN")];
+  try {
+    const rows = await prisma.dispute.findMany({
+      where: { customerId },
+      orderBy: [{ receivedOn: "desc" }, { caseNumber: "desc" }],
+      select: { id: true, chargeId: true, amountCents: true, reason: true, status: true, cycle: true, transactionOn: true, receivedOn: true },
+    });
+    return [...rows.filter((r) => r.status === "OPEN"), ...rows.filter((r) => r.status !== "OPEN")];
+  } catch (e) {
+    // The patient page (front desk taking payments included) never fails over the banner.
+    console.error("patientDisputes failed", e instanceof Error ? e.message : e);
+    return [];
+  }
 }
 
 export const DISPUTE_FILTERS = ["all", "open", "unhandled"] as const;
@@ -71,25 +77,32 @@ export type DisputeRow = {
   /** What the case did to billing (billing-hold.ts), and the patient's held plans and cards for Resume / Unblock. */
   billingAction: string | null;
   holds: PatientHolds | null;
+  /** Super admins only (null for billing, who get no clinical or PHI detail). */
   lastInBodyOn: string | null;
-  cancelRequests: number;
-  notesCount: number;
+  cancelRequests: number | null;
+  notesCount: number | null;
   handled: { at: string; by: string | null; note: string | null } | null;
 };
 
-/** Every dispute for Admin → Disputes: open first, then newest received. */
-export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> {
+/**
+ * Every dispute for Admin → Disputes: open first, then newest received (500
+ * of each at most). `clinical` (super admins) adds the last InBody scan and
+ * the notes and cancel-request counts.
+ */
+export async function disputeRows(filter: DisputeFilter, opts: { clinical?: boolean } = {}): Promise<DisputeRow[]> {
   const where = filter === "open" ? { status: "OPEN" } : filter === "unhandled" ? { handledAt: null } : {};
-  const rows = await prisma.dispute.findMany({
-    where,
-    orderBy: [{ receivedOn: "desc" }, { caseNumber: "desc" }],
-    take: 500,
-    include: {
-      clinic: { select: { id: true, name: true } },
-      customer: { select: { id: true, clinicId: true, firstName: true, lastName: true, isActive: true, implementor: { select: { name: true } } } },
-      charge: { select: { id: true, createdAt: true, amountCents: true, refundedCents: true, status: true } },
-    },
-  });
+  const include = {
+    clinic: { select: { id: true, name: true } },
+    customer: { select: { id: true, clinicId: true, firstName: true, lastName: true, isActive: true, implementor: { select: { name: true } } } },
+    charge: { select: { id: true, createdAt: true, amountCents: true, refundedCents: true, status: true } },
+  } as const;
+  const orderBy = [{ receivedOn: "desc" as const }, { caseNumber: "desc" as const }];
+  // Open ones are read on their own, so older open cases are never cut off by newer closed ones.
+  const [openRows, restRows] = await Promise.all([
+    prisma.dispute.findMany({ where: { ...where, status: "OPEN" }, orderBy, take: 500, include }),
+    filter === "open" ? Promise.resolve([]) : prisma.dispute.findMany({ where: { ...where, NOT: { status: "OPEN" } }, orderBy, take: 500, include }),
+  ]);
+  const rows = [...openRows, ...restRows];
   const customerIds = [...new Set(rows.map((r) => r.customerId).filter((x): x is string => !!x))];
   const handlerIds = [...new Set(rows.map((r) => r.handledById).filter((x): x is string => !!x))];
   const none = Promise.resolve([] as never[]);
@@ -98,14 +111,14 @@ export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> 
       ? prisma.subscription.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, nextPaymentOn: true, cancelledAt: true, heldAt: true } })
       : none,
     customerIds.length ? prisma.paymentSchedule.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, heldAt: true } }) : none,
-    customerIds.length
+    customerIds.length && opts.clinical
       ? prisma.inBodyTest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _max: { testedAt: true } })
       : none,
-    customerIds.length ? prisma.cancellationRequest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
-    customerIds.length
+    customerIds.length && opts.clinical ? prisma.cancellationRequest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
+    customerIds.length && opts.clinical
       ? prisma.customerNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds }, deletedAt: null }, _count: { _all: true } })
       : none,
-    customerIds.length ? prisma.crmNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
+    customerIds.length && opts.clinical ? prisma.crmNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
     handlerIds.length ? prisma.user.findMany({ where: { id: { in: handlerIds } }, select: { id: true, name: true, email: true } }) : none,
   ]);
   const holds = await patientHolds(customerIds);
@@ -153,12 +166,12 @@ export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> 
       plan: { active: active.length + activeSchedules, held: heldSubs + heldSchedules, nextPaymentOn: day(next), lastEndedAt: day(ended) },
       billingAction: r.billingAction,
       holds: cid ? holds.get(cid) ?? null : null,
-      lastInBodyOn: cid ? day(scans.find((s) => s.customerId === cid)?._max.testedAt ?? null) : null,
-      cancelRequests: cid ? countOf(requests, cid) : 0,
-      notesCount: cid ? countOf(notes, cid) + countOf(crmNotes, cid) : 0,
+      lastInBodyOn: cid && opts.clinical ? day(scans.find((s) => s.customerId === cid)?._max.testedAt ?? null) : null,
+      cancelRequests: cid && opts.clinical ? countOf(requests, cid) : null,
+      notesCount: cid && opts.clinical ? countOf(notes, cid) + countOf(crmNotes, cid) : null,
       handled: r.handledAt ? { at: r.handledAt.toISOString(), by: handler?.name || handler?.email || null, note: decryptField(r.notes) } : null,
     };
   });
   // Open first (the ones that still need an answer), then the rest; newest received first within each.
-  return [...out.filter((r) => r.status === "OPEN"), ...out.filter((r) => r.status !== "OPEN")];
+  return out;
 }

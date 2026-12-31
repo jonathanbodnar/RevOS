@@ -112,6 +112,38 @@ async function stopReason(en: { customerId: string; startedAt: Date; leadId: str
   return null;
 }
 
+/**
+ * A patient who disputed a charge after win-back put them back on the desk:
+ * their lead comes off it (lost, "Disputed a charge"), so nobody calls them
+ * about coming back. Only a lead still as win-back left it (new, from
+ * win-back); one the desk has worked since stays as it is.
+ */
+async function takeOffDesk(leadId: string, now: Date): Promise<boolean> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { clinicId: true, stage: true, winBackAt: true } });
+  if (!lead || lead.stage !== "new" || !lead.winBackAt) return false;
+  const rules = await loadRules(lead.clinicId);
+  return prisma.$transaction(async (tx) => {
+    const r = await tx.lead.updateMany({
+      where: { id: leadId, stage: "new", winBackAt: { not: null } },
+      data: { stage: "lost", lostReason: "Disputed a charge", priority: false, nextDueDay: null },
+    });
+    if (!r.count) return false;
+    await tx.leadActivity.create({
+      data: {
+        leadId,
+        clinicId: lead.clinicId,
+        userId: null,
+        day: dayInTz(now, rules.timezone),
+        at: now,
+        kind: "mark",
+        outcome: "lost",
+        note: encryptField("Win-back stopped: they disputed a charge with their bank. Don't call about coming back."),
+      },
+    });
+    return true;
+  });
+}
+
 /** Stages the win-back never resets: the desk has them booked, rebooking, or they came in. */
 const NEVER_RESET = new Set(["booked", "resched", "showed"]);
 
@@ -276,7 +308,8 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     }
     const stop = async (reason: string) => {
       await prisma.flowEnrollment.update({ where: { id: en.id }, data: { status: "stopped", stopReason: reason, nextAt: null } });
-      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: en.customerId, metadata: { reason } });
+      const offDesk = reason === "disputed" && en.leadId ? await takeOffDesk(en.leadId, now) : false;
+      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: en.customerId, metadata: { reason, ...(offDesk ? { leadOffDesk: true } : {}) } });
       counts.stopped++;
     };
     const settings = await settingsFor(en.clinicId);

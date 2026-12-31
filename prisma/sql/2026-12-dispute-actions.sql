@@ -16,7 +16,18 @@ ALTER TABLE "PaymentSchedule" ADD COLUMN IF NOT EXISTS "heldAt" TIMESTAMP(3);
 ALTER TABLE "PaymentSchedule" ADD COLUMN IF NOT EXISTS "heldReason" TEXT;
 ALTER TABLE "PaymentSchedule" ADD COLUMN IF NOT EXISTS "heldDisputeId" TEXT;
 
+ALTER TABLE "Dispute" ADD COLUMN IF NOT EXISTS "firstImport" BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE "Dispute" ADD COLUMN IF NOT EXISTS "billingAction" TEXT;
 ALTER TABLE "Dispute" ADD COLUMN IF NOT EXISTS "billingActionAt" TIMESTAMP(3);
+
+-- Cases the first import already kept (before this column existed) are
+-- history: their dispute.received audit row says so.
+UPDATE "Dispute" d SET "firstImport" = true
+WHERE d."firstImport" = false
+  AND EXISTS (
+    SELECT 1 FROM "AuditLog" a
+    WHERE a."action" = 'dispute.received' AND a."targetType" = 'Dispute' AND a."targetId" = d."id"
+      AND a."metadata" LIKE '%"firstImport":true%'
+  );
 
 COMMIT;

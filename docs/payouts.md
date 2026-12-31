@@ -135,6 +135,19 @@ and the billing department.
   next run, even if the patient moved since. The commission comes back only
   when no sale money is left (a full refund of a $1,500 sale takes back the
   $610).
+- **Chargebacks** count like refunds (JB, Dec 2026; `docs/disputes.md`,
+  `src/lib/disputes/chargeback-math.ts`, `rules.ts` `chargebackLines`). From
+  the charge's Dispute rows, a `chargeback` line takes the clinic's share of
+  the charged-back money back (a reversal later gives it back on another
+  `chargeback` line), on the run that pays the sale or the next run of the
+  clinic whose run paid it. Each line is keyed by the chargeback state
+  (`chargeback:<charge>:<n>:<hash>`), so a state is taken once, and it counts
+  on top of refunds: a charge refunded and charged back loses the larger,
+  never both. The commission doesn't move. On the statement and its CSV the
+  line reads "Chargeback (case …)" or "Chargeback reversed (case …)". The
+  clinic balance has its own `chargebacksCents` bucket (Reports' Chargebacks
+  column, the earnings card, the clinic API). Before the clinic's floor a
+  chargeback is history, like a refund then.
 - **Reopen** (super admins only) removes the payout or the unpaid invoice it
   recorded and makes it a draft again. A reopened run keeps its sales as it
   paid them when a later run already took refunds on them.
