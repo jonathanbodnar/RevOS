@@ -74,7 +74,7 @@ export function RecurringAuthGate({
       {locked && (
         <button
           type="button"
-          className="absolute inset-0 z-10 flex items-start justify-center bg-white/75 pt-6 text-sm font-medium text-slate-700"
+          className="absolute inset-0 z-10 flex items-center justify-center bg-white/75 px-4 text-sm font-medium text-slate-700"
           onClick={() => {
             // One record per few seconds, however many taps.
             if (Date.now() - lastBlocked.current < 3000) return;

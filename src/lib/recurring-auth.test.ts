@@ -69,7 +69,7 @@ test("an installment plan's wording gives the number of payments, each amount an
   };
   const text = recurringAuthText(terms, {});
   assert.match(text, /^I authorize Premier Wellness to charge this card later, as follows: 2 scheduled payments, the last on March 5, 2027: \$520\.39 on February 5, 2027 and \$520\.39 on March 5, 2027\./);
-  assert.match(text, /To change or stop a scheduled payment, I'll reach Premier Wellness before its date/);
+  assert.match(text, /To change or stop a scheduled payment, I'll contact Premier Wellness at \(214\) 905-5080 or support@premierwellnesspartner\.com, or my clinic, before its date\.$/);
   assert.doesNotMatch(text, /until I cancel/);
   assert.equal(planKind(terms), "installments");
   assert.equal(planKind({ payments: [terms.payments[0]], subscriptions: [] }), "scheduled");

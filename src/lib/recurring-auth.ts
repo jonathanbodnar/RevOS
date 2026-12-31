@@ -104,10 +104,10 @@ export function recurringAuthText(
   }
 
   const contact = [SUPPORT_PHONE, SUPPORT_EMAIL].filter(Boolean).join(" or ");
-  const how = contact ? `contacting ${BRAND} at ${contact}, or through my clinic` : `contacting ${BRAND} or my clinic`;
+  const brandAt = contact ? `${BRAND} at ${contact}` : BRAND;
   const cancel = terms.subscriptions.length
-    ? `I can cancel the recurring payments at any time by ${how}; cancelling stops payments that haven't been charged yet.`
-    : `To change or stop a scheduled payment, I'll reach ${BRAND} before its date by ${how}.`;
+    ? `I can cancel the recurring payments at any time by contacting ${brandAt}, or through my clinic; cancelling stops payments that haven't been charged yet.`
+    : `To change or stop a scheduled payment, I'll contact ${brandAt}, or my clinic, before its date.`;
 
   return [
     `${lead} ${items.join("; and ")}.`,
