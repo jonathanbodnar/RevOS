@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { trackPublic } from "@/components/public/track";
 import { ACCOUNT_DISCLOSURE_BODY, ACCOUNT_DISCLOSURE_VERSION, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
+import { RECURRING_AUTH_VERSION, recurringAuthDigest, type RecurringPlanKind } from "@/lib/recurring-auth";
+import { RecurringAuthBox, RecurringAuthGate } from "@/components/public/recurring-auth-box";
 
 interface FortisElementsSDK {
   create(params: {
@@ -21,12 +23,15 @@ export function SaveCardClient({
   token,
   sessionId,
   phoneLast4,
+  recurringAuth = null,
 }: {
   token: string;
   /** The checkout session's id (telemetry only, never the token). */
   sessionId: string;
   /** The last 4 of the mobile number on file, when there is one: the account-texts box is for that number. */
   phoneLast4: string | null;
+  /** The recurring-billing box for the patient's current plan, when they have one. */
+  recurringAuth?: { text: string; plan: RecurringPlanKind } | null;
 }) {
   const [status, setStatus] = useState<
     "loading" | "ready" | "saving" | "done" | "error" | "sdk-missing"
@@ -38,6 +43,10 @@ export function SaveCardClient({
   const [accountTexts, setAccountTexts] = useState(false);
   const textsRef = useRef(false);
   textsRef.current = accountTexts;
+  // The recurring-billing box (required when the patient has a plan).
+  const [authChecked, setAuthChecked] = useState(false);
+  const authRef = useRef(false);
+  authRef.current = authChecked;
 
   useEffect(() => {
     let cancelled = false;
@@ -76,6 +85,22 @@ export function SaveCardClient({
           nameHolder?: string,
         ) => {
           if (submitted) return;
+          let recurringAuthClaim: { version: string; digest: string } | undefined;
+          if (recurringAuth) {
+            if (!authRef.current) {
+              trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "submit" });
+              setStatus("error");
+              setError("Tick the box agreeing to the payments, then enter your card again.");
+              return;
+            }
+            try {
+              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(recurringAuth.text) };
+            } catch (e) {
+              setStatus("error");
+              setError(e instanceof Error ? e.message : "Couldn't confirm the payment terms.");
+              return;
+            }
+          }
           submitted = true;
           setStatus("saving");
           try {
@@ -89,13 +114,18 @@ export function SaveCardClient({
                 expMonth: expDate?.slice(0, 2),
                 expYear: expDate?.slice(2),
                 nameHolder,
+                ...(recurringAuthClaim ? { recurringAuth: recurringAuthClaim } : {}),
                 ...(textsRef.current ? { accountTexts: true, accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION } : {}),
               }),
             });
             const body = (await saveRes.json().catch(() => ({}))) as {
               ok?: boolean;
               error?: string;
+              code?: string;
             };
+            if (body.code === "recurring_auth") {
+              trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "server" });
+            }
             if (!saveRes.ok || !body.ok) {
               setStatus("error");
               setError(body.error || "Failed to save card.");
@@ -241,6 +271,17 @@ export function SaveCardClient({
           </span>
         </label>
       )}
+      {recurringAuth && (status === "loading" || status === "ready" || status === "saving" || status === "error") && (
+        <RecurringAuthBox
+          text={recurringAuth.text}
+          plan={recurringAuth.plan}
+          sessionId={sessionId}
+          mode="save_card"
+          checked={authChecked}
+          disabled={status === "saving"}
+          onChange={setAuthChecked}
+        />
+      )}
       <div
         className={
           status === "ready" || status === "saving"
@@ -248,7 +289,9 @@ export function SaveCardClient({
             : "hidden"
         }
       >
-        <div ref={mountRef} style={{ marginTop: -130 }} />
+        <RecurringAuthGate locked={!!recurringAuth && !authChecked} sessionId={sessionId} mode="save_card">
+          <div ref={mountRef} style={{ marginTop: -130 }} />
+        </RecurringAuthGate>
       </div>
       {status === "saving" && (
         <div className="text-sm text-slate-500 py-3 text-center">Saving…</div>

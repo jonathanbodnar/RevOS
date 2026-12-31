@@ -2,12 +2,20 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
 import { clientIp, createRateLimiter } from "@/lib/rate-limit";
-import { MASTER_TOGGLES, PAY_FAIL_REASONS, PAY_MODES } from "@/lib/pay-events";
+import {
+  MASTER_TOGGLES,
+  PAY_FAIL_REASONS,
+  PAY_MODES,
+  RECURRING_AUTH_BLOCKED_AT,
+  RECURRING_AUTH_MODES,
+  RECURRING_AUTH_PLANS,
+} from "@/lib/pay-events";
 
 const PAGE = z.enum(["home", "text_reminders", "privacy", "terms", "login"]);
 // A checkout session id (a cuid): stored as the event's target.
 const SESSION = z.string().regex(/^[a-z0-9]{10,40}$/i);
 const PAY_MODE = z.enum(PAY_MODES);
+const AUTH_MODE = z.enum(RECURRING_AUTH_MODES);
 
 // Taps and errors on the public pages. Only these shapes are accepted, so the
 // open endpoint can't be used to write anything else into the audit log.
@@ -48,6 +56,10 @@ const Event = z.discriminatedUnion("action", [
     control: z.enum(MASTER_TOGGLES),
     on: z.boolean(),
   }),
+  // The recurring-billing box on the pay page and the save-card page.
+  z.object({ action: z.literal("ui.pay.recurring_auth.view"), session: SESSION, mode: AUTH_MODE, plan: z.enum(RECURRING_AUTH_PLANS) }),
+  z.object({ action: z.literal("ui.pay.recurring_auth.toggle"), session: SESSION, mode: AUTH_MODE, checked: z.boolean() }),
+  z.object({ action: z.literal("ui.pay.recurring_auth.blocked"), session: SESSION, mode: AUTH_MODE, at: z.enum(RECURRING_AUTH_BLOCKED_AT) }),
 ]);
 
 const limiter = createRateLimiter(60, 60_000);

@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
 import { usMobile } from "@/lib/phone";
 import { SaveCardClient } from "./client";
+import { hasLaterCharges, planKind, recurringAuthText } from "@/lib/recurring-auth";
+import { cardUpdateCharges } from "@/lib/recurring-auth-server";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +41,13 @@ export default async function SaveCardPage({
     });
   }
   const mobile = session.customer.phone ? usMobile(session.customer.phone) : null;
+  // The recurring-billing box for the plan this card will pay (the route
+  // rebuilds the same wording and refuses the card without it).
+  const plan = session.status === "completed" ? null : await cardUpdateCharges(session.customer.id);
+  const recurringAuth =
+    plan && hasLaterCharges(plan.terms)
+      ? { text: recurringAuthText(plan.terms, { clinicName: session.clinic?.name ?? null, context: "card_update" }), plan: planKind(plan.terms) }
+      : null;
 
   return (
     <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
@@ -75,7 +84,7 @@ export default async function SaveCardPage({
               <p className="text-xs text-slate-500 mt-1">You can close this window.</p>
             </div>
           ) : (
-            <SaveCardClient token={token} sessionId={session.id} phoneLast4={mobile ? mobile.slice(-4) : null} />
+            <SaveCardClient token={token} sessionId={session.id} phoneLast4={mobile ? mobile.slice(-4) : null} recurringAuth={recurringAuth} />
           )}
           <div className="flex items-center justify-center gap-1.5 mt-4 text-[11px] text-slate-400">
             <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">

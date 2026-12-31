@@ -62,6 +62,57 @@ the clinic's base price so the **customer** bears it — on one-time charges,
 setup fees, each subscription cycle, each installment, and master-link payments.
 This customer-facing fee is **RevOS revenue** (see [`reporting.md`](./reporting.md)).
 
+## Recurring-billing authorization (`src/lib/recurring-auth.ts`)
+
+Since Dec 31, 2026 (JB, Dec 29: proof for "cancelled recurring payment"
+disputes), a checkout that leaves anything to charge later shows a required,
+unticked box above the card form: a subscription, a payment plan's later
+installments, or a down payment scheduled for a later day. The save-card page
+shows it too when the patient has an active plan, since the new card becomes
+their default and pays it. One-time payments with nothing later have no box.
+
+- **Wording:** `recurringAuthText()` builds it from the plan it's about to
+  save. It says who charges (Premier Wellness, the billing partner for the
+  clinic), each amount with the processing fee, how often and from when (or
+  each installment date and the last one), and that the charges show on the
+  statement as `STATEMENT_NAME`. It also says how to cancel: Premier Wellness's
+  support phone and email from `sms-program.ts`, or through the clinic. To
+  change the wording, edit it there and give `RECURRING_AUTH_VERSION` a new
+  date. Old records keep the text they showed.
+- **Can't be skipped:**
+  - The card form stays covered until the box is ticked; Fortis's own button
+    can't be disabled.
+  - The page sends `recurringAuth: { version, digest }`, where `digest` is
+    the SHA-256 of the exact text.
+  - The route rebuilds the text from what it will really save
+    (`linkLaterCharges` for pay links, `masterLaterCharges` for the master
+    link, `cardUpdateCharges` for save-card).
+  - The route refuses (400, `code: "recurring_auth"`) before anything is
+    locked, saved or charged, and logs `pay.recurring_authorization.refused`.
+  - The route saves exactly those plans.
+- **The record:** `pay.recurring_authorization` on the patient (AuditLog,
+  `targetType: "Customer"`). It holds:
+  - the exact text, its version and digest
+  - the checkout session
+  - the amount, frequency and first charge date (or the installment count)
+  - the subscription and plan ids it covers
+  - the IP address, user agent and time
+
+  It's written after the card was accepted and the plan saved, so a declined
+  attempt leaves none. `billingAuthorizations(customerId)` reads them back.
+  The patient page shows them under the plans ("Agreed to recurring billing
+  on …", with the wording), or "No billing authorization on file" for plans
+  started before the box existed.
+- **Telemetry:**
+  - **Pay page and save-card page:**
+    - `ui.pay.recurring_auth.view`: once per page view, with mode and plan kind.
+    - `ui.pay.recurring_auth.toggle`
+    - `ui.pay.recurring_auth.blocked`: with `at` as `card_form`, `submit` or
+      `server`.
+  - **Patient page:**
+    - `ui.patient.billing_auth.view`: with counts.
+    - `ui.patient.billing_auth.open`
+
 ## Failed charges & notifications
 
 - `recordFailedCharge()` (`failed-charge.ts`) persists declines as

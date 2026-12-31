@@ -71,6 +71,7 @@ export type AppEvent =
   | "ui.admin_flow_settings.preview"
   | "ui.admin_flow_settings.error"
   | "ui.customer_texts.open"
+  | "ui.patient.billing_auth.open"
   | "ui.add_card.open"
   | "ui.add_card.close"
   | "ui.add_card.error"

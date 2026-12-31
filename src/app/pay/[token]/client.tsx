@@ -10,6 +10,17 @@ import {
 } from "@/lib/master-link";
 import { trackPublic, type MasterToggle, type PayFailReason, type PayMode } from "@/components/public/track";
 import { ACCOUNT_DISCLOSURE_BODY, ACCOUNT_DISCLOSURE_VERSION, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
+import {
+  hasLaterCharges,
+  masterLaterCharges,
+  planKind,
+  RECURRING_AUTH_VERSION,
+  recurringAuthDigest,
+  recurringAuthText,
+  type MasterChoice,
+  type RecurringPlanKind,
+} from "@/lib/recurring-auth";
+import { RecurringAuthBox, RecurringAuthGate } from "@/components/public/recurring-auth-box";
 
 /**
  * Public payment-link page client.
@@ -81,6 +92,69 @@ function defaultSubDateStr(): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Today in UTC, "YYYY-MM-DD" (the day the server counts from). */
+const todayUtc = () => new Date().toISOString().slice(0, 10);
+
+type MasterState = {
+  downPayment: string;
+  splitDown: boolean;
+  firstAmount: string;
+  secondDate: string;
+  scheduleFirst: boolean;
+  firstDate: string;
+  firstCareCredit: boolean;
+  secondCareCredit: boolean;
+  enableSub: boolean;
+  subCents: MasterSubscriptionCents;
+  subDate: string;
+};
+
+/**
+ * The master link's choices as the route takes them, or what's wrong with
+ * them. The same payload builds the recurring-billing box and is submitted.
+ */
+function masterPayloadFrom(m: MasterState): { ok: true; payload: MasterChoice & { subscriptionCents?: MasterSubscriptionCents } } | { ok: false; message: string } {
+  // Down payment may be $0 (blank counts as 0) as long as a
+  // subscription is enabled — e.g. start a subscription with no
+  // money down. Any positive amount must still clear the $0.50 floor.
+  const downCents = m.downPayment.trim() === "" ? 0 : toCents(m.downPayment) ?? -1;
+  if (downCents < 0 || (downCents > 0 && downCents < 50)) return { ok: false, message: "Down payment must be $0 or at least $0.50." };
+  if (downCents === 0 && !m.enableSub) return { ok: false, message: "Enter a down payment or turn on a subscription." };
+  const useSplit = m.splitDown && downCents > 0;
+  const firstCC = downCents > 0 && m.firstCareCredit;
+  const secondCC = useSplit && m.secondCareCredit;
+  let firstCents: number | undefined;
+  if (useSplit) {
+    if (downCents < 100) return { ok: false, message: "A split down payment must be at least $1.00 total." };
+    // Amount due today: defaults to half if left blank.
+    firstCents = m.firstAmount.trim() === "" ? Math.floor(downCents / 2) : toCents(m.firstAmount) ?? -1;
+    if (firstCents < 50 || downCents - firstCents < 50) {
+      return { ok: false, message: "Each payment must be at least $0.50, and the first payment must be less than the total." };
+    }
+    // A second-payment date is only needed if it's actually charged (not care credit).
+    if (!secondCC && !m.secondDate) return { ok: false, message: "Please choose a date for the second payment." };
+  }
+  // Optionally defer the first/down payment to a chosen date — not
+  // applicable when the first payment is care credit (never charged).
+  const deferFirst = m.scheduleFirst && downCents > 0 && !firstCC;
+  if (deferFirst && !m.firstDate) return { ok: false, message: "Please choose a date for the first payment." };
+  return {
+    ok: true,
+    payload: {
+      downPaymentCents: downCents,
+      split: useSplit,
+      firstPaymentCents: useSplit ? firstCents : undefined,
+      firstPaymentDate: deferFirst ? m.firstDate : undefined,
+      secondPaymentDate: useSplit && !secondCC ? m.secondDate : undefined,
+      firstIsCareCredit: firstCC,
+      secondIsCareCredit: secondCC,
+      subscription: m.enableSub,
+      subscriptionDate: m.enableSub ? m.subDate : undefined,
+      subscriptionCents: m.enableSub ? m.subCents : undefined,
+    },
+  };
+}
+
 function fmtMoney(cents: number): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -95,6 +169,8 @@ export function PayClient({
   clinicId,
   implementor,
   implementorOptions = [],
+  clinicName = null,
+  recurringAuth = null,
 }: {
   token: string;
   /** The checkout session's id, for telemetry only (the token stays private). */
@@ -103,6 +179,10 @@ export function PayClient({
   clinicId?: string;
   implementor?: string;
   implementorOptions?: string[];
+  /** The clinic the page is branded for (the master link's recurring-billing box names it). */
+  clinicName?: string | null;
+  /** A fixed link's recurring-billing box, built by the page from what the route will save; none for one-time links. */
+  recurringAuth?: { text: string; plan: RecurringPlanKind } | null;
 }) {
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -140,8 +220,24 @@ export function PayClient({
   const implementorRef = useRef(selectedImplementor);
   implementorRef.current = selectedImplementor;
 
-  const masterRef = useRef({ downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subCents, subDate });
+  const masterRef = useRef<MasterState>({ downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subCents, subDate });
   masterRef.current = { downPayment, splitDown, firstAmount, secondDate, scheduleFirst, firstDate, firstCareCredit, secondCareCredit, enableSub, subCents, subDate };
+
+  // The recurring-billing box: a fixed link's comes from the page; the master
+  // link's follows the payer's choices (and unticks when they change).
+  const masterBuilt = isMaster ? masterPayloadFrom(masterRef.current) : null;
+  const masterTerms = masterBuilt?.ok ? masterLaterCharges(masterBuilt.payload, todayUtc()) : null;
+  const auth = isMaster
+    ? masterTerms && hasLaterCharges(masterTerms)
+      ? { text: recurringAuthText(masterTerms, { clinicName }), plan: planKind(masterTerms) }
+      : null
+    : recurringAuth;
+  const [authChecked, setAuthChecked] = useState(false);
+  const authRef = useRef({ text: auth?.text ?? null, checked: authChecked });
+  authRef.current = { text: auth?.text ?? null, checked: authChecked };
+  useEffect(() => {
+    setAuthChecked(false);
+  }, [auth?.text]);
 
   // A failed step: show the message and record why (a code, never the text,
   // which can carry what the payer typed).
@@ -227,88 +323,39 @@ export function PayClient({
           }
 
           // Master link: validate the payer's configuration before submitting.
-          let masterPayload:
-            | {
-                downPaymentCents: number;
-                split: boolean;
-                firstPaymentCents?: number;
-                firstPaymentDate?: string;
-                secondPaymentDate?: string;
-                firstIsCareCredit?: boolean;
-                secondIsCareCredit?: boolean;
-                subscription: boolean;
-                subscriptionDate?: string;
-                subscriptionCents?: MasterSubscriptionCents;
-              }
-            | undefined;
+          let masterPayload: (MasterChoice & { subscriptionCents?: MasterSubscriptionCents }) | undefined;
           if (isMaster) {
-            const m = masterRef.current;
-            // Down payment may be $0 (blank counts as 0) as long as a
-            // subscription is enabled — e.g. start a subscription with no
-            // money down. Any positive amount must still clear the $0.50 floor.
-            const downCents =
-              m.downPayment.trim() === "" ? 0 : toCents(m.downPayment) ?? -1;
-            if (downCents < 0 || (downCents > 0 && downCents < 50)) {
-              fail("invalid_plan", "Down payment must be $0 or at least $0.50.");
+            const built = masterPayloadFrom(masterRef.current);
+            if (!built.ok) {
+              fail("invalid_plan", built.message);
               p.submitted = false;
               return;
             }
-            if (downCents === 0 && !m.enableSub) {
-              fail("invalid_plan", "Enter a down payment or turn on a subscription.");
+            masterPayload = built.payload;
+          }
+
+          // The recurring-billing box, for exactly what's submitted.
+          let recurringAuthClaim: { version: string; digest: string } | undefined;
+          const laterText = isMaster
+            ? (() => {
+                const terms = masterLaterCharges(masterPayload!, todayUtc());
+                return hasLaterCharges(terms) ? recurringAuthText(terms, { clinicName }) : null;
+              })()
+            : recurringAuth?.text ?? null;
+          if (laterText) {
+            if (!authRef.current.checked || authRef.current.text !== laterText) {
+              trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "submit" });
+              fail("recurring_auth", "Tick the box agreeing to the later payments, then submit your card again.");
               p.submitted = false;
               return;
             }
-            const useSplit = m.splitDown && downCents > 0;
-            const firstCC = downCents > 0 && m.firstCareCredit;
-            const secondCC = useSplit && m.secondCareCredit;
-            let firstCents: number | undefined;
-            if (useSplit) {
-              if (downCents < 100) {
-                fail("invalid_plan", "A split down payment must be at least $1.00 total.");
-                p.submitted = false;
-                return;
-              }
-              // Amount due today: defaults to half if left blank.
-              firstCents =
-                m.firstAmount.trim() === ""
-                  ? Math.floor(downCents / 2)
-                  : toCents(m.firstAmount) ?? -1;
-              if (firstCents < 50 || downCents - firstCents < 50) {
-                fail(
-                  "invalid_plan",
-                  "Each payment must be at least $0.50, and the first payment must be less than the total.",
-                );
-                p.submitted = false;
-                return;
-              }
-              // A second-payment date is only needed if it's actually charged
-              // (not care credit).
-              if (!secondCC && !m.secondDate) {
-                fail("invalid_plan", "Please choose a date for the second payment.");
-                p.submitted = false;
-                return;
-              }
-            }
-            // Optionally defer the first/down payment to a chosen date — not
-            // applicable when the first payment is care credit (never charged).
-            const deferFirst = m.scheduleFirst && downCents > 0 && !firstCC;
-            if (deferFirst && !m.firstDate) {
-              fail("invalid_plan", "Please choose a date for the first payment.");
+            try {
+              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(laterText) };
+            } catch (e) {
+              fail("recurring_auth", e instanceof Error ? e.message : "Couldn't confirm the payment terms.");
               p.submitted = false;
               return;
             }
-            masterPayload = {
-              downPaymentCents: downCents,
-              split: useSplit,
-              firstPaymentCents: useSplit ? firstCents : undefined,
-              firstPaymentDate: deferFirst ? m.firstDate : undefined,
-              secondPaymentDate: useSplit && !secondCC ? m.secondDate : undefined,
-              firstIsCareCredit: firstCC,
-              secondIsCareCredit: secondCC,
-              subscription: m.enableSub,
-              subscriptionDate: m.enableSub ? m.subDate : undefined,
-              subscriptionCents: m.enableSub ? m.subCents : undefined,
-            };
           }
 
           setStatus("submitting");
@@ -331,6 +378,7 @@ export function PayClient({
                 clinicId: clinicId || undefined,
                 implementor: implementorRef.current || implementor || undefined,
                 master: masterPayload,
+                ...(recurringAuthClaim ? { recurringAuth: recurringAuthClaim } : {}),
                 ...(accountTexts && phone ? { accountTexts: true, accountDisclosureVersion: ACCOUNT_DISCLOSURE_VERSION } : {}),
               }),
             });
@@ -340,7 +388,15 @@ export function PayClient({
               ok?: boolean;
               error?: string;
               charged?: boolean;
+              code?: string;
             };
+            if (body.code === "recurring_auth") {
+              // Refused before anything was saved or charged.
+              trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "server" });
+              fail("recurring_auth", body.error || "Please review the payment terms and try again.", submit.status);
+              p.submitted = false;
+              return;
+            }
             if (!submit.ok || !body.ok) {
               fail(body.charged ? "incomplete" : "server", body.error || "Payment failed. Please try again.", submit.status);
               p.submitted = false;
@@ -836,6 +892,18 @@ export function PayClient({
         )}
       </div>
 
+      {auth && (
+        <RecurringAuthBox
+          text={auth.text}
+          plan={auth.plan}
+          sessionId={sessionId}
+          mode={mode}
+          checked={authChecked}
+          disabled={fieldsDisabled}
+          onChange={setAuthChecked}
+        />
+      )}
+
       <div className="border-t border-slate-200 pt-4">
         <label className="label">Card details</label>
 
@@ -862,7 +930,9 @@ export function PayClient({
               : "hidden"
           }
         >
-          <div ref={mountRef} style={{ marginTop: -130 }} />
+          <RecurringAuthGate locked={!!auth && !authChecked} sessionId={sessionId} mode={mode}>
+            <div ref={mountRef} style={{ marginTop: -130 }} />
+          </RecurringAuthGate>
         </div>
 
         {status === "submitting" && (

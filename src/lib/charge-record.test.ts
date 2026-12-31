@@ -7,6 +7,7 @@ import { isolatePrisma } from "./test-helpers/prisma";
 import { recordProcessorCharge } from "./charge-record";
 import { calcFee } from "./fees";
 import { POST as payLink } from "../app/api/public/payment-link/[token]/route";
+import { masterLaterCharges, RECURRING_AUTH_VERSION, recurringAuthDigest, recurringAuthText, type MasterChoice } from "./recurring-auth";
 
 const uniqueViolation = (field = "fortisTransactionId") =>
   new Prisma.PrismaClientKnownRequestError(
@@ -122,8 +123,15 @@ const checkoutWith = (master: Record<string, unknown> | undefined, extra: Record
     }),
     { params: Promise.resolve({ token: "tok" }) },
   );
-const checkout = () =>
-  checkoutWith({ downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY });
+// The recurring-billing box the page would send for this plan (src/lib/recurring-auth).
+const masterAuth = async (master: MasterChoice) => ({
+  version: RECURRING_AUTH_VERSION,
+  digest: await recurringAuthDigest(recurringAuthText(masterLaterCharges(master, new Date().toISOString().slice(0, 10)), { clinicName: "Frisco" })),
+});
+const checkout = async () => {
+  const master = { downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY };
+  return checkoutWith(master, { recurringAuth: await masterAuth(master) });
+};
 
 test("checkout reads the card back from Fortis, charges the down payment, and saves the subscription for RevOS to bill", async () => {
   const charge = mockCheckoutUpToCharge();
@@ -312,9 +320,8 @@ test("a master link subscription bills the amount the payer picked: $350 plus th
   const subCreate = mockSubscriptionStart();
   const audit = mock.method(prisma.auditLog, "create", async () => ({}));
 
-  const res = await checkoutWith({
-    downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY, subscriptionCents: 35000,
-  });
+  const master = { downPaymentCents: 150000, split: false, subscription: true, subscriptionDate: NEAR_DAY, subscriptionCents: 35000 };
+  const res = await checkoutWith(master, { recurringAuth: await masterAuth(master) });
 
   assert.equal(res.status, 200);
   assert.equal(subCreate.mock.calls[0].arguments[0]?.data.amountCents, calcFee(35000).totalCents);
@@ -326,7 +333,8 @@ test("with no choice sent (a page loaded before the $350 option) it stays $250",
   const charge = mockCheckoutUpToCharge();
   const subCreate = mockSubscriptionStart();
 
-  const res = await checkoutWith({ downPaymentCents: 0, split: false, subscription: true, subscriptionDate: NEAR_DAY });
+  const master = { downPaymentCents: 0, split: false, subscription: true, subscriptionDate: NEAR_DAY };
+  const res = await checkoutWith(master, { recurringAuth: await masterAuth(master) });
 
   assert.equal(res.status, 200);
   assert.equal(subCreate.mock.calls[0].arguments[0]?.data.amountCents, calcFee(25000).totalCents);

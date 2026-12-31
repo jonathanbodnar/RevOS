@@ -104,6 +104,8 @@ const ACTIONS = [
   "ui.admin_flow_settings.error",
   // Patient profile → the Texts card opened.
   "ui.customer_texts.open",
+  // Patient profile → a billing authorization's wording opened (the card's view is ui.patient.billing_auth.view).
+  "ui.patient.billing_auth.open",
   // Patient profile → "+ Add card" opened / closed without saving, and errors
   // shown in it; a saved card is logged by its route as payment_method.create.
   "ui.add_card.open",
