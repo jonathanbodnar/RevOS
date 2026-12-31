@@ -185,3 +185,19 @@ test("resuming a payment plan moves its unpaid installments together, keeping th
   assert.deepEqual(items.map((i) => i.date), ["2026-12-01", "2027-01-10", "2027-02-10"]);
   assert.equal(plan().heldAt, null);
 });
+
+test("unblock clears every row of the card the block would carry to: same last 4 and type, any expiry, removed too", async () => {
+  for (const c of db.tables.paymentMethod) c.sourceType = "cc";
+  db.tables.paymentMethod.push({ id: "pm-1-old", customerId: "cust-1", lastDigits: "4242", sourceType: "cc", expMonth: "09", expYear: "25", isActive: false, blockedAt: new Date("2026-12-01T00:00:00Z"), fortisAccountVaultId: null });
+  await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
+  await unblockCard("pm-1", lisa);
+  assert.deepEqual(["pm-1", "pm-1b", "pm-1-old"].map((id) => card(id).blockedAt), [null, null, null]);
+  assert.notEqual(card("pm-2").blockedAt, undefined);
+});
+
+test("when a block moves the default, it goes to the newest card linked to Fortis; with none, there's no default", async () => {
+  card("pm-1").isDefault = true;
+  card("pm-2").fortisAccountVaultId = null;
+  await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
+  assert.deepEqual(db.tables.paymentMethod.filter((c) => c.isDefault).map((c) => c.id), []);
+});

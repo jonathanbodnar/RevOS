@@ -77,7 +77,7 @@ const LINE_SELECT = {
   implementorFeeCents: true,
   netCents: true,
   occurredOn: true,
-  run: { select: { clinicId: true, status: true } },
+  run: { select: { clinicId: true, status: true, periodStart: true, periodEnd: true } },
 } as const;
 type SavedLine = Prisma.PayoutLineGetPayload<{ select: typeof LINE_SELECT }>;
 
@@ -267,19 +267,31 @@ export async function computeRunLines(
   }
 
   // Chargebacks, counted like refunds: on the run that pays the sale, or
-  // (paid already) the next run of the clinic whose run paid it. One line per
-  // change, keyed by it, so a change another run took (a later run, when
-  // this one was reopened) is never taken again.
+  // (paid already) the next run of the clinic whose run paid it. Each run
+  // reconciles: what the history takes as of its last day less what earlier
+  // runs took (rules.ts chargebackLines). A run reopened after a later run
+  // took chargeback lines for the charge keeps its own as they were (as the
+  // refund "Reopened" branch does), so it never absorbs the later run's.
+  const periodFrom = periodBounds(first, first).from;
   for (const ch of byId.values()) {
     const t = chargebacks.get(ch.id);
     if (!t) continue;
-    const { others: elsewhere } = linesOf.get(ch.id) ?? { mine: [], others: [] };
+    const { mine: here, others: elsewhere } = linesOf.get(ch.id) ?? { mine: [], others: [] };
     const paidBy = elsewhere.find(isSale);
     if (paidBy) {
       if (elsewhere.some((l) => l.run.status === "draft") || paidBy.run.clinicId !== clinicId) continue;
     } else if (!candidates.has(ch.id)) continue;
-    for (const line of chargebackLines(ch, cfg, t, steps.get(ch.id) ?? [], to)) {
-      if (!takenKeys.has(line.lineKey)) lines.push(line);
+    const cbLines = elsewhere.filter((l) => l.kind === "chargeback");
+    const later = cbLines.filter((l) => dayOf(l.run.periodStart) > last);
+    if (later.length && !opts.split) {
+      for (const own of here.filter((l) => l.kind === "chargeback")) lines.push(keptChargeback(own, ch.customerId));
+      continue;
+    }
+    const earlier = cbLines.filter((l) => dayOf(l.run.periodEnd) < first);
+    let seq = cbLines.length + 1;
+    while (takenKeys.has(`chargeback:${ch.id}:fix:${seq}`)) seq++;
+    for (const line of chargebackLines(ch, cfg, t, steps.get(ch.id) ?? [], to, { booked: sumAmounts(earlier), seq, ...(opts.split ? { split: { from: periodFrom } } : {}) })) {
+      lines.push(line);
     }
   }
 
@@ -341,6 +353,35 @@ export async function computeRunLines(
   }
   lines.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
   return lines;
+}
+
+/**
+ * A reopened run's own chargeback line, as it was. The commission it gave
+ * back isn't kept: the commission is worked out again for the run (so it's
+ * never given back twice).
+ */
+function keptChargeback(l: SavedLine, customerId: string): PayoutLineDraft {
+  return {
+    lineKey: l.lineKey,
+    kind: "chargeback",
+    chargeId: l.chargeId,
+    outsidePaymentId: null,
+    careCreditId: null,
+    automationsPeriodId: null,
+    customerId,
+    implementorId: null,
+    occurredOn: l.occurredOn,
+    method: "revos",
+    grossCents: l.grossCents,
+    baseCents: l.baseCents,
+    clinicShareCents: l.clinicShareCents,
+    revosShareCents: l.revosShareCents,
+    implementorFeeCents: 0,
+    collectedByClinicCents: 0,
+    deductionCents: 0,
+    netCents: l.clinicShareCents,
+    refundedCentsSnapshot: 0,
+  };
 }
 
 const toRow = (runId: string, l: PayoutLineDraft): Prisma.PayoutLineCreateManyInput => ({ runId, ...l });

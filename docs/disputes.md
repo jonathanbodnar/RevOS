@@ -109,7 +109,9 @@ line saying how many. `Dispute.billingAction` records what each case did:
 ## Lost chargebacks count like refunds (`chargeback-math.ts`)
 
 From the Dispute rows and each case's status history (the status it had when
-first seen, from `dispute.received`, and each `dispute.status_changed`),
+first seen, from `dispute.received`, and each `dispute.status_changed`; the
+sync writes a status change and its audit row in one transaction, and a
+status on the row with no audit row still counts from `statusChangedAt`),
 never from the charge:
 
 - the money goes out on the day a case arrived (Fortis's received day, a
@@ -119,16 +121,23 @@ never from the charge:
   goes out again;
 - a later case on the same sale (a second chargeback, a pre-arbitration)
   takes it out again from its received day; only the latest case moves it;
-- a case the first import kept already reversed nets to nothing, and one
-  never reversed (`CLOSED` alone) stays charged back;
+- a case already reversed when RevOS first saw it (on the first import or
+  later) books nothing, and one never reversed (`CLOSED` alone) stays
+  charged back;
 - a charge both refunded and charged back loses the larger of the two at
   each point in time, never both.
 
-Payout runs take the clinic's share back on a **Chargeback** line per change
-(`chargeback:<case>:out:<n>` / `:back:<n>`, and `chargeback:<charge>:refund:<n>`
-for a refund made while it was out), on the run that pays the sale, or the
-next run of the clinic whose run paid it. Each change is taken once, so a run
-reopened after a later run gave the share back keeps its own line. A sale
+Payout runs **reconcile**: a run's **Chargeback** line for a charge is what
+the history takes as of the run's last day (net of refunds) less what the
+charge's chargeback lines on earlier runs took, on the run that pays the sale
+or the next run of the clinic whose run paid it. So a change recorded late (a
+refund dated in a period already paid, a case listed after a reversal was
+paid back) is corrected on the next run. Lines are keyed
+`chargeback:<charge>:fix:<n>` (the n-th for the charge), the same on every
+rerun; a run reopened after a later run took a line for the charge keeps its
+own as it was. The clinic ledger shows the same total with each change on its
+own day (`chargeback:<case>:out|back:<n>`,
+`chargeback:<charge>:refund:<audit row>`). A sale
 fully charged back gives the commission back the way a full refund does: the
 clinic nets $0 and payroll doesn't pay it. Reports show a separate
 **Chargebacks** figure and the clinic balances (Reports and Admin → Payouts)

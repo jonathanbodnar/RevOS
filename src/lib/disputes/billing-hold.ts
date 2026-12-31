@@ -181,7 +181,8 @@ export async function applyDisputeBilling(disputeId: string, opts: { historic: b
 
 /**
  * Block card rows for a dispute. A blocked card is no longer anyone's
- * default: the patient's newest active card that isn't blocked becomes it.
+ * default: the patient's newest active card that isn't blocked and is
+ * linked to Fortis becomes it (none: no default).
  */
 async function blockCards(ids: string[], disputeId: string, now: Date): Promise<string[]> {
   const out: string[] = [];
@@ -193,7 +194,8 @@ async function blockCards(ids: string[], disputeId: string, now: Date): Promise<
   const rows = await prisma.paymentMethod.findMany({ where: { id: { in: ids } }, select: { id: true, customerId: true, isDefault: true } });
   for (const customerId of new Set(rows.filter((r) => r.isDefault).map((r) => r.customerId))) {
     await prisma.paymentMethod.updateMany({ where: { customerId, isDefault: true, blockedAt: { not: null } }, data: { isDefault: false } });
-    const next = await prisma.paymentMethod.findFirst({ where: { customerId, isActive: true, blockedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    // The newest card RevOS can charge (no dispute, linked to Fortis); none: no default.
+    const next = await prisma.paymentMethod.findFirst({ where: { customerId, isActive: true, blockedAt: null, fortisAccountVaultId: { not: null } }, orderBy: { createdAt: "desc" }, select: { id: true } });
     if (next) await prisma.paymentMethod.updateMany({ where: { id: next.id }, data: { isDefault: true } });
   }
   return out;
@@ -294,13 +296,20 @@ export async function resumePlan(input: { kind: "subscription" | "schedule"; id:
 
 /**
  * Unblock a disputed card (super admin only): RevOS may charge it again, and
- * its duplicate rows with it. Its held plans stay held until resumed.
+ * every row of it (same patient, last 4 and type, any expiry, active or
+ * removed), so a re-entered copy isn't blocked again. Its held plans stay
+ * held until resumed.
  */
 export async function unblockCard(paymentMethodId: string, actor: { id: string; role: string }) {
-  const card = await prisma.paymentMethod.findUnique({ where: { id: paymentMethodId }, select: { id: true, customerId: true, lastDigits: true, blockedAt: true, blockedDisputeId: true, customer: { select: { clinicId: true } } } });
+  const card = await prisma.paymentMethod.findUnique({ where: { id: paymentMethodId }, select: { id: true, customerId: true, lastDigits: true, sourceType: true, blockedAt: true, blockedDisputeId: true, customer: { select: { clinicId: true } } } });
   if (!card) throw new HoldError("That card wasn't found.", 404);
   if (!card.blockedAt) throw new HoldError("That card isn't blocked.", 409);
-  const rows = await sameCardRows(card.customerId, { id: card.id, last4: card.lastDigits });
+  // The same rule that carries a block onto a re-entered card (payment-method-dedupe.ts):
+  // this patient's rows with the same last 4 and type, any expiry, active or removed.
+  const rows = card.lastDigits
+    ? await prisma.paymentMethod.findMany({ where: { customerId: card.customerId, lastDigits: card.lastDigits, sourceType: card.sourceType }, select: { id: true } })
+    : [{ id: card.id }];
+  if (!rows.some((r) => r.id === card.id)) rows.push({ id: card.id });
   await prisma.paymentMethod.updateMany({ where: { id: { in: rows.map((r) => r.id) }, blockedAt: { not: null } }, data: { blockedAt: null, blockedReason: null, blockedDisputeId: null } });
   await logAudit({
     actorId: actor.id,

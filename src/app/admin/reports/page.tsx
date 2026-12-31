@@ -16,6 +16,7 @@ import {
   isOutsideMethod,
   METHOD_LABEL,
   outsideLine,
+  chargeGoneAsOf,
   refundedBefore,
   RENEWAL_RE,
   type RefundStep,
@@ -407,7 +408,9 @@ export default async function ReportsPage({
   // Chargebacks count like refunds (docs/disputes.md): the money a charge no
   // longer has at the period's end is the larger of refunded and charged back.
   const cbTimelines = await chargebackTimelines(customers.flatMap((c) => c.charges));
-  const chargedBackAsOfEnd = (ch: { id: string }) => chargedBackBefore(cbTimelines.get(ch.id), periodEndX ?? new Date(8.64e15));
+  // What a charge no longer has at the period's end, the way payouts count it (rules.ts chargeGoneAsOf).
+  const goneAsOfEnd = (ch: { id: string; refundedCents: number }) =>
+    periodEndX ? chargeGoneAsOf(refundSteps.get(ch.id) ?? [], cbTimelines.get(ch.id), periodEndX) : effectiveRefunded(ch.refundedCents, chargedBackBefore(cbTimelines.get(ch.id), new Date(8.64e15)));
   // A chargeback comes out of the clinic's share only where a payout run takes
   // it back (not on a charge from before the clinic's runs start, which the
   // workbook paid): there RevOS absorbs it, as payouts do (docs/payouts.md).
@@ -501,7 +504,7 @@ export default async function ReportsPage({
       // made later counts in its own month (below), so a closed month's
       // numbers don't change after the fact.
       const refundedCents = refundedAsOfEnd(ch);
-      const goneCents = effectiveRefunded(refundedCents, chargedBackAsOfEnd(ch));
+      const goneCents = goneAsOfEnd(ch);
       t.chargebacks += goneCents - refundedCents;
       const netAmountCents = netChargeAmountCents(ch.amountCents, goneCents);
       const clinicGone = clinicTakesChargeback(clinicAt(moves.get(cust.id), ch.createdAt, ch.clinicId ?? cust.clinicId), ch) ? goneCents : refundedCents;
@@ -721,8 +724,8 @@ export default async function ReportsPage({
       const s: RefundStep[] = steps.get(ch.id) ?? [];
       const refundedThen = refundedBefore(s, period.start);
       const refundedNow = periodEndX ? refundedBefore(s, periodEndX) : ch.refundedCents;
-      const before = effectiveRefunded(refundedThen, chargedBackBefore(cbs.get(ch.id), period.start));
-      const after = effectiveRefunded(refundedNow, chargedBackBefore(cbs.get(ch.id), endX));
+      const before = chargeGoneAsOf(s, cbs.get(ch.id), period.start);
+      const after = periodEndX ? chargeGoneAsOf(s, cbs.get(ch.id), endX) : effectiveRefunded(refundedNow, chargedBackBefore(cbs.get(ch.id), endX));
       if (after === before && refundedNow === refundedThen) continue;
       const at = clinicAt(moves.get(ch.customerId), ch.createdAt, ch.clinicId ?? ch.customer.clinicId);
       const cfg = (at && clinicCfg.get(at)) || { revosDownPaymentSharePct: 50, implementorFeeCents: 14000, revosRecurringShareCents: 7500 };

@@ -136,21 +136,23 @@ and the billing department.
   when no sale money is left (a full refund of a $1,500 sale takes back the
   $610).
 - **Chargebacks** count like refunds (JB, Dec 2026; `docs/disputes.md`,
-  `src/lib/disputes/chargeback-math.ts`, `rules.ts` `chargebackLines`). From
-  the charge's cases and their status history, each change is its own
-  `chargeback` line: the share taken back when a case arrives
-  (`chargeback:<case>:out:<n>`), given back when it's reversed
-  (`:back:<n>`), and a refund made while it was out, which takes back less
-  on top (`chargeback:<charge>:refund:<n>`). The line goes on the run that
-  pays the sale, or the next run of the clinic whose run paid it, and each
-  key is taken once (a reopened run keeps its own lines; a later run's are
-  never taken again). A charge refunded and charged back loses the larger,
-  never both. A sale fully charged back gives the commission back, as a full
-  refund does: the take-back goes on the chargeback line, and payroll
-  doesn't pay it. On the statement, the invoice and the CSV a line reads
-  "Chargeback (case …)" or "Chargeback reversed (case …)". The clinic balance
-  has its own `chargebacksCents` bucket (Chargebacks columns on Admin →
-  Payouts and Reports, the earnings card, the clinic API).
+  `src/lib/disputes/chargeback-math.ts`, `rules.ts` `chargebackLines`). A
+  run's `chargeback` line for a charge reconciles: what the charge's
+  chargeback history takes as of the run's last day (on top of its refunds,
+  never both: `chargebackTargetAt`) less what its chargeback lines on earlier
+  runs took. It goes on the run that pays the sale, or the next run of the
+  clinic whose run paid it, keyed `chargeback:<charge>:fix:<n>` (stable on
+  reruns). A change recorded late is corrected by the next run; a run
+  reopened after a later run took a line for the charge keeps its own. The
+  clinic ledger shows the same total with each change on its own day. A sale
+  fully charged back gives the commission back, as a full refund does: the
+  take-back goes on the chargeback line, and payroll doesn't pay it. On the
+  statement, the invoice and the CSV a line reads "Chargeback (case …)" or
+  "Chargeback reversed (case …)". The clinic balance counts a chargeback
+  line's share under `chargebacksCents` (Chargebacks columns on Admin →
+  Payouts and Reports, the earnings card, the clinic API) and a commission
+  it gives back under fees. Reports read the same history
+  (`chargeGoneAsOf`), so they agree.
 - **Chargebacks on workbook-paid charges** (and anything else before the
   clinic's floor): no run takes them back, the same as refunds then, and the
   ledger doesn't show them. Reports match: the clinic's share isn't cut and

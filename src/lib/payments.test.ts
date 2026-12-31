@@ -17,7 +17,7 @@ const charge = (kind: "renewal" | "first" = "renewal") =>
 // No card here has a dispute (that's the last test).
 const noDisputes = () => {
   mock.method(payments, "vaultBlocked", async () => false);
-  mock.method(payments, "transactionCardBlocked", async () => false);
+  mock.method(payments, "transactionCardBlocked", async () => null);
   mock.method(payments, "refusedBlocked", async () => {});
 };
 beforeEach(() => {
@@ -164,10 +164,10 @@ test("a card with a dispute is never charged: refused before Fortis is called", 
 });
 
 test("capturing a hold on a card with a dispute is refused before Fortis is called, and recorded", async () => {
-  mock.method(payments, "transactionCardBlocked", async () => true);
+  mock.method(payments, "transactionCardBlocked", async () => "pm-hold");
   const refused = mock.method(payments, "refusedBlocked", async () => {});
   const complete = mock.method(fortis, "authComplete", async () => sale());
   await assert.rejects(payments.capture("11e95f8ec39de8fbdb0a4f1a", 100), (e: unknown) => e instanceof PaymentError && e.kind === "rejected" && /dispute with the bank/.test(e.message));
   assert.equal(complete.mock.callCount(), 0);
-  assert.equal(refused.mock.calls[0].arguments[0], "payments.capture");
+  assert.deepEqual(refused.mock.calls[0].arguments, ["payments.capture", { paymentMethodId: "pm-hold" }]);
 });

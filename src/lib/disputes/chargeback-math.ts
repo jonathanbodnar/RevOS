@@ -14,8 +14,8 @@
  *   - a later case on the same sale (a second chargeback, a pre-arbitration)
  *     takes it out again from its received day, and only the latest case's
  *     status moves the money;
- *   - a case the first import kept already reversed came back the day it
- *     arrived, so an old reversed case nets to nothing.
+ *   - a case already REVERSED when RevOS first saw it (on the first import
+ *     or later) came back the day it arrived, so it books nothing.
  * CLOSED alone doesn't say who won, so a case that was never reversed stays
  * charged back (docs/disputes.md).
  *
@@ -68,8 +68,10 @@ export function chargebackTimeline(cases: ChargebackCase[], chargeAmountCents: n
     events.push({ at: arrived, order: 0, seq: 0, c });
     const statuses = [...c.statuses].sort((a, b) => time(a.at) - time(b.at));
     statuses.forEach((s, i) => {
-      // What the first import found counts from the day the case arrived (a reversed one nets to nothing).
-      const at = i === 0 && c.firstImport ? arrived : Math.max(time(s.at), arrived);
+      // The status a case had when RevOS first saw it counts from the day it
+      // arrived: one already REVERSED then (by the first import or later)
+      // books nothing, never an out and a back.
+      const at = i === 0 ? arrived : Math.max(time(s.at), arrived);
       events.push({ at, order: 1, seq: i + 1, c, status: s.status.toUpperCase() });
     });
   }

@@ -397,19 +397,28 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
       continue;
     }
     const statusChanged = prev.status !== status;
-    await prisma.dispute.update({ where: { id: prev.id }, data: { ...fields, ...(statusChanged ? { statusChangedAt: now } : {}) } });
-    if (m) result.newlyMatched++;
     if (statusChanged) {
-      result.statusChanged++;
-      await logAudit({
-        actorRole: "SYSTEM",
-        clinicId: m?.clinicId ?? prev.clinicId,
-        action: "dispute.status_changed",
-        targetType: "Dispute",
-        targetId: prev.id,
-        metadata: { caseNumber: c.caseNumber, from: prev.status, to: status, cycle: c.cycle },
+      // The new status and its audit row together: the money's history is read
+      // from these rows (payouts/sources.ts), so one never lands without the other.
+      await prisma.$transaction(async (tx) => {
+        await tx.dispute.update({ where: { id: prev.id }, data: { ...fields, statusChangedAt: now } });
+        await tx.auditLog.create({
+          data: {
+            actorId: null,
+            actorRole: "SYSTEM",
+            clinicId: m?.clinicId ?? prev.clinicId,
+            action: "dispute.status_changed",
+            targetType: "Dispute",
+            targetId: prev.id,
+            metadata: JSON.stringify({ caseNumber: c.caseNumber, from: prev.status, to: status, cycle: c.cycle }),
+          },
+        });
       });
+      result.statusChanged++;
+    } else {
+      await prisma.dispute.update({ where: { id: prev.id }, data: fields });
     }
+    if (m) result.newlyMatched++;
   }
 
   // Billing, once per case, before its alert (billing-hold.ts): a new case

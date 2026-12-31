@@ -36,7 +36,7 @@ import {
   type ClinicShareConfig,
 } from "../reporting";
 import { addDays, dayInTz, zonedTimeToUtc, type Day } from "../call-center/time";
-import { effectiveRefunded, type ChargebackTimeline } from "../disputes/chargeback-math";
+import { chargedBackBefore, effectiveRefunded, type ChargebackTimeline } from "../disputes/chargeback-math";
 
 /** Payout periods are Central calendar days (RevOS bills at 8 PM Central). */
 export const PAYOUT_TZ = "America/Chicago";
@@ -240,51 +240,71 @@ export function chargebackAmounts(ch: ChargeIn, cfg: ClinicShareConfig, refunded
   };
 }
 
+/** What a charge's chargebacks take as of `at`, on top of its refunds (never both): the history's state then. */
+export function chargebackTargetAt(ch: ChargeIn, cfg: ClinicShareConfig, t: ChargebackTimeline | undefined, refunds: RefundStep[], at: Date): Amounts {
+  return t ? chargebackAmounts(ch, cfg, refundedBefore(refunds, at), chargedBackBefore(t, at)) : NO_AMOUNTS;
+}
+
+/** The money a charge no longer has as of `at`: refunded or charged back, the larger (Reports use it, so they match payouts). */
+export const chargeGoneAsOf = (refunds: RefundStep[], t: ChargebackTimeline | undefined, at: Date) => effectiveRefunded(refundedBefore(refunds, at), chargedBackBefore(t, at));
+
+const minus = (a: Amounts, b: Amounts) => ({
+  grossCents: a.grossCents - b.grossCents,
+  baseCents: a.baseCents - b.baseCents,
+  clinicShareCents: a.clinicShareCents - b.clinicShareCents,
+  revosShareCents: a.revosShareCents - b.revosShareCents,
+});
+
 /**
- * Chargeback lines for a charge, one per change before `to`: the money going
- * out to the bank or coming back (`chargeback:<case>:out:<n>` /
- * `:back:<n>`), and a refund made while it was out, which takes back less
- * on top (`chargeback:<charge>:refund:<n>`). Each line is what that change
- * moved, from the whole history in order, so it's the same on every rerun
- * and each change is paid once (callers skip keys another run holds). A line
- * dated on or after `to` is a later run's.
+ * Chargeback lines for a charge on a run ending `to`. They reconcile: what
+ * the chargeback history takes as of `to` (chargebackTargetAt, net of
+ * refunds) less what the charge's chargeback lines on earlier runs took
+ * (`booked`), so a change recorded late (a refund dated in a past period, a
+ * case listed after a reversal) is corrected on the next run. A run's line
+ * is keyed `chargeback:<charge>:fix:<seq>` (`seq`: the charge's chargeback
+ * lines on other runs, plus one), the same on every rerun.
+ *
+ * With `split` (the clinic ledger, never saved) the same total comes as a
+ * catch-up line for what changed before `split.from`, then one line per
+ * change on its own day (`chargeback:<case>:out|back:<n>`, or
+ * `chargeback:<charge>:refund:<audit row>` for a refund while it was out);
+ * changes at the same moment count as one (a case reversed at first sight
+ * shows nothing).
  */
-export function chargebackLines(ch: ChargeIn, cfg: ClinicShareConfig, t: ChargebackTimeline | undefined, refunds: RefundStep[], to: Date): PayoutLineDraft[] {
+export function chargebackLines(
+  ch: ChargeIn,
+  cfg: ClinicShareConfig,
+  t: ChargebackTimeline | undefined,
+  refunds: RefundStep[],
+  to: Date,
+  opts: { booked: Amounts; seq: number; split?: { from: Date } },
+): PayoutLineDraft[] {
   if (!t || !t.steps.length) return [];
-  type Ev = { at: number; key: string; refundTo?: number; out?: boolean };
-  const events: Ev[] = [
-    ...refunds.map((r, i): Ev => ({ at: r.at.getTime(), key: `chargeback:${ch.id}:refund:${i + 1}`, refundTo: r.to })),
-    ...t.steps.map((s): Ev => ({ at: s.at.getTime(), key: `chargeback:${s.key}`, out: s.out })),
-  ].sort((a, b) => a.at - b.at || (a.refundTo !== undefined ? 0 : 1) - (b.refundTo !== undefined ? 0 : 1));
+  const line = (d: ReturnType<typeof minus>, lineKey: string, occurredOn: Date) =>
+    Object.values(d).every((v) => v === 0)
+      ? null
+      : blank({ ...d, netCents: d.clinicShareCents, lineKey, kind: "chargeback", chargeId: ch.id, customerId: ch.customerId, occurredOn, method: "revos" });
+  const fixKey = `chargeback:${ch.id}:fix:${opts.seq}`;
+  const times = [...new Set([...t.steps.map((s) => s.at.getTime()), ...refunds.map((r) => r.at.getTime())])].filter((p) => p < to.getTime()).sort((a, b) => a - b);
+  const target = (at: number) => chargebackTargetAt(ch, cfg, t, refunds, new Date(at + 1));
+  if (!opts.split) {
+    const l = line(minus(chargebackTargetAt(ch, cfg, t, refunds, to), opts.booked), fixKey, new Date(times.length ? times[times.length - 1] : to.getTime() - 1));
+    return l ? [l] : [];
+  }
+  const from = opts.split.from.getTime();
   const out: PayoutLineDraft[] = [];
-  let refunded = 0;
-  let charged = false;
-  let before: Amounts = NO_AMOUNTS;
-  for (const e of events) {
-    if (e.refundTo !== undefined) refunded = e.refundTo;
-    else charged = !!e.out;
-    const after = chargebackAmounts(ch, cfg, refunded, charged ? t.cents : 0);
-    const d = {
-      grossCents: after.grossCents - before.grossCents,
-      baseCents: after.baseCents - before.baseCents,
-      clinicShareCents: after.clinicShareCents - before.clinicShareCents,
-      revosShareCents: after.revosShareCents - before.revosShareCents,
-    };
-    before = after;
-    if (e.at >= to.getTime()) break;
-    if (Object.values(d).every((v) => v === 0)) continue;
-    out.push(
-      blank({
-        ...d,
-        netCents: d.clinicShareCents,
-        lineKey: e.key,
-        kind: "chargeback",
-        chargeId: ch.id,
-        customerId: ch.customerId,
-        occurredOn: new Date(e.at),
-        method: "revos",
-      }),
-    );
+  const before = times.filter((p) => p < from);
+  let prev = before.length ? target(before[before.length - 1]) : NO_AMOUNTS;
+  const catchUp = line(minus(prev, opts.booked), fixKey, new Date(before.length ? before[before.length - 1] : from));
+  if (catchUp) out.push(catchUp);
+  for (const p of times.filter((x) => x >= from)) {
+    const now = target(p);
+    const step = [...t.steps].reverse().find((s) => s.at.getTime() === p);
+    const refund = refunds.find((r) => r.at.getTime() === p);
+    const key = step ? `chargeback:${step.key}` : `chargeback:${ch.id}:refund:${refund?.ref ?? p}`;
+    const l = line(minus(now, prev), key, new Date(p));
+    if (l) out.push(l);
+    prev = now;
   }
   return out;
 }
@@ -426,20 +446,21 @@ export function clinicAt(moves: ClinicMove[] | undefined, at: Date, current: str
 }
 
 /** A charge's refunds as steps (from → to cents refunded, when), oldest first. */
-export type RefundStep = { from: number; to: number; at: Date };
+/** `ref`: the audit row the refund came from, when one did (stable keys for lines about it). */
+export type RefundStep = { from: number; to: number; at: Date; ref?: string };
 
 /**
  * Refund steps from the audit rows (`charge.refund` from RevOS and
  * `charge.refunded.webhook` from the processor, each with the new total).
  * What no row explains is dated at the charge, the only date there is.
  */
-export function refundSteps(charge: { refundedCents: number; createdAt: Date }, logged: { at: Date; totalRefundedCents: number | null; refundedAmount: number | null }[]): RefundStep[] {
-  const parts: { cents: number; at: Date }[] = [];
+export function refundSteps(charge: { refundedCents: number; createdAt: Date }, logged: { at: Date; totalRefundedCents: number | null; refundedAmount: number | null; ref?: string }[]): RefundStep[] {
+  const parts: { cents: number; at: Date; ref?: string }[] = [];
   let prev = 0;
   for (const e of [...logged].sort((a, b) => a.at.getTime() - b.at.getTime())) {
     const total = Math.min(charge.refundedCents, e.totalRefundedCents ?? prev + (e.refundedAmount ?? 0));
     if (total > prev) {
-      parts.push({ cents: total - prev, at: e.at });
+      parts.push({ cents: total - prev, at: e.at, ...(e.ref ? { ref: e.ref } : {}) });
       prev = total;
     }
   }
@@ -447,7 +468,7 @@ export function refundSteps(charge: { refundedCents: number; createdAt: Date }, 
   const steps: RefundStep[] = [];
   let from = 0;
   for (const p of parts) {
-    steps.push({ from, to: from + p.cents, at: p.at });
+    steps.push({ from, to: from + p.cents, at: p.at, ...(p.ref ? { ref: p.ref } : {}) });
     from += p.cents;
   }
   return steps;
@@ -626,7 +647,9 @@ export function clinicBalance(
       continue;
     }
     if (l.kind === "chargeback") {
-      chargebacks += l.netCents;
+      // The share under Chargebacks; a commission given back with it under fees.
+      chargebacks += l.clinicShareCents;
+      fees += l.implementorFeeCents;
       continue;
     }
     if (l.method === "revos") collectedShare += l.clinicShareCents;
