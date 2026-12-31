@@ -19,7 +19,7 @@ export default async function DisputesPage({ searchParams }: { searchParams: Pro
   const filter: DisputeFilter = DISPUTE_FILTERS.includes(sp.show as DisputeFilter) ? (sp.show as DisputeFilter) : "all";
   const isSuper = session.user.originalRole === "SUPER_ADMIN";
   const [rows, lastSync, clinics, counts] = await Promise.all([
-    disputeRows(filter),
+    disputeRows(filter, { clinical: isSuper }),
     prisma.auditLog.findFirst({ where: { action: "disputes.sync" }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true } }),
     isSuper ? prisma.clinic.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     prisma.dispute.groupBy({ by: ["status"], _count: { _all: true } }),

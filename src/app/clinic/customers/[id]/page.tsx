@@ -49,6 +49,7 @@ import { usMobile } from "@/lib/phone";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { CustomerTexts } from "./customer-texts";
 import { patientDisputes } from "@/lib/disputes/queries";
+import { DisputesLink } from "./disputes-link";
 import { cycleLabel, disputeDay, disputeStatusLabel, isOpenDispute } from "@/lib/disputes/labels";
 
 /**
@@ -465,7 +466,7 @@ export default async function CustomerDetailPage({
             Fortis{canPerformSensitiveActions ? (
               <>
                 {" "}
-                (<Link href="/admin/disputes" className="underline">Admin → Disputes</Link>)
+                (<DisputesLink open={disputes.filter((d) => d.status === "OPEN").length} />)
               </>
             ) : null}
             .

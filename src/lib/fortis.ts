@@ -300,12 +300,19 @@ export const fortis = {
   /** Our transactions with these order numbers (at most 50 per call). */
   async findByOrderNumbers(orderNumbers: string[]): Promise<FortisTransaction[]> {
     if (!orderNumbers.length) return [];
-    const q = listQuery(1, 100, [
-      ["location_id", "=", fortisConfig().locationId],
-      ["order_number", "IN", orderNumbers.slice(0, 50).join(",")],
-    ]);
-    const r = await request<{ list?: FortisTransaction[]; data?: FortisTransaction[] }>("GET", `transactions?${q}`);
-    return r.list ?? r.data ?? [];
+    // Every page: a sale's refunds and voids can share its order number.
+    const out: FortisTransaction[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const q = listQuery(page, 100, [
+        ["location_id", "=", fortisConfig().locationId],
+        ["order_number", "IN", orderNumbers.slice(0, 50).join(",")],
+      ]);
+      const r = await request<{ list?: FortisTransaction[]; data?: FortisTransaction[] }>("GET", `transactions?${q}`);
+      const list = r.list ?? r.data ?? [];
+      out.push(...list);
+      if (list.length < 100) break;
+    }
+    return out;
   },
 
   /** Every transaction on one card token (sales, refunds, declines), oldest first. */

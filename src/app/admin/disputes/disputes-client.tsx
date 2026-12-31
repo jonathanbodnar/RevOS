@@ -148,7 +148,7 @@ function DisputeRowView({ r, canOpenPatient, clinics }: { r: DisputeRow; canOpen
         )}
       </td>
       <td className="text-xs text-slate-600">
-        {r.customer ? (
+        {r.customer && r.cancelRequests != null ? (
           <>
             <div>Last InBody: {day(r.lastInBodyOn)}</div>
             <div>

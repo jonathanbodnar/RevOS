@@ -94,7 +94,8 @@ export type AppEvent =
   | "ui.disputes.open_patient"
   | "ui.disputes.handle"
   | "ui.disputes.filter"
-  | "ui.disputes.error";
+  | "ui.disputes.error"
+  | "ui.patient.dispute_banner.open_disputes";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

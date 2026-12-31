@@ -166,6 +166,9 @@ export async function POST(
     // go through win-back or card requests twice for the same plan or sale;
     // where the kept patient already has one for the same thing, theirs
     // stays and the duplicate's stops.
+    // Card disputes (src/lib/disputes/) follow the patient, so the banner and
+    // the win-back skip hold for the kept patient straight away.
+    await tx.dispute.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
     await tx.smsMessage.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
     await tx.flowEvent.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });
     await tx.noShowFee.updateMany({ where: { customerId: source.id }, data: { customerId: primary.id } });

@@ -149,6 +149,7 @@ const ACTIONS = [
   "ui.disputes.handle",
   "ui.disputes.filter",
   "ui.disputes.error",
+  "ui.patient.dispute_banner.open_disputes",
 ] as const;
 
 const Body = z.object({

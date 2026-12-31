@@ -28,7 +28,10 @@ on its chargeback report. RevOS reads that report every 6 hours and keeps one
   which case it is, the implementor and whether we're still billing. The
   patient's name is included only with `FAILED_PAYMENT_WEBHOOK_INCLUDE_PII`,
   as for payment alerts, and their contact details and card never are. The
-  first import posts one summary instead of a post per old case.
+  first import posts one summary instead of a post per old case (a first
+  import that stopped part way and is run again within the hour still counts
+  as the first). Billing sees no InBody date or notes and cancel-request
+  counts on Admin → Disputes.
 
 ## How a case is matched
 
@@ -64,7 +67,7 @@ stopped with reason `disputed`, and no text is sent. These wait on a decision:
   and calls `GET /api/cron/disputes-sync` with `Authorization: Bearer
   $CRON_SECRET`. It reads Fortis only. It stops starting work after 50 s
   (`more: true`) and the workflow calls it again. Every run is safe to repeat.
-- **SQL:** `prisma/sql/2026-12-disputes.sql` adds one new table. Apply it
+- **SQL:** `prisma/sql/2026-12-disputes.sql` adds one new table. Apply it (production AND Dev; the patient page and the flows read it)
   before deploying.
 
 ## Records

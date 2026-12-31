@@ -1,11 +1,13 @@
 -- Disputes: card chargebacks Fortis reports, one row per case, matched to
 -- the RevOS charge (src/lib/disputes/fortis-sync.ts, docs/disputes.md).
--- Run once on each database BEFORE deploying. Additive only: one new table.
+-- Run on each database (production AND Dev) BEFORE deploying: the patient
+-- page and the flows cron read this table. Additive only: one new table.
+-- Safe to run again (IF NOT EXISTS; existing constraints are left alone).
 
 BEGIN;
 
 -- CreateTable
-CREATE TABLE "Dispute" (
+CREATE TABLE IF NOT EXISTS "Dispute" (
     "id" TEXT NOT NULL,
     "caseNumber" TEXT NOT NULL,
     "orderNumber" TEXT,
@@ -36,31 +38,40 @@ CREATE TABLE "Dispute" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Dispute_caseNumber_key" ON "Dispute"("caseNumber");
+CREATE UNIQUE INDEX IF NOT EXISTS "Dispute_caseNumber_key" ON "Dispute"("caseNumber");
 
 -- CreateIndex
-CREATE INDEX "Dispute_customerId_idx" ON "Dispute"("customerId");
+CREATE INDEX IF NOT EXISTS "Dispute_customerId_idx" ON "Dispute"("customerId");
 
 -- CreateIndex
-CREATE INDEX "Dispute_chargeId_idx" ON "Dispute"("chargeId");
+CREATE INDEX IF NOT EXISTS "Dispute_chargeId_idx" ON "Dispute"("chargeId");
 
 -- CreateIndex
-CREATE INDEX "Dispute_clinicId_idx" ON "Dispute"("clinicId");
+CREATE INDEX IF NOT EXISTS "Dispute_clinicId_idx" ON "Dispute"("clinicId");
 
 -- CreateIndex
-CREATE INDEX "Dispute_status_idx" ON "Dispute"("status");
+CREATE INDEX IF NOT EXISTS "Dispute_status_idx" ON "Dispute"("status");
 
 -- CreateIndex
-CREATE INDEX "Dispute_orderNumber_idx" ON "Dispute"("orderNumber");
+CREATE INDEX IF NOT EXISTS "Dispute_orderNumber_idx" ON "Dispute"("orderNumber");
 
 -- AddForeignKey
-ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_chargeId_fkey" FOREIGN KEY ("chargeId") REFERENCES "Charge"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_chargeId_fkey" FOREIGN KEY ("chargeId") REFERENCES "Charge"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_clinicId_fkey" FOREIGN KEY ("clinicId") REFERENCES "Clinic"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "Dispute" ADD CONSTRAINT "Dispute_clinicId_fkey" FOREIGN KEY ("clinicId") REFERENCES "Clinic"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 
 COMMIT;

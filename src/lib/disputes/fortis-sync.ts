@@ -17,8 +17,9 @@
  *     SLACK_ALERT_CHANNEL), once per case and status. Each post records
  *     whether Slack accepted it (`dispute.alert`); a refused post is tried
  *     again on the next run.
- * The first import (no Dispute rows yet) posts one summary instead of an
- * alert per old case.
+ * The first import posts one summary instead of an alert per old case (see
+ * `isFirstImport`). A case's number on its sale counts the stored cases too,
+ * and a field Fortis leaves out keeps what was stored.
  *
  * It only reads Fortis and never changes a charge, a plan or a payout:
  * holding billing on a disputed card and counting lost chargebacks are for
@@ -48,9 +49,11 @@ export type DisputeCase = {
   orderNumber: string | null;
   last4: string | null;
   cardBrand: string | null;
-  amountCents: number;
+  /** Null when Fortis left it out (a stored case keeps what it had). */
+  amountCents: number | null;
   reason: string | null;
-  status: string;
+  /** Upper case; null when Fortis left it out (a stored case keeps what it had). */
+  status: string | null;
   transactionOn: Date | null;
   receivedOn: Date | null;
   cycle: number;
@@ -91,21 +94,40 @@ export function toCases(rows: FortisChargeback[]): DisputeCase[] {
       orderNumber: text(r.order_number),
       last4: text(r.last_four_digits)?.slice(-4) ?? null,
       cardBrand: text(r.account_type),
-      amountCents: Math.round(Number(r.transaction_amount) || 0),
+      amountCents: r.transaction_amount == null || !Number.isFinite(Number(r.transaction_amount)) ? null : Math.round(Number(r.transaction_amount)),
       reason: text(r.reason),
-      status: (text(r.status) ?? "UNKNOWN").toUpperCase(),
+      status: text(r.status)?.toUpperCase() ?? null,
       transactionOn: day(r.transaction_date_ts),
       receivedOn: day(r.date_received_ts),
       cycle: 1,
     });
   }
-  const bySale = new Map<string, DisputeCase[]>();
-  for (const c of cases) if (c.orderNumber) bySale.set(c.orderNumber, [...(bySale.get(c.orderNumber) ?? []), c]);
+  return numberCycles(cases, []);
+}
+
+type StoredCase = { caseNumber: string; orderNumber: string | null; receivedOn: Date | null; cycle: number };
+const receivedTime = (d: Date | null) => d?.getTime() ?? Number.MAX_SAFE_INTEGER;
+
+/**
+ * Numbers the cases on each sale by when they arrived (then case number),
+ * counting the cases already stored for that sale too, so a pre-arbitration
+ * stays the 2nd case even once the report stops listing the 1st. A stored
+ * case's number never goes down.
+ */
+export function numberCycles(cases: DisputeCase[], stored: StoredCase[]): DisputeCase[] {
+  const storedCycle = new Map(stored.map((d) => [d.caseNumber, d.cycle]));
+  const bySale = new Map<string, StoredCase[]>();
+  const add = (c: StoredCase) => c.orderNumber && bySale.set(c.orderNumber, [...(bySale.get(c.orderNumber) ?? []), c]);
+  const inReport = new Set(cases.map((c) => c.caseNumber));
+  for (const c of cases) add(c);
+  for (const d of stored) if (!inReport.has(d.caseNumber)) add(d);
+  const place = new Map<string, number>();
   for (const group of bySale.values()) {
     group
-      .sort((a, b) => (a.receivedOn?.getTime() ?? 0) - (b.receivedOn?.getTime() ?? 0) || a.caseNumber.localeCompare(b.caseNumber))
-      .forEach((c, i) => (c.cycle = i + 1));
+      .sort((a, b) => receivedTime(a.receivedOn) - receivedTime(b.receivedOn) || a.caseNumber.localeCompare(b.caseNumber))
+      .forEach((c, i) => place.set(c.caseNumber, i + 1));
   }
+  for (const c of cases) c.cycle = Math.max(place.get(c.caseNumber) ?? 1, storedCycle.get(c.caseNumber) ?? 1);
   return cases;
 }
 
@@ -156,20 +178,20 @@ export async function findCharges(cases: DisputeCase[]): Promise<Map<string, Mat
     }
     if (charges.length > 1) continue; // Two charges claim one sale: a person decides.
     // 2. The card, the exact amount and the day, when exactly one charge fits.
-    if (!c.last4 || !c.transactionOn || c.amountCents <= 0) continue;
-    const candidates = await prisma.charge.findMany({
+    if (!c.last4 || !c.transactionOn || !c.amountCents || c.amountCents <= 0) continue;
+    const fits = await prisma.charge.findMany({
       where: {
         amountCents: c.amountCents,
         status: { in: ["paid", "refunded"] },
         createdAt: { gte: new Date(c.transactionOn.getTime() - MATCH_WINDOW_DAYS * DAY_MS), lte: new Date(c.transactionOn.getTime() + (MATCH_WINDOW_DAYS + 1) * DAY_MS) },
         paymentMethod: { lastDigits: c.last4 },
+        // A charge already tied to another Fortis sale isn't this one.
+        ...(sales.length ? { OR: [{ fortisTransactionId: null }, { fortisTransactionId: { in: sales.map((t) => t.id) } }] } : {}),
       },
       select: { id: true, customerId: true, clinicId: true, fortisTransactionId: true, customer: { select: { clinicId: true } } },
-      take: 3,
+      // Two are enough to know it isn't exactly one.
+      take: 2,
     });
-    // A charge already tied to another Fortis sale isn't this one.
-    const known = new Set(sales.map((t) => t.id));
-    const fits = candidates.filter((ch) => !ch.fortisTransactionId || !sales.length || known.has(ch.fortisTransactionId));
     if (fits.length === 1) {
       const ch = fits[0];
       out.set(c.caseNumber, {
@@ -204,7 +226,7 @@ const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 export type DisputeAlert = {
   kind: "new" | "status";
   previousStatus?: string | null;
-  case: Pick<DisputeCase, "amountCents" | "reason" | "status" | "cycle" | "transactionOn" | "receivedOn">;
+  case: { amountCents: number; reason: string | null; status: string; cycle: number; transactionOn: Date | null; receivedOn: Date | null };
   clinicName: string | null;
   implementorName: string | null;
   patientName: string | null;
@@ -245,11 +267,32 @@ async function post(textBody: string): Promise<AlertDelivery> {
   return postSlackMessage(process.env.SLACK_ALERT_CHANNEL ?? "", textBody);
 }
 
+/** Writes and alerts always get at least this long, however slow Fortis was to read. */
+const MIN_WRITE_MS = 15_000;
+/** A first import that stopped part way is finished as one (still one summary) within this long. */
+const FIRST_IMPORT_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Whether this run is the first import: no summary posted yet, and either no
+ * cases stored or only ones a first import started within the last hour (it
+ * stopped part way, and the workflow ran it again).
+ */
+async function isFirstImport(now: Date): Promise<boolean> {
+  const summary = await prisma.auditLog.findFirst({ where: { action: "dispute.alert", targetType: "Dispute", targetId: "ALL" }, select: { id: true } });
+  if (summary) return false;
+  const earliest = await prisma.dispute.findFirst({ orderBy: { firstSeenAt: "asc" }, select: { firstSeenAt: true } });
+  return !earliest || now.getTime() - earliest.firstSeenAt.getTime() < FIRST_IMPORT_GRACE_MS;
+}
+
 /** One sync of Fortis's chargeback report into RevOS (see the header). */
 export async function syncDisputes(now = new Date(), opts: { budgetMs?: number } = {}): Promise<DisputeSyncResult> {
   if (!fortisConfigured()) throw new Error("Fortis isn't configured.");
   const started = Date.now();
-  const outOfTime = () => Date.now() - started > (opts.budgetMs ?? DISPUTE_SYNC_BUDGET_MS);
+  const budget = opts.budgetMs ?? DISPUTE_SYNC_BUDGET_MS;
+  // Set once Fortis has been read: the writes get what's left of the budget, and never less than MIN_WRITE_MS.
+  let writesFrom = 0;
+  let writeBudget = budget;
+  const outOfTime = () => Date.now() - writesFrom > writeBudget;
   const result: DisputeSyncResult = {
     ok: true,
     cases: 0,
@@ -264,9 +307,16 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
 
   const cases = toCases(await readAllCases());
   result.cases = cases.length;
-  result.firstImport = (await prisma.dispute.count()) === 0;
+  result.firstImport = await isFirstImport(now);
   const existing = new Map(
     (await prisma.dispute.findMany({ where: { caseNumber: { in: cases.map((c) => c.caseNumber) } } })).map((d) => [d.caseNumber, d]),
+  );
+  const orders = [...new Set(cases.map((c) => c.orderNumber).filter((o): o is string => !!o))];
+  numberCycles(
+    cases,
+    orders.length
+      ? await prisma.dispute.findMany({ where: { orderNumber: { in: orders } }, select: { caseNumber: true, orderNumber: true, receivedOn: true, cycle: true } })
+      : [],
   );
   const matches = await findCharges(cases.filter((c) => !existing.get(c.caseNumber)?.chargeId));
   // A matched case follows its charge: a patient merged or moved to another clinic takes their disputes along.
@@ -278,24 +328,29 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
     ).map((ch) => [ch.id, ch]),
   );
 
+  writesFrom = Date.now();
+  writeBudget = Math.max(MIN_WRITE_MS, budget - (writesFrom - started));
   for (const c of cases) {
-    if (outOfTime()) {
+    // The first import writes every case in one go (it's what makes the one summary hold).
+    if (!result.firstImport && outOfTime()) {
       result.more = true;
       break;
     }
     const prev = existing.get(c.caseNumber);
     const m = prev?.chargeId ? null : matches.get(c.caseNumber) ?? null;
     const held = prev?.chargeId ? linked.get(prev.chargeId) : undefined;
+    // Whatever Fortis left out this time keeps what was stored.
+    const status = c.status ?? prev?.status ?? "UNKNOWN";
     const fields = {
-      orderNumber: c.orderNumber,
-      last4: c.last4,
-      cardBrand: c.cardBrand,
-      amountCents: c.amountCents,
-      reason: c.reason,
-      status: c.status,
+      orderNumber: c.orderNumber ?? prev?.orderNumber ?? null,
+      last4: c.last4 ?? prev?.last4 ?? null,
+      cardBrand: c.cardBrand ?? prev?.cardBrand ?? null,
+      amountCents: c.amountCents ?? prev?.amountCents ?? 0,
+      reason: c.reason ?? prev?.reason ?? null,
+      status,
       cycle: c.cycle,
-      transactionOn: c.transactionOn,
-      receivedOn: c.receivedOn,
+      transactionOn: c.transactionOn ?? prev?.transactionOn ?? null,
+      receivedOn: c.receivedOn ?? prev?.receivedOn ?? null,
       lastSyncedAt: now,
       ...(m ? { chargeId: m.chargeId, customerId: m.customerId, clinicId: m.clinicId, fortisTransactionId: m.fortisTransactionId, matchedBy: m.matchedBy } : {}),
       ...(held ? { customerId: held.customerId, clinicId: held.clinicId ?? held.customer?.clinicId ?? null } : {}),
@@ -313,7 +368,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
           action: "dispute.received",
           targetType: "Dispute",
           targetId: d.id,
-          metadata: { caseNumber: c.caseNumber, status: c.status, reason: c.reason, cycle: c.cycle, amountCents: c.amountCents, chargeId: d.chargeId, matchedBy: d.matchedBy, firstImport: result.firstImport },
+          metadata: { caseNumber: c.caseNumber, status, reason: d.reason, cycle: c.cycle, amountCents: d.amountCents, chargeId: d.chargeId, matchedBy: d.matchedBy, firstImport: result.firstImport },
         });
       } catch (e) {
         // Another run made it first: the next run updates it.
@@ -321,7 +376,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
       }
       continue;
     }
-    const statusChanged = prev.status !== c.status;
+    const statusChanged = prev.status !== status;
     await prisma.dispute.update({ where: { id: prev.id }, data: { ...fields, ...(statusChanged ? { statusChangedAt: now } : {}) } });
     if (m) result.newlyMatched++;
     if (statusChanged) {
@@ -332,7 +387,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
         action: "dispute.status_changed",
         targetType: "Dispute",
         targetId: prev.id,
-        metadata: { caseNumber: c.caseNumber, from: prev.status, to: c.status, cycle: c.cycle },
+        metadata: { caseNumber: c.caseNumber, from: prev.status, to: status, cycle: c.cycle },
       });
     }
   }
@@ -349,7 +404,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "";
   const includePii = process.env.FAILED_PAYMENT_WEBHOOK_INCLUDE_PII === "true";
 
-  if (result.firstImport && result.created) {
+  if (result.firstImport && rows.length) {
     const open = rows.filter((r) => r.status === "OPEN").length;
     const sales = new Set(rows.map((r) => r.orderNumber ?? r.caseNumber)).size;
     const base = appUrl.replace(/\/+$/, "");
@@ -370,8 +425,10 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
       result.more = true;
       break;
     }
-    // Claim it first, so two runs never post the same alert.
-    const claimed = await prisma.dispute.updateMany({ where: { id: r.id, alertedAt: r.alertedAt }, data: { alertedAt: now } });
+    // Claim it first, so two runs never post the same alert (never earlier than
+    // the status's own time, which a run that started later may have set).
+    const claimAt = new Date(Math.max(now.getTime(), r.statusChangedAt.getTime()));
+    const claimed = await prisma.dispute.updateMany({ where: { id: r.id, alertedAt: r.alertedAt }, data: { alertedAt: claimAt } });
     if (!claimed.count) continue;
     const kind = r.firstSeenAt.getTime() === r.statusChangedAt.getTime() ? ("new" as const) : ("status" as const);
     const previousStatus = kind === "status" ? await lastStatusBefore(r.id, r.status) : null;
@@ -389,7 +446,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
     tally(result, delivery);
     // Refused: tried again on the next run. No destination: not retried (no burst of old cases when one is set up).
     if (delivery && !delivery.accepted) {
-      await prisma.dispute.updateMany({ where: { id: r.id, alertedAt: now }, data: { alertedAt: r.alertedAt } });
+      await prisma.dispute.updateMany({ where: { id: r.id, alertedAt: claimAt }, data: { alertedAt: r.alertedAt } });
     }
     await logAudit({
       actorRole: "SYSTEM",
