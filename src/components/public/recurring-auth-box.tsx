@@ -2,16 +2,14 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { trackPublic, type RecurringAuthMode } from "@/components/public/track";
-import type { RecurringPlanKind } from "@/lib/recurring-auth";
 
 /**
  * The recurring-billing box (src/lib/recurring-auth): the exact wording the
- * server checks, unticked until the payer ticks it. Records one view per page
- * view (the first time it shows) and every tick.
+ * server checks, unticked until the payer ticks it. Records every tick; the
+ * page records the view (once per page view, ui.pay.recurring_auth.view).
  */
 export function RecurringAuthBox({
   text,
-  plan,
   sessionId,
   mode,
   checked,
@@ -19,20 +17,12 @@ export function RecurringAuthBox({
   onChange,
 }: {
   text: string;
-  plan: RecurringPlanKind;
   sessionId: string;
   mode: RecurringAuthMode;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
-  const seen = useRef(false);
-  useEffect(() => {
-    if (seen.current) return;
-    seen.current = true;
-    trackPublic({ action: "ui.pay.recurring_auth.view", session: sessionId, mode, plan });
-  }, [sessionId, mode, plan]);
-
   return (
     <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-xs text-slate-700">
       <input
@@ -54,7 +44,8 @@ export function RecurringAuthBox({
 /**
  * The card form, covered until the box is ticked. The card form's own button
  * is inside Fortis's frame (it can't be disabled from here), so a cover stops
- * the card being submitted; tapping it records the attempt.
+ * the card being submitted, and the frame is inert meanwhile so the keyboard
+ * and screen readers can't reach it either. Tapping the cover records the attempt.
  */
 export function RecurringAuthGate({
   locked,
@@ -68,9 +59,16 @@ export function RecurringAuthGate({
   children: ReactNode;
 }) {
   const lastBlocked = useRef(0);
+  // React 18 doesn't pass `inert` through as a prop: set the attribute itself.
+  const inner = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    inner.current?.toggleAttribute("inert", locked);
+  }, [locked]);
   return (
     <div className="relative">
-      {children}
+      <div ref={inner} aria-hidden={locked || undefined}>
+        {children}
+      </div>
       {locked && (
         <button
           type="button"

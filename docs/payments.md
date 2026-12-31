@@ -68,34 +68,50 @@ Since Dec 31, 2026 (JB, Dec 29: proof for "cancelled recurring payment"
 disputes), a checkout that leaves anything to charge later shows a required,
 unticked box above the card form: a subscription, a payment plan's later
 installments, or a down payment scheduled for a later day. The save-card page
-shows it too when the patient has an active plan, since the new card becomes
-their default and pays it. One-time payments with nothing later have no box.
+shows it for the plans the new card takes over (`plansForNewCard`, the same
+rule `afterCardSaved` moves them by: a renewal being retried, a plan the link
+was sent for, or a plan whose card can't be charged); if none move, there's
+no box. One-time payments with nothing later have no box.
 
 - **Wording:** `recurringAuthText()` builds it from the plan it's about to
   save. It says who charges (Premier Wellness, the billing partner for the
   clinic), each amount with the processing fee, how often and from when (or
-  each installment date and the last one), and that the charges show on the
-  statement as `STATEMENT_NAME`. It also says how to cancel: Premier Wellness's
+  each installment date and the last one; a plan of more than 6 lists the
+  first 3, then the rest in one line), and that the charges may show on the
+  statement as `STATEMENT_NAME` ("may": Fortis's API shows the location name,
+  not the card descriptor). It also says how to cancel: Premier Wellness's
   support phone and email from `sms-program.ts`, or through the clinic. To
   change the wording, edit it there and give `RECURRING_AUTH_VERSION` a new
   date. Old records keep the text they showed.
 - **Can't be skipped:**
-  - The card form stays covered until the box is ticked; Fortis's own button
-    can't be disabled.
+  - The card form stays covered and inert (for the keyboard and screen
+    readers too) until the box is ticked; Fortis's own button can't be
+    disabled.
   - The page sends `recurringAuth: { version, digest }`, where `digest` is
     the SHA-256 of the exact text.
   - The route rebuilds the text from what it will really save
     (`linkLaterCharges` for pay links, `masterLaterCharges` for the master
     link, `cardUpdateCharges` for save-card).
   - The route refuses (400, `code: "recurring_auth"`) before anything is
-    locked, saved or charged, and logs `pay.recurring_authorization.refused`.
+    locked, saved or charged, and logs `pay.recurring_authorization.refused`
+    (at most 10 per address and link every 10 minutes).
   - The route saves exactly those plans.
+  - A link whose settings hold a date that doesn't work gets no box, and the
+    route refuses it up front (400, `code: "link_schedule"`,
+    `payment_link.bad_schedule`).
+- **A refusal isn't a dead end:** it comes with the wording the server checks
+  now (`recurringAuth: { text, version, digest, plan }`). The page swaps its
+  box to it, unticks it, keeps the card form and the card already entered,
+  and offers "Submit my card again" ("Save my card again"). That covers a page
+  opened before UTC midnight and submitted after, a payment that settled
+  between opening and submitting, and a wording change. A page opened before
+  the box existed gets "reload this page".
 - **The record:** `pay.recurring_authorization` on the patient (AuditLog,
   `targetType: "Customer"`). It holds:
   - the exact text, its version and digest
   - the checkout session
   - the amount, frequency and first charge date (or the installment count)
-  - the subscription and plan ids it covers
+  - the subscription and plan ids it covers, and the card (on save-card, the new card)
   - the IP address, user agent and time
 
   It's written after the card was accepted and the plan saved, so a declined

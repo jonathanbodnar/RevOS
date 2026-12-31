@@ -22,9 +22,13 @@ import {
   MASTER_SUBSCRIPTION_FREQUENCY,
 } from "./master-link";
 
-export const RECURRING_AUTH_VERSION = "2026-12-31";
+export const RECURRING_AUTH_VERSION = "2026-12-31.2";
 
-/** How the charges appear on the card statement: Premier's Fortis location name. */
+/**
+ * How the charges may appear on the card statement: Premier's Fortis location
+ * name (Fortis's API doesn't show the card descriptor itself, so the wording
+ * says "may").
+ */
 export const STATEMENT_NAME = "Premier Wellness Partner";
 
 /** One payment charged on a later day ("YYYY-MM-DD"), processing fee included. */
@@ -69,6 +73,36 @@ function list(parts: string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
+/** A plan longer than this lists its first payments, then the rest as one line. */
+const LIST_ALL_UP_TO = 6;
+const LIST_FIRST = 3;
+const dayNumber = (day: string) => Math.round(new Date(`${day}T00:00:00Z`).getTime() / 86_400_000);
+const monthNumber = (day: string) => Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1;
+
+/** How often the dates come, when they're evenly spaced ("every week", "every month"), else null. */
+function cadence(days: string[]): string | null {
+  if (days.length < 2) return null;
+  const gaps = days.slice(1).map((d, i) => dayNumber(d) - dayNumber(days[i]));
+  if (gaps.every((g) => g === gaps[0]) && gaps[0] > 0 && gaps[0] < 28) {
+    const g = gaps[0];
+    if (g === 7) return "every week";
+    return g % 7 === 0 ? `every ${g / 7} weeks` : `every ${g} days`;
+  }
+  const months = days.slice(1).map((d, i) => monthNumber(d) - monthNumber(days[i]));
+  if (months.every((m) => m === months[0]) && months[0] > 0) return months[0] === 1 ? "every month" : `every ${months[0]} months`;
+  return null;
+}
+
+/** The payments after the first few, in one line: "then $X every week through D" (or how many and their total). */
+function theRest(rest: LaterPayment[]): string {
+  const last = longDay(rest[rest.length - 1].date);
+  const same = rest.every((p) => p.amountCents === rest[0].amountCents);
+  const often = cadence(rest.map((p) => p.date));
+  if (same && often) return `then ${money(rest[0].amountCents)} ${often} through ${last}`;
+  const total = rest.reduce((t, p) => t + p.amountCents, 0);
+  return `then ${rest.length} more payments totalling ${money(total)} through ${last}`;
+}
+
 /**
  * The wording the patient agrees to, from the plan (deterministic: the page
  * and the server must build the same string). It names who charges and how
@@ -91,8 +125,13 @@ export function recurringAuthText(
   if (payments.length === 1) {
     items.push(`one payment of ${money(payments[0].amountCents)} on ${longDay(payments[0].date)}`);
   } else if (payments.length > 1) {
-    const each = payments.map((p) => `${money(p.amountCents)} on ${longDay(p.date)}`);
-    items.push(`${payments.length} scheduled payments, the last on ${longDay(payments[payments.length - 1].date)}: ${list(each)}`);
+    const each = (ps: LaterPayment[]) => ps.map((p) => `${money(p.amountCents)} on ${longDay(p.date)}`);
+    const head = `${payments.length} scheduled payments, the last on ${longDay(payments[payments.length - 1].date)}`;
+    items.push(
+      payments.length <= LIST_ALL_UP_TO
+        ? `${head}: ${list(each(payments))}`
+        : `${head}: ${each(payments.slice(0, LIST_FIRST)).join(", ")}, ${theRest(payments.slice(LIST_FIRST))}`,
+    );
   }
   for (const s of terms.subscriptions) {
     const when = s.firstChargeOn
@@ -112,7 +151,7 @@ export function recurringAuthText(
   return [
     `${lead} ${items.join("; and ")}.`,
     `Each amount includes the ${FEE_LABEL} processing fee.`,
-    `Charges appear on my card statement as ${STATEMENT_NAME}.`,
+    `Charges may appear on my card statement as ${STATEMENT_NAME}.`,
     cancel,
   ].join(" ");
 }

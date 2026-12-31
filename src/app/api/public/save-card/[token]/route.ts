@@ -18,7 +18,7 @@ import {
   checkRecurringAuth,
   logRecurringAuthRefused,
   recordRecurringAuthorization,
-  RECURRING_AUTH_REFUSED,
+  recurringAuthRefusal,
 } from "@/lib/recurring-auth-server";
 
 const Body = z.object({
@@ -62,9 +62,18 @@ export async function POST(
     return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   }
 
-  // The plan this card will pay (it becomes the default): the payer must have
-  // agreed to it with this wording. Refused before the card is saved.
-  const plan = await cardUpdateCharges(customer.id);
+  // The plan the link was sent for (a declined installment), if any.
+  const linkFor = (() => {
+    try {
+      return linkPlanIds(JSON.parse(sess.metadataJson ?? "{}"));
+    } catch {
+      return [];
+    }
+  })();
+  // The plans this card will take over (afterCardSaved moves exactly these):
+  // the payer must have agreed to them with this wording. Refused before the
+  // card is saved, so the same card can be submitted again.
+  const plan = await cardUpdateCharges(customer.id, linkFor);
   let authorization: { text: string; digest: string } | null = null;
   if (hasLaterCharges(plan.terms)) {
     const text = recurringAuthText(plan.terms, { clinicName: sess.clinic?.name ?? null, context: "card_update" });
@@ -78,8 +87,9 @@ export async function POST(
         reason: check.reason,
         versionSent: parsed.data.recurringAuth?.version,
         terms: plan.terms,
+        ip: clientIp(req),
       });
-      return NextResponse.json({ error: RECURRING_AUTH_REFUSED[check.reason], code: "recurring_auth", reason: check.reason }, { status: 400 });
+      return NextResponse.json(await recurringAuthRefusal(check.reason, text, plan.terms), { status: 400 });
     }
     authorization = { text, digest: check.digest };
   }
@@ -118,13 +128,6 @@ export async function POST(
     });
     // A renewal being retried after a decline moves to this card (the next
     // retry uses it; nothing is charged now), and card requests stop.
-    const linkFor = (() => {
-      try {
-        return linkPlanIds(JSON.parse(sess.metadataJson ?? "{}"));
-      } catch {
-        return [];
-      }
-    })();
     await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleIds: linkFor });
     if (authorization) {
       await recordRecurringAuthorization({
@@ -137,6 +140,7 @@ export async function POST(
         digest: authorization.digest,
         subscriptionIds: plan.subscriptionIds,
         scheduleIds: plan.scheduleIds,
+        paymentMethodId: saved.id,
         ip: clientIp(req),
         userAgent: req.headers.get("user-agent"),
       });

@@ -4,7 +4,7 @@ import { PayClient } from "./client";
 import { calcFee, FEE_LABEL } from "@/lib/fees";
 import { logPublicView } from "@/lib/public-view";
 import { hasLaterCharges, planKind, recurringAuthText } from "@/lib/recurring-auth";
-import { linkLaterCharges, type LaterLinkMeta } from "@/lib/recurring-auth-server";
+import { linkLaterCharges, LinkScheduleError, type LaterLinkMeta } from "@/lib/recurring-auth-server";
 
 export const dynamic = "force-dynamic";
 
@@ -126,10 +126,17 @@ export default async function PayPage({
   // The recurring-billing box for what this link saves to charge later (the
   // route rebuilds the same wording and refuses the checkout without it). The
   // master link's depends on the payer's choices, so its page builds it.
-  const later =
-    session.mode === "master" || session.status === "expired"
-      ? null
-      : linkLaterCharges(session.mode, meta as LaterLinkMeta, session.amountCents, new Date());
+  // A date in the link's settings that doesn't work: no box (the route refuses
+  // the checkout with a clear message) rather than a broken page.
+  const later = (() => {
+    if (session.mode === "master" || session.status === "expired") return null;
+    try {
+      return linkLaterCharges(session.mode, meta as LaterLinkMeta, session.amountCents, new Date());
+    } catch (e) {
+      if (e instanceof LinkScheduleError) return null;
+      throw e;
+    }
+  })();
   const recurringAuth =
     later && hasLaterCharges(later)
       ? { text: recurringAuthText(later, { clinicName: displayClinic?.name ?? null }), plan: planKind(later) }

@@ -17,6 +17,8 @@ import { prisma } from "./prisma";
 import { logAudit } from "./audit";
 import { calcFee } from "./fees";
 import { addFrequency, dayKey, parseDay, parseScheduleItems } from "./billing";
+import { createRateLimiter } from "./rate-limit";
+import { plansForNewCard } from "./flows/billing-texts";
 import {
   RECURRING_AUTH_VERSION,
   planKind,
@@ -26,6 +28,7 @@ import {
   type LaterSubscription,
   type RecurringAuthClaim,
   type RecurringAuthContext,
+  type RecurringPlanKind,
 } from "./recurring-auth";
 
 type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
@@ -81,12 +84,42 @@ export function laterFirstChargeDay(mode: string, meta: LaterLinkMeta, today: st
   return mode === "subscription" && meta.firstChargeOn && meta.firstChargeOn > today ? meta.firstChargeOn : null;
 }
 
+/** A link whose settings hold a date that doesn't work: nothing can be saved for it. */
+export class LinkScheduleError extends Error {
+  constructor() {
+    super("This payment link's schedule has a date that doesn't work. Please ask the clinic for a new link.");
+  }
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const realDay = (day: string) => DAY_RE.test(day) && !Number.isNaN(parseDay(day).getTime()) && dayKey(parseDay(day)) === day;
+/** Every date a real "YYYY-MM-DD" and every amount a positive whole number of cents, or LinkScheduleError. */
+function checked(t: LaterCharges): LaterCharges {
+  const ok =
+    t.payments.every((p) => realDay(p.date) && Number.isInteger(p.amountCents) && p.amountCents > 0) &&
+    t.subscriptions.every((s) => (s.firstChargeOn === null || realDay(s.firstChargeOn)) && Number.isInteger(s.amountCents) && s.amountCents > 0);
+  if (!ok) throw new LinkScheduleError();
+  return t;
+}
+
 /**
  * What a pay link of `mode` leaves to charge later, as of `now` (its UTC day
  * is "today"): the payment plan's later installments and any subscription.
- * The master link is `masterLaterCharges`. One-time links have none.
+ * The master link is `masterLaterCharges`. One-time links have none. A link
+ * whose settings hold a date that doesn't work throws LinkScheduleError (the
+ * page shows no box; the route refuses the checkout).
  */
 export function linkLaterCharges(mode: string, meta: LaterLinkMeta, amountCents: number, now: Date = new Date()): LaterCharges {
+  try {
+    return checked(laterChargesOf(mode, meta, amountCents, now));
+  } catch (e) {
+    if (e instanceof LinkScheduleError) throw e;
+    // A bad date in the settings (Invalid Date has no toISOString).
+    throw new LinkScheduleError();
+  }
+}
+
+function laterChargesOf(mode: string, meta: LaterLinkMeta, amountCents: number, now: Date): LaterCharges {
   const today = dayKey(now);
   const payments: LaterPayment[] = [];
   const subscriptions: LaterSubscription[] = [];
@@ -107,8 +140,9 @@ export function linkLaterCharges(mode: string, meta: LaterLinkMeta, amountCents:
         dates.slice(1).forEach((date, i) => payments.push({ amountCents: calcFee(per[1 + i] ?? per[0]).totalCents, date }));
       } else {
         const startIdx = meta.firstIsToday ? 1 : 0;
+        // Stored dates may carry a time; the plan keeps the day (newScheduleItems).
         (meta.scheduledDates ?? []).slice(startIdx).forEach((date, i) =>
-          payments.push({ amountCents: calcFee(per[startIdx + i] ?? per[0]).totalCents, date }),
+          payments.push({ amountCents: calcFee(per[startIdx + i] ?? per[0]).totalCents, date: String(date).slice(0, 10) }),
         );
       }
     } else {
@@ -148,23 +182,16 @@ export function linkLaterCharges(mode: string, meta: LaterLinkMeta, amountCents:
 }
 
 /**
- * The plan a card saved from the save-card link pays: the patient's active
- * subscriptions (from their next date) and the payments still due on their
- * active plans. The card becomes their default, so the box covers all of it.
+ * What a card saved from the save-card link will pay: the plans it takes
+ * over (plansForNewCard, the same rule that moves them), the subscriptions
+ * from their next date and the payments still due on the plans. Nothing
+ * moves (every plan's card is fine): no box.
  */
-export async function cardUpdateCharges(customerId: string): Promise<{ terms: LaterCharges; subscriptionIds: string[]; scheduleIds: string[] }> {
-  const [subs, plans] = await Promise.all([
-    prisma.subscription.findMany({
-      where: { customerId, status: "active", processor: "fortis" },
-      orderBy: { createdAt: "asc" },
-      select: { id: true, amountCents: true, frequency: true, nextPaymentOn: true },
-    }),
-    prisma.paymentSchedule.findMany({
-      where: { customerId, status: "active", processor: "fortis" },
-      orderBy: { createdAt: "asc" },
-      select: { id: true, paymentsJson: true },
-    }),
-  ]);
+export async function cardUpdateCharges(
+  customerId: string,
+  linkScheduleIds: string[] = [],
+): Promise<{ terms: LaterCharges; subscriptionIds: string[]; scheduleIds: string[] }> {
+  const { subs, plans } = await plansForNewCard(customerId, linkScheduleIds);
   const payments: LaterPayment[] = [];
   const scheduleIds: string[] = [];
   for (const p of plans) {
@@ -200,12 +227,46 @@ export async function checkRecurringAuth(
   return { ok: true, digest };
 }
 
-/** What the page tells the payer when the server refuses the box. */
+/**
+ * What the page tells the payer when the server refuses the box. "missing"
+ * is what a page opened before the box existed gets (it has no box to tick).
+ */
 export const RECURRING_AUTH_REFUSED: Record<"missing" | "version" | "mismatch", string> = {
-  missing: "Please tick the box agreeing to the later payments, then submit your card again.",
-  version: "The payment terms on this page have changed. Reload the page, review them and try again.",
-  mismatch: "The payment terms changed since this page opened. Reload the page, review them and try again.",
+  missing: "Please reload this page, tick the box agreeing to the later payments, then submit your card again.",
+  version: "The payment terms were updated. Review them above, tick the box and submit again.",
+  mismatch: "The payment terms changed since this page opened. Review them above, tick the box and submit again.",
 };
+
+/**
+ * The refusal's answer: the message, and the wording the server checks now,
+ * so the page swaps its box to it and the payer ticks it again (the day
+ * rolled over at UTC midnight, or a payment settled since the page opened).
+ * Nothing was locked, saved or charged, so the same card can be submitted again.
+ */
+export async function recurringAuthRefusal(reason: "missing" | "version" | "mismatch", text: string, terms: LaterCharges) {
+  return {
+    error: RECURRING_AUTH_REFUSED[reason],
+    code: "recurring_auth" as const,
+    reason,
+    recurringAuth: { text, version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(text), plan: planKind(terms) as RecurringPlanKind },
+  };
+}
+
+/** At most this many refusal rows per address and link every 10 minutes (the route is public). */
+const refusedLog = createRateLimiter(10, 10 * 60_000);
+
+/** A pay link whose settings hold a bad date, for the record (the checkout was refused before anything happened). */
+export async function logBadLinkSchedule(input: { checkoutSessionId: string; clinicId: string | null; mode: string; ip: string }) {
+  if (refusedLog.hit(`${input.ip}:${input.checkoutSessionId}`) > refusedLog.limit) return;
+  await logAudit({
+    actorRole: "PUBLIC",
+    clinicId: input.clinicId,
+    action: "payment_link.bad_schedule",
+    targetType: "CheckoutSession",
+    targetId: input.checkoutSessionId,
+    metadata: { mode: input.mode },
+  });
+}
 
 /** The refusal, for the record (no payer details): nothing was saved or charged. */
 export async function logRecurringAuthRefused(input: {
@@ -216,7 +277,9 @@ export async function logRecurringAuthRefused(input: {
   reason: "missing" | "version" | "mismatch";
   versionSent: unknown;
   terms: LaterCharges;
+  ip: string;
 }) {
+  if (refusedLog.hit(`${input.ip}:${input.checkoutSessionId}`) > refusedLog.limit) return;
   await logAudit({
     actorRole: "PUBLIC",
     clinicId: input.clinicId,
@@ -264,6 +327,8 @@ export async function recordRecurringAuthorization(input: {
   digest: string;
   subscriptionIds: string[];
   scheduleIds: string[];
+  /** The card the plans charge (on save-card, the new card). */
+  paymentMethodId: string | null;
   ip: string | null;
   userAgent: string | null;
   at?: Date;
@@ -287,6 +352,7 @@ export async function recordRecurringAuthorization(input: {
     installmentCount: input.terms.payments.length || null,
     subscriptionIds: input.subscriptionIds,
     scheduleIds: input.scheduleIds,
+    paymentMethodId: input.paymentMethodId,
     ip: input.ip,
     userAgent: input.userAgent?.slice(0, 300) ?? null,
     at: at.toISOString(),

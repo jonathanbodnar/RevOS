@@ -43,10 +43,28 @@ export function SaveCardClient({
   const [accountTexts, setAccountTexts] = useState(false);
   const textsRef = useRef(false);
   textsRef.current = accountTexts;
-  // The recurring-billing box (required when the patient has a plan).
+  // The recurring-billing box (required when the patient has a plan). After
+  // a refusal because the plan moved on (a payment settled since the page
+  // opened), it shows the wording the server checks now.
+  const [authNow, setAuthNow] = useState(recurringAuth);
+  const authTextRef = useRef(authNow?.text ?? null);
+  authTextRef.current = authNow?.text ?? null;
   const [authChecked, setAuthChecked] = useState(false);
   const authRef = useRef(false);
   authRef.current = authChecked;
+  useEffect(() => {
+    setAuthChecked(false);
+  }, [authNow?.text]);
+  // One view of the box per page view.
+  const authSeen = useRef(false);
+  useEffect(() => {
+    if (!authNow || authSeen.current) return;
+    authSeen.current = true;
+    trackPublic({ action: "ui.pay.recurring_auth.view", session: sessionId, mode: "save_card", plan: authNow.plan });
+  }, [authNow, sessionId]);
+  // A card refused for the box alone (nothing was saved) stays, to send again once ticked.
+  const retryRef = useRef<(() => Promise<void>) | null>(null);
+  const [resubmit, setResubmit] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,16 +103,19 @@ export function SaveCardClient({
           nameHolder?: string,
         ) => {
           if (submitted) return;
+          retryRef.current = () => submitVault(tokenizeId, lastFour, expDate, nameHolder);
           let recurringAuthClaim: { version: string; digest: string } | undefined;
-          if (recurringAuth) {
+          const authText = authTextRef.current;
+          if (authText) {
             if (!authRef.current) {
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "submit" });
-              setStatus("error");
-              setError("Tick the box agreeing to the payments, then enter your card again.");
+              setStatus("ready");
+              setError("Tick the box agreeing to the payments, then save your card again.");
+              setResubmit(true);
               return;
             }
             try {
-              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(recurringAuth.text) };
+              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(authText) };
             } catch (e) {
               setStatus("error");
               setError(e instanceof Error ? e.message : "Couldn't confirm the payment terms.");
@@ -122,9 +143,18 @@ export function SaveCardClient({
               ok?: boolean;
               error?: string;
               code?: string;
+              recurringAuth?: { text?: string; plan?: RecurringPlanKind };
             };
             if (body.code === "recurring_auth") {
+              // Nothing was saved: show the wording the server checks now, to tick again.
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "server" });
+              const now = body.recurringAuth;
+              if (now?.text && now.plan) setAuthNow({ text: now.text, plan: now.plan });
+              setStatus("ready");
+              setError(body.error || "Please review the payment terms, tick the box and save your card again.");
+              setResubmit(true);
+              submitted = false;
+              return;
             }
             if (!saveRes.ok || !body.ok) {
               setStatus("error");
@@ -132,6 +162,7 @@ export function SaveCardClient({
               submitted = false;
               return;
             }
+            setResubmit(false);
             setStatus("done");
           } catch {
             setStatus("error");
@@ -242,7 +273,7 @@ export function SaveCardClient({
           Loading secure form…
         </div>
       )}
-      {status === "error" && (
+      {error && (status === "error" || status === "ready") && (
         <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded-md p-3">
           {error}
         </div>
@@ -271,10 +302,9 @@ export function SaveCardClient({
           </span>
         </label>
       )}
-      {recurringAuth && (status === "loading" || status === "ready" || status === "saving" || status === "error") && (
+      {authNow && (status === "loading" || status === "ready" || status === "saving" || status === "error") && (
         <RecurringAuthBox
-          text={recurringAuth.text}
-          plan={recurringAuth.plan}
+          text={authNow.text}
           sessionId={sessionId}
           mode="save_card"
           checked={authChecked}
@@ -289,10 +319,23 @@ export function SaveCardClient({
             : "hidden"
         }
       >
-        <RecurringAuthGate locked={!!recurringAuth && !authChecked} sessionId={sessionId} mode="save_card">
+        <RecurringAuthGate locked={!!authNow && !authChecked} sessionId={sessionId} mode="save_card">
           <div ref={mountRef} style={{ marginTop: -130 }} />
         </RecurringAuthGate>
       </div>
+      {resubmit && status === "ready" && (
+        <button
+          type="button"
+          className="btn-primary w-full disabled:opacity-50"
+          disabled={!!authNow && !authChecked}
+          onClick={() => {
+            setError(null);
+            void retryRef.current?.();
+          }}
+        >
+          Save my card again
+        </button>
+      )}
       {status === "saving" && (
         <div className="text-sm text-slate-500 py-3 text-center">Saving…</div>
       )}

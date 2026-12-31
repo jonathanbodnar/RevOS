@@ -227,17 +227,35 @@ export function PayClient({
   // link's follows the payer's choices (and unticks when they change).
   const masterBuilt = isMaster ? masterPayloadFrom(masterRef.current) : null;
   const masterTerms = masterBuilt?.ok ? masterLaterCharges(masterBuilt.payload, todayUtc()) : null;
-  const auth = isMaster
+  const built = isMaster
     ? masterTerms && hasLaterCharges(masterTerms)
       ? { text: recurringAuthText(masterTerms, { clinicName }), plan: planKind(masterTerms) }
       : null
     : recurringAuth;
+  // When the server refused the box because the terms moved on (UTC midnight
+  // rolled the dates, a settings change), it sent the wording it checks now:
+  // the box shows that until the payer changes their choices.
+  const [override, setOverride] = useState<{ base: string | null; text: string; plan: RecurringPlanKind } | null>(null);
+  const overrideRef = useRef(override);
+  overrideRef.current = override;
+  const auth = override && override.base === (built?.text ?? null) ? { text: override.text, plan: override.plan } : built;
   const [authChecked, setAuthChecked] = useState(false);
   const authRef = useRef({ text: auth?.text ?? null, checked: authChecked });
   authRef.current = { text: auth?.text ?? null, checked: authChecked };
   useEffect(() => {
     setAuthChecked(false);
   }, [auth?.text]);
+  // One view of the box per page view (the master link's comes and goes with its switches).
+  const authSeen = useRef(false);
+  useEffect(() => {
+    if (!auth || authSeen.current) return;
+    authSeen.current = true;
+    trackPublic({ action: "ui.pay.recurring_auth.view", session: sessionId, mode, plan: auth.plan });
+  }, [auth, sessionId, mode]);
+  // The card was refused for the box alone (before anything was saved or
+  // charged): it stays on the page and goes again once the box is ticked.
+  const [resubmit, setResubmit] = useState(false);
+  const submitRef = useRef<(() => Promise<void>) | null>(null);
 
   // A failed step: show the message and record why (a code, never the text,
   // which can carry what the payer typed).
@@ -245,6 +263,14 @@ export function PayClient({
     setStatus("error");
     setError(message);
     trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: false, reason, ...(status ? { status } : {}) });
+  };
+  // The box wasn't agreed (or no longer matches): keep the card form and the
+  // card entered, and offer to submit it again once ticked.
+  const authFail = (message: string, status?: number) => {
+    setStatus("ready");
+    setError(message);
+    setResubmit(true);
+    trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: false, reason: "recurring_auth", ...(status ? { status } : {}) });
   };
 
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -334,18 +360,21 @@ export function PayClient({
             masterPayload = built.payload;
           }
 
-          // The recurring-billing box, for exactly what's submitted.
+          // The recurring-billing box, for exactly what's submitted (or the
+          // server's current wording, after a refusal).
           let recurringAuthClaim: { version: string; digest: string } | undefined;
-          const laterText = isMaster
+          const builtText = isMaster
             ? (() => {
                 const terms = masterLaterCharges(masterPayload!, todayUtc());
                 return hasLaterCharges(terms) ? recurringAuthText(terms, { clinicName }) : null;
               })()
             : recurringAuth?.text ?? null;
+          const o = overrideRef.current;
+          const laterText = o && o.base === builtText ? o.text : builtText;
           if (laterText) {
             if (!authRef.current.checked || authRef.current.text !== laterText) {
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "submit" });
-              fail("recurring_auth", "Tick the box agreeing to the later payments, then submit your card again.");
+              authFail("Tick the box agreeing to the later payments, then submit your card again.");
               p.submitted = false;
               return;
             }
@@ -389,11 +418,15 @@ export function PayClient({
               error?: string;
               charged?: boolean;
               code?: string;
+              recurringAuth?: { text?: string; plan?: RecurringPlanKind };
             };
             if (body.code === "recurring_auth") {
-              // Refused before anything was saved or charged.
+              // Refused before anything was saved or charged: show the
+              // wording the server checks now, to tick again.
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "server" });
-              fail("recurring_auth", body.error || "Please review the payment terms and try again.", submit.status);
+              const now = body.recurringAuth;
+              if (now?.text && now.plan) setOverride({ base: builtText, text: now.text, plan: now.plan });
+              authFail(body.error || "Please review the payment terms, tick the box and submit again.", submit.status);
               p.submitted = false;
               return;
             }
@@ -407,9 +440,11 @@ export function PayClient({
             p.submitted = false;
             return;
           }
+          setResubmit(false);
           setStatus("done");
           trackPublic({ action: "ui.pay.result", session: sessionId, mode, ok: true });
         };
+        submitRef.current = submitIfReady;
 
         // Fortis fires `done` for BOTH intention types — interpret data.id
         // based on which intention we requested.
@@ -895,7 +930,6 @@ export function PayClient({
       {auth && (
         <RecurringAuthBox
           text={auth.text}
-          plan={auth.plan}
           sessionId={sessionId}
           mode={mode}
           checked={authChecked}
@@ -934,6 +968,20 @@ export function PayClient({
             <div ref={mountRef} style={{ marginTop: -130 }} />
           </RecurringAuthGate>
         </div>
+
+        {resubmit && status === "ready" && (
+          <button
+            type="button"
+            className="btn-primary w-full mt-3 disabled:opacity-50"
+            disabled={!!auth && !authChecked}
+            onClick={() => {
+              setError(null);
+              void submitRef.current?.();
+            }}
+          >
+            Submit my card again
+          </button>
+        )}
 
         {status === "submitting" && (
           <div className="text-sm text-slate-500 py-3 text-center">

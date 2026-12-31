@@ -18,7 +18,8 @@ import {
   type LaterCharges,
   type MasterChoice,
 } from "./recurring-auth";
-import { billingAuthorizations, checkRecurringAuth, linkLaterCharges } from "./recurring-auth-server";
+import { addFrequency, dayKey, parseDay } from "./billing";
+import { billingAuthorizations, checkRecurringAuth, linkLaterCharges, LinkScheduleError } from "./recurring-auth-server";
 import { POST as payLink } from "../app/api/public/payment-link/[token]/route";
 import { POST as saveCard } from "../app/api/public/save-card/[token]/route";
 
@@ -52,7 +53,7 @@ test("a subscription's wording names who charges, the amount with the fee, how o
     "I authorize Premier Wellness, the billing partner for Frisco Body Contouring, to charge this card later, as follows: " +
       "$260.14 every month starting January 30, 2027 until I cancel. " +
       "Each amount includes the 3.9% + $0.39 processing fee. " +
-      `Charges appear on my card statement as ${STATEMENT_NAME}. ` +
+      `Charges may appear on my card statement as ${STATEMENT_NAME}. ` +
       "I can cancel the recurring payments at any time by contacting Premier Wellness at (214) 905-5080 or support@premierwellnesspartner.com, " +
       "or through my clinic; cancelling stops payments that haven't been charged yet.",
   );
@@ -201,6 +202,9 @@ test("a checkout that charges later without the box is refused before anything i
   assert.equal(res.status, 400);
   assert.equal(body.code, "recurring_auth");
   assert.equal(body.reason, "missing");
+  assert.match(body.error, /reload this page/i, "a page opened before the box existed is told to reload");
+  const current = recurringAuthText(masterLaterCharges(SUB_PLAN, today()), { clinicName: "Frisco" });
+  assert.deepEqual(body.recurringAuth, { text: current, version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(current), plan: "subscription" });
   assert.equal(lock.mock.callCount(), 0);
   assert.equal(charge.mock.callCount(), 0);
   assert.equal(sub.mock.callCount(), 0);
@@ -240,6 +244,7 @@ test("with the box, the checkout goes through and the authorization is kept word
   assert.equal(m.firstChargeOn, day(30));
   assert.equal(m.installmentCount, null);
   assert.deepEqual(m.subscriptionIds, ["sub-1"]);
+  assert.equal(m.paymentMethodId, "pm-1");
   assert.equal(m.userAgent, "TestBrowser/1.0");
   assert.ok("ip" in m);
 });
@@ -293,6 +298,7 @@ function mockSaveCard(subs: Record<string, unknown>[]) {
     customer: { id: "customer-1", phone: null },
   }));
   mock.method(prisma.subscription, "findMany", async () => subs);
+  mock.method(prisma.subscription, "update", async () => ({}));
   mock.method(prisma.paymentSchedule, "findMany", async () => []);
   mock.method(prisma.flowEnrollment, "updateMany", async () => ({ count: 0 }));
   mock.method(payments, "vaultedCard", async () => ({
@@ -310,7 +316,8 @@ const saveWith = (body: Record<string, unknown>) =>
     new Request("http://localhost/api/public/save-card/tok", { method: "POST", body: JSON.stringify({ tokenizeId: VAULT, paymentMethod: "cc", ...body }) }),
     { params: Promise.resolve({ token: "tok" }) },
   );
-const SUB = { id: "sub-1", amountCents: 26014, frequency: "monthly", nextPaymentOn: new Date("2027-01-09T00:00:00Z"), paymentMethodId: "pm-1", consecutiveFailures: 0 };
+// A renewal being retried after a decline: the new card takes it over.
+const SUB = { id: "sub-1", amountCents: 26014, frequency: "monthly", nextPaymentOn: new Date("2027-01-09T00:00:00Z"), paymentMethodId: "pm-old", consecutiveFailures: 1 };
 
 test("a new card for a current plan needs the box; with it, the card is saved and the authorization kept", async () => {
   const created = mockSaveCard([SUB]);
@@ -329,6 +336,33 @@ test("a new card for a current plan needs the box; with it, the card is saved an
   assert.equal(m.context, "card_update");
   assert.equal(m.text, text);
   assert.deepEqual(m.subscriptionIds, ["sub-1"]);
+  assert.equal(m.paymentMethodId, "pm-1", "the new card");
+});
+
+test("a new card that takes over no plan (every plan's card is fine) needs no box", async () => {
+  mockSaveCard([{ ...SUB, consecutiveFailures: 0 }]);
+  // The plan's own card can be charged; the new card's vault isn't on file yet.
+  mock.method(prisma.paymentMethod, "findUnique", async (args: { where: { id?: string } }) =>
+    args.where.id === "pm-old" ? { isActive: true, fortisAccountVaultId: "vault-old" } : null,
+  );
+  const res = await saveWith({});
+  assert.equal(res.status, 200);
+  assert.equal(auditsFor("pay.recurring_authorization").length, 0);
+});
+
+test("save-card: a payment that settled since the page opened gets the new wording back, and ticking it again goes through", async () => {
+  mockSaveCard([{ ...SUB, nextPaymentOn: new Date("2027-02-09T00:00:00Z") }]);
+  const stale = recurringAuthText(
+    { payments: [], subscriptions: [{ amountCents: 26014, frequency: "monthly", firstChargeOn: "2027-01-09" }] },
+    { clinicName: "Youthful Magnolia", context: "card_update" },
+  );
+  const refused = await saveWith({ recurringAuth: { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(stale) } });
+  assert.equal(refused.status, 400);
+  const body = await refused.json();
+  assert.equal(body.reason, "mismatch");
+  assert.match(body.recurringAuth.text, /next due February 9, 2027/);
+  const res = await saveWith({ recurringAuth: { version: body.recurringAuth.version, digest: body.recurringAuth.digest } });
+  assert.equal(res.status, 200);
 });
 
 test("a patient with no plan saves a card without the box", async () => {
@@ -353,4 +387,138 @@ test("billingAuthorizations reads a patient's records, newest first, skipping br
   ]);
   const where = (find.mock.calls[0].arguments[0] as { where: Record<string, unknown> }).where;
   assert.deepEqual(where, { action: "pay.recurring_authorization", targetType: "Customer", targetId: "customer-1" });
+});
+
+// ── Each pay-link kind saves exactly the plan it agreed to ─────────────────
+
+/** A fixed (not master) link's checkout, with the box the page would send for it now. */
+async function linkCheckout(mode: string, amountCents: number, linkMeta: Record<string, unknown>) {
+  const link = { ...masterLink, mode, amountCents, metadataJson: JSON.stringify(linkMeta) };
+  const mocks = mockCheckout(link);
+  const text = recurringAuthText(linkLaterCharges(mode, linkMeta, amountCents, new Date()), { clinicName: "Frisco" });
+  const res = await submit({ recurringAuth: { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(text) } });
+  return { res, ...mocks };
+}
+type Created = { data: Record<string, unknown> };
+const planItems = (plan: { mock: { calls: { arguments: unknown[] }[] } }) =>
+  (JSON.parse(String((plan.mock.calls[0].arguments[0] as Created).data.paymentsJson)) as { amount: number; date: string }[]).map((i) => [i.amount, i.date]);
+const subArgs = (sub: { mock: { calls: { arguments: unknown[] }[] } }) => {
+  const d = (sub.mock.calls[0].arguments[0] as Created).data;
+  return { amountCents: d.amountCents, frequency: d.frequency, startOn: dayKey(d.startOn as Date), nextPaymentOn: dayKey(d.nextPaymentOn as Date) };
+};
+const monthsOut = (n: number) => dayKey(addFrequency(parseDay(today()), "monthly", n));
+
+test("installments by frequency: today's payment charged, the rest saved monthly from today", async () => {
+  const { res, charge, plan, sub } = await linkCheckout("installments", 50000, {
+    installments: true, scheduleType: "frequency", frequency: "monthly", count: 3, remainingCount: 2, installFirstToday: true, perPaymentCents: [50000, 40000, 30000],
+  });
+  assert.equal(res.status, 200);
+  assert.equal((charge.mock.calls[0].arguments[0] as { amount: number }).amount, calcFee(50000).totalCents);
+  assert.deepEqual(planItems(plan), [[calcFee(40000).totalCents, monthsOut(1)], [calcFee(30000).totalCents, monthsOut(2)]]);
+  assert.equal(sub.mock.callCount(), 0);
+});
+
+test("installments on chosen dates: the first (today) charged, the later dates saved with their own amounts", async () => {
+  const { res, plan } = await linkCheckout("installments", 10000, {
+    installments: true, scheduleType: "dates", count: 3, firstIsToday: true, scheduledDates: [today(), day(10), day(20)], perPaymentCents: [10000, 20000, 30000],
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(planItems(plan), [[calcFee(20000).totalCents, day(10)], [calcFee(30000).totalCents, day(20)]]);
+});
+
+test("installments by gaps between payments: each gap counts from the payment before", async () => {
+  const { res, plan } = await linkCheckout("installments", 10000, {
+    installments: true, scheduleType: "dates", count: 3, daysDelays: [7, 14], perPaymentCents: [10000, 20000, 30000],
+  });
+  assert.equal(res.status, 200);
+  // As main computed it: calendar days on the server's clock, kept as the UTC day.
+  const first = new Date();
+  first.setDate(first.getDate() + 7);
+  const second = new Date(first);
+  second.setDate(second.getDate() + 14);
+  assert.deepEqual(planItems(plan), [[calcFee(20000).totalCents, dayKey(first)], [calcFee(30000).totalCents, dayKey(second)]]);
+});
+
+test("a plan with a subscription alongside: the subscription starts the chosen number of days out", async () => {
+  const { res, plan, sub } = await linkCheckout("installments", 50000, {
+    installments: true, scheduleType: "frequency", frequency: "monthly", count: 2, remainingCount: 1, perPaymentCents: [50000, 50000],
+    subAmountCents: 25000, subFrequency: "monthly", subStartAfterDays: 30,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(planItems(plan), [[calcFee(50000).totalCents, monthsOut(1)]]);
+  assert.deepEqual(subArgs(sub), { amountCents: 26014, frequency: "monthly", startOn: day(30), nextPaymentOn: day(30) });
+});
+
+test("combined: setup plus the first month today, then monthly from a month out (or from its start day)", async () => {
+  const now = await linkCheckout("combined", 175000, { frequency: "monthly", setupFeeCents: 150000, subscriptionAmountCents: 25000, startAfterDays: 0 });
+  assert.equal(now.res.status, 200);
+  assert.equal((now.charge.mock.calls[0].arguments[0] as { amount: number }).amount, calcFee(175000).totalCents);
+  assert.deepEqual(subArgs(now.sub), { amountCents: 26014, frequency: "monthly", startOn: monthsOut(1), nextPaymentOn: monthsOut(1) });
+  mock.restoreAll();
+  mock.method(prisma.auditLog, "create", async (args: { data: Record<string, unknown> }) => (audits.push(args.data), {}));
+
+  const later = await linkCheckout("combined", 150000, { frequency: "monthly", setupFeeCents: 150000, subscriptionAmountCents: 25000, startAfterDays: 14 });
+  assert.equal(later.res.status, 200);
+  assert.deepEqual(subArgs(later.sub), { amountCents: 26014, frequency: "monthly", startOn: day(14), nextPaymentOn: day(14) });
+});
+
+test("a trial charges nothing today and bills from a month out", async () => {
+  const { res, charge, sub } = await linkCheckout("subscription", 0, { frequency: "monthly", trial: true, subscriptionAmountCents: 25000 });
+  assert.equal(res.status, 200);
+  assert.equal(charge.mock.callCount(), 0);
+  assert.deepEqual(subArgs(sub), { amountCents: 26014, frequency: "monthly", startOn: monthsOut(1), nextPaymentOn: monthsOut(1) });
+});
+
+test("a subscription with a later first charge charges nothing today and bills from that day", async () => {
+  const { res, charge, sub } = await linkCheckout("subscription", 25000, { frequency: "monthly", firstChargeOn: day(10) });
+  assert.equal(res.status, 200);
+  assert.equal(charge.mock.callCount(), 0);
+  assert.deepEqual(subArgs(sub), { amountCents: 26014, frequency: "monthly", startOn: day(10), nextPaymentOn: day(10) });
+});
+
+// ── The day rolling over, and links with a bad date ────────────────────────
+
+test("a page opened before UTC midnight and submitted after gets the new wording back; ticking it again goes through", async () => {
+  const linkMeta = { frequency: "monthly" };
+  const { charge } = mockCheckout({ ...masterLink, mode: "subscription", amountCents: 25000, metadataJson: JSON.stringify(linkMeta) });
+  const yesterday = new Date(Date.now() - 86_400_000);
+  const stale = recurringAuthText(linkLaterCharges("subscription", linkMeta, 25000, yesterday), { clinicName: "Frisco" });
+  const refused = await submit({ recurringAuth: { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(stale) } });
+  assert.equal(refused.status, 400);
+  const body = await refused.json();
+  assert.equal(body.reason, "mismatch");
+  assert.equal(charge.mock.callCount(), 0);
+  assert.notEqual(body.recurringAuth.text, stale);
+  assert.match(body.recurringAuth.text, new RegExp(`starting ${longDay(monthsOut(1))}`));
+
+  // The same card, sent again with the box ticked for the new wording.
+  const res = await submit({ recurringAuth: { version: body.recurringAuth.version, digest: body.recurringAuth.digest } });
+  assert.equal(res.status, 200);
+  assert.equal(charge.mock.callCount(), 1);
+});
+
+test("a link whose settings hold a date that doesn't work is refused up front, before anything is locked or charged", async () => {
+  const bad = { installments: true, scheduleType: "frequency" as const, frequency: "monthly", remainingCount: 1, perPaymentCents: [10000, 10000], subAmountCents: 25000, subFrequency: "monthly", subFirstChargeDate: "next tuesday" };
+  assert.throws(() => linkLaterCharges("installments", bad, 10000, new Date()), LinkScheduleError);
+  assert.throws(() => linkLaterCharges("installments", { installments: true, scheduleType: "dates", scheduledDates: ["2027-02-30"], perPaymentCents: [100] }, 0), LinkScheduleError);
+  const { charge, lock } = mockCheckout({ ...masterLink, mode: "installments", amountCents: 10000, metadataJson: JSON.stringify(bad) });
+  const res = await submit({});
+  const body = await res.json();
+  assert.equal(res.status, 400);
+  assert.equal(body.code, "link_schedule");
+  assert.match(body.error, /ask the clinic for a new link/);
+  assert.equal(lock.mock.callCount(), 0);
+  assert.equal(charge.mock.callCount(), 0);
+  assert.equal(auditsFor("payment_link.bad_schedule").length, 1);
+});
+
+test("a long weekly plan lists its first payments, then the rest in one line, with the count and the last date", () => {
+  const payments = Array.from({ length: 12 }, (_, i) => ({ amountCents: 10429, date: dayKey(new Date(Date.UTC(2027, 0, 4 + 7 * i))) }));
+  const text = recurringAuthText({ payments, subscriptions: [] });
+  assert.match(
+    text,
+    /12 scheduled payments, the last on March 22, 2027: \$104\.29 on January 4, 2027, \$104\.29 on January 11, 2027, \$104\.29 on January 18, 2027, then \$104\.29 every week through March 22, 2027\./,
+  );
+  const uneven = recurringAuthText({ payments: payments.map((p, i) => ({ ...p, amountCents: 10000 + i })), subscriptions: [] });
+  assert.match(uneven, /then 9 more payments totalling \$900\.\d\d through March 22, 2027\./);
 });

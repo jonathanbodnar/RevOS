@@ -14,13 +14,15 @@ import { recordProcessorCharge } from "@/lib/charge-record";
 import { formatMoneyCents } from "@/lib/format";
 import { createScheduleRecord, createSubscriptionRecord, parseDay } from "@/lib/billing";
 import { MASTER_SUBSCRIPTION_CENTS, MASTER_SUBSCRIPTION_OPTIONS_CENTS } from "@/lib/master-link";
-import { hasLaterCharges, masterLaterCharges, NO_LATER_CHARGES, recurringAuthText } from "@/lib/recurring-auth";
+import { hasLaterCharges, masterLaterCharges, NO_LATER_CHARGES, recurringAuthText, type LaterCharges } from "@/lib/recurring-auth";
 import {
   checkRecurringAuth,
   linkLaterCharges,
+  LinkScheduleError,
+  logBadLinkSchedule,
   logRecurringAuthRefused,
   recordRecurringAuthorization,
-  RECURRING_AUTH_REFUSED,
+  recurringAuthRefusal,
 } from "@/lib/recurring-auth-server";
 import { usMobile } from "@/lib/phone";
 import { clientIp } from "@/lib/rate-limit";
@@ -211,13 +213,20 @@ export async function POST(
   // Everything this checkout leaves RevOS to charge later (the route saves
   // exactly these below). If there's any, the payer must have ticked the box
   // with this wording: refused before anything is locked, saved or charged.
-  const now = new Date();
-  const later =
-    sess.mode === "master"
-      ? masterCfg
-        ? masterLaterCharges(masterCfg, todayDay())
-        : NO_LATER_CHARGES
-      : linkLaterCharges(sess.mode, meta, sess.amountCents, now);
+  let later: LaterCharges;
+  try {
+    later =
+      sess.mode === "master"
+        ? masterCfg
+          ? masterLaterCharges(masterCfg, todayDay())
+          : NO_LATER_CHARGES
+        : linkLaterCharges(sess.mode, meta, sess.amountCents, new Date());
+  } catch (e) {
+    if (!(e instanceof LinkScheduleError)) throw e;
+    // A date in the link's settings that doesn't work: nothing could be saved for it.
+    await logBadLinkSchedule({ checkoutSessionId: sess.id, clinicId: resolvedClinicId, mode: sess.mode, ip: clientIp(req) });
+    return NextResponse.json({ error: e.message, code: "link_schedule" }, { status: 400 });
+  }
   let authorization: { text: string; digest: string } | null = null;
   if (hasLaterCharges(later)) {
     const clinicName =
@@ -235,8 +244,9 @@ export async function POST(
         reason: check.reason,
         versionSent: parsed.data.recurringAuth?.version,
         terms: later,
+        ip: clientIp(req),
       });
-      return NextResponse.json({ error: RECURRING_AUTH_REFUSED[check.reason], code: "recurring_auth", reason: check.reason }, { status: 400 });
+      return NextResponse.json(await recurringAuthRefusal(check.reason, text, later), { status: 400 });
     }
     authorization = { text, digest: check.digest };
   }
@@ -488,6 +498,7 @@ export async function POST(
         text: authorization.text,
         digest: authorization.digest,
         ...saved,
+        paymentMethodId: pm.id,
         ip: clientIp(req),
         userAgent: req.headers.get("user-agent"),
       });

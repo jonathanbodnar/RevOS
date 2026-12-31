@@ -6,6 +6,16 @@ import { usMobile } from "@/lib/phone";
 import { SaveCardClient } from "./client";
 import { hasLaterCharges, planKind, recurringAuthText } from "@/lib/recurring-auth";
 import { cardUpdateCharges } from "@/lib/recurring-auth-server";
+import { linkPlanIds } from "@/lib/flows/send";
+
+/** The plan the link was sent for (a declined installment), if any. */
+function linkPlanIdsOf(metadataJson: string | null): string[] {
+  try {
+    return linkPlanIds(JSON.parse(metadataJson ?? "{}"));
+  } catch {
+    return [];
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +53,7 @@ export default async function SaveCardPage({
   const mobile = session.customer.phone ? usMobile(session.customer.phone) : null;
   // The recurring-billing box for the plan this card will pay (the route
   // rebuilds the same wording and refuses the card without it).
-  const plan = session.status === "completed" ? null : await cardUpdateCharges(session.customer.id);
+  const plan = session.status === "completed" ? null : await cardUpdateCharges(session.customer.id, linkPlanIdsOf(session.metadataJson));
   const recurringAuth =
     plan && hasLaterCharges(plan.terms)
       ? { text: recurringAuthText(plan.terms, { clinicName: session.clinic?.name ?? null, context: "card_update" }), plan: planKind(plan.terms) }

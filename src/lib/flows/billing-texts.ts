@@ -315,20 +315,48 @@ export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = 
  * next scheduled retry uses it; nothing is charged now. Card requests for
  * this patient stop. Never throws.
  */
+/**
+ * The plans a card saved from the save-card link takes over: a subscription
+ * whose renewal is being retried after a decline or whose card can't be
+ * charged, and a payment plan the link was sent for (a declined installment)
+ * or whose card can't be charged. (One already on the new card stays put.)
+ * The save-card page's recurring-billing box describes exactly these.
+ */
+export async function plansForNewCard(customerId: string, linkScheduleIds: string[] = []) {
+  const usableCard = async (id: string | null) => {
+    const card = id ? await prisma.paymentMethod.findUnique({ where: { id }, select: { isActive: true, fortisAccountVaultId: true } }) : null;
+    return !!card?.isActive && !!card.fortisAccountVaultId;
+  };
+  const subs = await prisma.subscription.findMany({
+    where: { customerId, status: "active", processor: "fortis" },
+    // Oldest first, so the save-card box reads the same on the page and in the route.
+    orderBy: { createdAt: "asc" },
+    select: { id: true, paymentMethodId: true, consecutiveFailures: true, amountCents: true, frequency: true, nextPaymentOn: true },
+  });
+  const plans = await prisma.paymentSchedule.findMany({
+    where: { customerId, status: "active", processor: "fortis" },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, paymentMethodId: true, paymentsJson: true },
+  });
+  const movingSubs: typeof subs = [];
+  for (const s of subs) {
+    if ((s.consecutiveFailures ?? 0) === 0 && (await usableCard(s.paymentMethodId))) continue;
+    movingSubs.push(s);
+  }
+  const movingPlans: typeof plans = [];
+  for (const p of plans) {
+    if (!linkScheduleIds.includes(p.id) && (await usableCard(p.paymentMethodId))) continue;
+    movingPlans.push(p);
+  }
+  return { subs: movingSubs, plans: movingPlans };
+}
+
 export async function afterCardSaved(input: { customerId: string; paymentMethodId: string; clinicId: string | null; paymentScheduleIds?: string[] }) {
   return safely("after card saved", async () => {
-    const subs = await prisma.subscription.findMany({
-      where: { customerId: input.customerId, status: "active", processor: "fortis" },
-      select: { id: true, paymentMethodId: true, consecutiveFailures: true },
-    });
+    const moving = await plansForNewCard(input.customerId, input.paymentScheduleIds ?? []);
     let switched = 0;
-    for (const s of subs) {
+    for (const s of moving.subs) {
       if (s.paymentMethodId === input.paymentMethodId) continue;
-      const card = s.paymentMethodId
-        ? await prisma.paymentMethod.findUnique({ where: { id: s.paymentMethodId }, select: { isActive: true, fortisAccountVaultId: true } })
-        : null;
-      const usable = !!card?.isActive && !!card.fortisAccountVaultId;
-      if ((s.consecutiveFailures ?? 0) === 0 && usable) continue;
       await prisma.subscription.update({ where: { id: s.id }, data: { paymentMethodId: input.paymentMethodId } });
       switched++;
       await logAudit({
@@ -342,18 +370,9 @@ export async function afterCardSaved(input: { customerId: string; paymentMethodI
     }
     // Payment plans: the plan the link was sent for (a declined installment),
     // or a plan with no usable card, takes the new card for its later installments.
-    const plans = await prisma.paymentSchedule.findMany({
-      where: { customerId: input.customerId, status: "active", processor: "fortis" },
-      select: { id: true, paymentMethodId: true, paymentsJson: true },
-    });
-    for (const p of plans) {
+    for (const p of moving.plans) {
       if (p.paymentMethodId === input.paymentMethodId) continue;
-      const card = p.paymentMethodId
-        ? await prisma.paymentMethod.findUnique({ where: { id: p.paymentMethodId }, select: { isActive: true, fortisAccountVaultId: true } })
-        : null;
-      const usable = !!card?.isActive && !!card.fortisAccountVaultId;
       const declined = /"status"\s*:\s*"failed"/.test(p.paymentsJson ?? "");
-      if (!(input.paymentScheduleIds ?? []).includes(p.id) && usable) continue;
       await prisma.paymentSchedule.update({ where: { id: p.id }, data: { paymentMethodId: input.paymentMethodId } });
       switched++;
       await logAudit({
