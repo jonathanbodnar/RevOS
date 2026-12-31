@@ -19,7 +19,6 @@ import { commissionStates } from "./commission";
 import { computeRunLines, SETTLED } from "./runs";
 import {
   chargebackLineNotes,
-  chargebackTimelines,
   chunks,
   clinicMoves,
   lateForWorkbook,
@@ -35,7 +34,6 @@ import {
 } from "./sources";
 import {
   centralDay,
-  chargebackLines,
   chargeLine,
   clinicBalance,
   dayOf,
@@ -145,7 +143,9 @@ export async function clinicLines(clinicId: string, window: LedgerWindow, now: D
 /**
  * Payments from before the clinic's floor that no run takes (the workbook
  * paid them, or they're from before its first run), at their dates, with the
- * refunds and chargebacks made before the floor. Workbook-imported Care Credit and
+ * refunds made before the floor. A chargeback on one never comes out of the
+ * clinic's share (no run takes it back), so it isn't here either: RevOS
+ * absorbs it (docs/payouts.md). Workbook-imported Care Credit and
  * clinic-collected sales are here too, whatever their date: the workbook
  * settled them.
  */
@@ -178,7 +178,6 @@ async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom:
   const op = outside.filter((o) => here(o, o.collectedOn) && (o.importBatchId || !loggedAfterWorkbook(cov, o)) && isOutsideMethod(o.method));
   const [chTaken, ccTaken, opTaken] = await Promise.all([onRuns("chargeId", ch.map((c) => c.id)), onRuns("careCreditId", cc.map((c) => c.id)), onRuns("outsidePaymentId", op.map((o) => o.id))]);
   const steps = await refundTimelines(ch);
-  const chargebacks = await chargebackTimelines(ch);
   const states = await commissionStates([...ch, ...cc, ...op].map((x) => x.customerId));
   const commissionFor = (customerId: string, source: "charge" | "carecredit" | "outside", id: string) => {
     const s = states.get(customerId);
@@ -200,8 +199,6 @@ async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom:
       add(line);
       before = sumAmounts([before, line]);
     }
-    const none = { grossCents: 0, baseCents: 0, clinicShareCents: 0, revosShareCents: 0, implementorFeeCents: 0, netCents: 0 };
-    for (const line of chargebackLines(c, cfg, chargebacks.get(c.id), steps.get(c.id) ?? [], none, floorFrom, { split: true })) add(line);
   }
   for (const c of cc) {
     if (ccTaken.has(c.id)) continue;
@@ -250,6 +247,30 @@ async function labelled(lines: Booked[]): Promise<LedgerLine[]> {
     implementorName: l.implementorId && l.implementorFeeCents !== 0 ? imps.get(l.implementorId) ?? null : null,
     description: describe(l),
   }));
+}
+
+/**
+ * Per clinic, whether a chargeback on a charge comes out of the clinic's
+ * share: only on a charge a payout run takes (on or after the clinic's floor,
+ * or one dated earlier that the workbook didn't have). Before it (paid by the
+ * workbook, or before its first run) no run takes a chargeback back, like a
+ * refund then, so RevOS absorbs it and Reports say so too (docs/payouts.md).
+ */
+export async function chargebackScopes(clinicIds: string[]): Promise<Map<string, (ch: { id: string; createdAt: Date }) => boolean>> {
+  const out = new Map<string, (ch: { id: string; createdAt: Date }) => boolean>();
+  for (const clinicId of [...new Set(clinicIds)]) {
+    const [first, clinic, cov] = await Promise.all([
+      prisma.payoutRun.findFirst({ where: { clinicId }, orderBy: { periodStart: "asc" }, select: { periodStart: true } }),
+      prisma.clinic.findUnique({ where: { id: clinicId }, select: { payoutsPaidThrough: true } }),
+      workbookCoverage(clinicId),
+    ]);
+    const paidThrough = clinic?.payoutsPaidThrough ? dayOf(clinic.payoutsPaidThrough) : null;
+    let floor: Day | null = first ? dayOf(first.periodStart) : null;
+    if (paidThrough && (!floor || floor <= paidThrough)) floor = addDays(paidThrough, 1);
+    const floorFrom = floor ? periodBounds(floor, floor).from : null;
+    out.set(clinicId, (ch) => !floorFrom || ch.createdAt >= floorFrom || lateForWorkbook(cov, ch));
+  }
+  return out;
 }
 
 export type ClinicLedger = {

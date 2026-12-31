@@ -36,7 +36,7 @@ import {
   type ClinicShareConfig,
 } from "../reporting";
 import { addDays, dayInTz, zonedTimeToUtc, type Day } from "../call-center/time";
-import { chargebackStateKey, chargedBackBefore, effectiveRefunded, type ChargebackTimeline } from "../disputes/chargeback-math";
+import { effectiveRefunded, type ChargebackTimeline } from "../disputes/chargeback-math";
 
 /** Payout periods are Central calendar days (RevOS bills at 8 PM Central). */
 export const PAYOUT_TZ = "America/Chicago";
@@ -241,64 +241,50 @@ export function chargebackAmounts(ch: ChargeIn, cfg: ClinicShareConfig, refunded
 }
 
 /**
- * Chargeback lines for a charge up to `to`: what its chargeback state takes
- * now (or gives back, once reversed) less what lines already took
- * (`booked`, the charge's chargeback lines on other runs, the last dated
- * `bookedThrough`). One line dated at the last change, or with `split` one
- * per change since `bookedThrough` on its own day (the clinic ledger). Keyed
- * by the state (chargebackStateKey), so a state is paid once.
+ * Chargeback lines for a charge, one per change before `to`: the money going
+ * out to the bank or coming back (`chargeback:<case>:out:<n>` /
+ * `:back:<n>`), and a refund made while it was out, which takes back less
+ * on top (`chargeback:<charge>:refund:<n>`). Each line is what that change
+ * moved, from the whole history in order, so it's the same on every rerun
+ * and each change is paid once (callers skip keys another run holds). A line
+ * dated on or after `to` is a later run's.
  */
-export function chargebackLines(
-  ch: ChargeIn,
-  cfg: ClinicShareConfig,
-  t: ChargebackTimeline | undefined,
-  refunds: RefundStep[],
-  booked: Amounts,
-  to: Date,
-  opts: { split?: boolean; bookedThrough?: Date | null } = {},
-): PayoutLineDraft[] {
+export function chargebackLines(ch: ChargeIn, cfg: ClinicShareConfig, t: ChargebackTimeline | undefined, refunds: RefundStep[], to: Date): PayoutLineDraft[] {
   if (!t || !t.steps.length) return [];
-  // Every moment the state could change: the chargeback's own changes and the charge's refunds.
-  const points = [...new Set([...t.steps.map((s) => s.at.getTime()), ...refunds.map((s) => s.at.getTime())])]
-    .filter((p) => p < to.getTime())
-    .sort((a, b) => a - b);
-  if (!points.length) return [];
-  const lineAt = (p: number, before: Amounts): PayoutLineDraft | null => {
-    const after = new Date(p + 1);
-    const refunded = refundedBefore(refunds, after);
-    const target = chargebackAmounts(ch, cfg, refunded, chargedBackBefore(t, after));
-    const d = {
-      grossCents: target.grossCents - before.grossCents,
-      baseCents: target.baseCents - before.baseCents,
-      clinicShareCents: target.clinicShareCents - before.clinicShareCents,
-      revosShareCents: target.revosShareCents - before.revosShareCents,
-    };
-    if (Object.values(d).every((v) => v === 0)) return null;
-    return blank({
-      ...d,
-      netCents: d.clinicShareCents,
-      lineKey: chargebackStateKey(ch.id, t, after, refunded),
-      kind: "chargeback",
-      chargeId: ch.id,
-      customerId: ch.customerId,
-      occurredOn: new Date(p),
-      method: "revos",
-    });
-  };
-  if (!opts.split) {
-    const line = lineAt(points[points.length - 1], booked);
-    return line ? [line] : [];
-  }
+  type Ev = { at: number; key: string; refundTo?: number; out?: boolean };
+  const events: Ev[] = [
+    ...refunds.map((r, i): Ev => ({ at: r.at.getTime(), key: `chargeback:${ch.id}:refund:${i + 1}`, refundTo: r.to })),
+    ...t.steps.map((s): Ev => ({ at: s.at.getTime(), key: `chargeback:${s.key}`, out: s.out })),
+  ].sort((a, b) => a.at - b.at || (a.refundTo !== undefined ? 0 : 1) - (b.refundTo !== undefined ? 0 : 1));
   const out: PayoutLineDraft[] = [];
-  let before = booked;
-  // What booked lines took is the state as of their last day: only later changes are new.
-  const since = opts.bookedThrough?.getTime() ?? -Infinity;
-  for (const p of points) {
-    if (p <= since) continue;
-    const line = lineAt(p, before);
-    if (!line) continue;
-    out.push(line);
-    before = sumAmounts([before, line]);
+  let refunded = 0;
+  let charged = false;
+  let before: Amounts = NO_AMOUNTS;
+  for (const e of events) {
+    if (e.refundTo !== undefined) refunded = e.refundTo;
+    else charged = !!e.out;
+    const after = chargebackAmounts(ch, cfg, refunded, charged ? t.cents : 0);
+    const d = {
+      grossCents: after.grossCents - before.grossCents,
+      baseCents: after.baseCents - before.baseCents,
+      clinicShareCents: after.clinicShareCents - before.clinicShareCents,
+      revosShareCents: after.revosShareCents - before.revosShareCents,
+    };
+    before = after;
+    if (e.at >= to.getTime()) break;
+    if (Object.values(d).every((v) => v === 0)) continue;
+    out.push(
+      blank({
+        ...d,
+        netCents: d.clinicShareCents,
+        lineKey: e.key,
+        kind: "chargeback",
+        chargeId: ch.id,
+        customerId: ch.customerId,
+        occurredOn: new Date(e.at),
+        method: "revos",
+      }),
+    );
   }
   return out;
 }

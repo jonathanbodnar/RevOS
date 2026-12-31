@@ -267,7 +267,9 @@ export async function computeRunLines(
   }
 
   // Chargebacks, counted like refunds: on the run that pays the sale, or
-  // (paid already) the next run of the clinic whose run paid it.
+  // (paid already) the next run of the clinic whose run paid it. One line per
+  // change, keyed by it, so a change another run took (a later run, when
+  // this one was reopened) is never taken again.
   for (const ch of byId.values()) {
     const t = chargebacks.get(ch.id);
     if (!t) continue;
@@ -276,10 +278,7 @@ export async function computeRunLines(
     if (paidBy) {
       if (elsewhere.some((l) => l.run.status === "draft") || paidBy.run.clinicId !== clinicId) continue;
     } else if (!candidates.has(ch.id)) continue;
-    const bookedLines = elsewhere.filter((l) => l.kind === "chargeback");
-    const booked = sumAmounts(bookedLines);
-    const bookedThrough = bookedLines.reduce<Date | null>((m, l) => (!m || l.occurredOn > m ? l.occurredOn : m), null);
-    for (const line of chargebackLines(ch, cfg, t, steps.get(ch.id) ?? [], booked, to, { split: opts.split, bookedThrough })) {
+    for (const line of chargebackLines(ch, cfg, t, steps.get(ch.id) ?? [], to)) {
       if (!takenKeys.has(line.lineKey)) lines.push(line);
     }
   }
@@ -314,8 +313,8 @@ export async function computeRunLines(
       continue;
     }
     if (move.kind === "take_back") {
-      // On the refund that left no sale money, when it's on this run.
-      const refundAt = lines.reduce((best, l, i) => (l.customerId === customerId && l.kind === "refund" && (best < 0 || l.occurredOn >= lines[best].occurredOn) ? i : best), -1);
+      // On the refund (or chargeback, which counts like one) that left no sale money, when it's on this run.
+      const refundAt = lines.reduce((best, l, i) => (l.customerId === customerId && (l.kind === "refund" || (l.kind === "chargeback" && l.netCents < 0)) && (best < 0 || l.occurredOn >= lines[best].occurredOn) ? i : best), -1);
       if (refundAt >= 0) {
         lines[refundAt] = withTakeBack(lines[refundAt], move);
         continue;

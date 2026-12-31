@@ -4,11 +4,13 @@
  * charging the card the bank has a dispute on, until a person decides.
  *
  * When a new case arrives (any reason, not already reversed; never the cases
- * of the very first import, which are history):
- *   - the plan the disputed charge came from is put on hold, and so is every
- *     other active plan of the patient that charges the disputed card;
+ * of the very first import, which are history), once (the case is claimed
+ * first):
  *   - the disputed card (and its duplicate rows: same patient, last 4 and
- *     expiry) is blocked from every charge path (payments.ts refuses it);
+ *     expiry) is blocked from every charge path (payments.ts refuses it) and
+ *     stops being the default;
+ *   - then the plan the disputed charge came from is put on hold, and so is
+ *     every active plan that charges the disputed card, whoever's it is;
  *   - plans on other cards keep billing; the alert names them.
  * A held plan is skipped by the billing run with outcome "held": no charge,
  * no retry, no failed payment, no dunning or update-card texts. Resuming it
@@ -21,7 +23,8 @@
 import { prisma } from "../prisma";
 import { logAudit } from "../audit";
 import { addFrequency, parseScheduleItems } from "../billing";
-import { BLOCKED_CARD_MESSAGE } from "./blocked";
+import { BLOCKED_CARD_MESSAGE, isBlockedCard } from "./blocked";
+import { linkedCard, UNLINKED_CARD_MESSAGE } from "../linked-card";
 
 export const HOLD_REASON = "card_disputed";
 export const BLOCK_REASON = "disputed";
@@ -35,7 +38,7 @@ export class HoldError extends Error {
 
 type PlanRef = { kind: "subscription" | "schedule"; id: string };
 export type HoldOutcome = {
-  action: "held" | "nothing_to_hold" | "historic" | "historic_in_use" | "reversed" | "unmatched";
+  action: "held" | "nothing_to_hold" | "historic" | "historic_in_use" | "reversed" | "unmatched" | "claimed";
   held: PlanRef[];
   blockedCardIds: string[];
   /** The patient's active plans on other cards: still billing. */
@@ -73,50 +76,73 @@ async function planOfCharge(charge: { id: string; customerId: string; fortisTran
   return out.filter((p) => !seen.has(`${p.kind}:${p.id}`) && !!seen.add(`${p.kind}:${p.id}`));
 }
 
+/** A claim on a case older than this never finished (a crash): another run may take it. */
+const CLAIM_STALE_MS = 10 * 60 * 1000;
+export const CLAIMED = "claimed";
+
 /**
- * What a case does to billing, once (Dispute.billingAction records it). New
- * cases hold and block; historic ones only block a card no active plan uses.
+ * What a case does to billing, once (Dispute.billingAction records it). The
+ * case is claimed first (billingAction "claimed", set only if nobody else
+ * has it), so two syncs never both hold and post. New cases block the card
+ * and then hold its plans; historic ones only block a card no active plan
+ * uses. A case not matched to its payment yet is released for the next run.
  */
 export async function applyDisputeBilling(disputeId: string, opts: { historic: boolean; now?: Date }): Promise<HoldOutcome> {
   const now = opts.now ?? new Date();
+  const none: HoldOutcome = { action: "unmatched", held: [], blockedCardIds: [], stillBilling: [] };
+  const claimed = await prisma.dispute.updateMany({
+    where: { id: disputeId, OR: [{ billingAction: null }, { billingAction: CLAIMED, billingActionAt: { lt: new Date(now.getTime() - CLAIM_STALE_MS) } }] },
+    data: { billingAction: CLAIMED, billingActionAt: now },
+  });
+  if (!claimed.count) {
+    const had = await prisma.dispute.findUnique({ where: { id: disputeId }, select: { billingAction: true } });
+    return { ...none, action: (had?.billingAction as HoldOutcome["action"]) ?? "unmatched" };
+  }
   const d = await prisma.dispute.findUnique({
     where: { id: disputeId },
-    select: { id: true, status: true, customerId: true, clinicId: true, last4: true, billingAction: true, caseNumber: true, charge: { select: { id: true, customerId: true, paymentMethodId: true, fortisTransactionId: true, paymentLinkId: true } } },
+    select: { id: true, status: true, customerId: true, clinicId: true, last4: true, caseNumber: true, charge: { select: { id: true, customerId: true, paymentMethodId: true, fortisTransactionId: true, paymentLinkId: true } } },
   });
-  const none: HoldOutcome = { action: "unmatched", held: [], blockedCardIds: [], stillBilling: [] };
-  if (!d || d.billingAction) return { ...none, action: (d?.billingAction as HoldOutcome["action"]) ?? "unmatched" };
-  const customerId = d.charge?.customerId ?? d.customerId;
-  if (!d.charge || !customerId) return none; // matched later: tried again then
-  const record = async (action: HoldOutcome["action"]) => {
-    await prisma.dispute.updateMany({ where: { id: d.id, billingAction: null }, data: { billingAction: action, billingActionAt: now } });
+  const finish = async (action: HoldOutcome["action"] | null) => {
+    await prisma.dispute.updateMany({ where: { id: disputeId, billingAction: CLAIMED, billingActionAt: now }, data: { billingAction: action, billingActionAt: action ? now : null } });
   };
+  const customerId = d?.charge?.customerId ?? d?.customerId;
+  if (!d || !d.charge || !customerId) {
+    await finish(null); // matched later: tried again then
+    return none;
+  }
 
   const cards = await sameCardRows(customerId, { id: d.charge.paymentMethodId, last4: d.last4 });
   const cardIds = cards.map((c) => c.id);
+  // Any plan on the card, whoever's it is (a card can pay for someone else's plan).
   const onCard = async () => ({
-    subs: cardIds.length ? await prisma.subscription.findMany({ where: { customerId, status: "active", paymentMethodId: { in: cardIds } }, select: { id: true } }) : [],
-    schedules: cardIds.length ? await prisma.paymentSchedule.findMany({ where: { customerId, status: "active", paymentMethodId: { in: cardIds } }, select: { id: true } }) : [],
+    subs: cardIds.length ? await prisma.subscription.findMany({ where: { status: "active", paymentMethodId: { in: cardIds } }, select: { id: true } }) : [],
+    schedules: cardIds.length ? await prisma.paymentSchedule.findMany({ where: { status: "active", paymentMethodId: { in: cardIds } }, select: { id: true } }) : [],
   });
 
   if (opts.historic) {
     // History: never holds a plan. Blocks the card only if nothing active uses it.
     const inUse = await onCard();
     if (inUse.subs.length || inUse.schedules.length) {
-      await record("historic_in_use");
+      await finish("historic_in_use");
       return { ...none, action: "historic_in_use" };
     }
     const blocked = await blockCards(cardIds, d.id, now);
     if (blocked.length) {
       await logAudit({ actorRole: "SYSTEM", clinicId: d.clinicId, action: "dispute.card_blocked", targetType: "Dispute", targetId: d.id, metadata: { cardIds: blocked, historic: true, caseNumber: d.caseNumber } });
     }
-    await record("historic");
+    await finish("historic");
     return { ...none, action: "historic", blockedCardIds: blocked };
   }
   if (d.status === "REVERSED") {
-    await record("reversed");
+    await finish("reversed");
     return { ...none, action: "reversed" };
   }
 
+  // The card first, so nothing charges it while its plans are being held.
+  const blocked = await blockCards(cardIds, d.id, now);
+  if (blocked.length) {
+    await logAudit({ actorRole: "SYSTEM", clinicId: d.clinicId, action: "dispute.card_blocked", targetType: "Dispute", targetId: d.id, metadata: { cardIds: blocked, caseNumber: d.caseNumber } });
+  }
   const source = await planOfCharge({ id: d.charge.id, customerId, fortisTransactionId: d.charge.fortisTransactionId, paymentLinkId: d.charge.paymentLinkId });
   const inUse = await onCard();
   const targets: PlanRef[] = [...source];
@@ -129,15 +155,11 @@ export async function applyDisputeBilling(disputeId: string, opts: { historic: b
     if (seen.has(k)) continue;
     seen.add(k);
     const data = { heldAt: now, heldReason: HOLD_REASON, heldDisputeId: d.id };
-    const where = { id: p.id, customerId, status: "active", heldAt: null };
+    const where = { id: p.id, status: "active", heldAt: null };
     const r = p.kind === "subscription" ? await prisma.subscription.updateMany({ where, data }) : await prisma.paymentSchedule.updateMany({ where, data });
     if (r.count) held.push(p);
   }
-  const blocked = await blockCards(cardIds, d.id, now);
   const stillBilling = await stillBillingFor(customerId);
-  if (blocked.length) {
-    await logAudit({ actorRole: "SYSTEM", clinicId: d.clinicId, action: "dispute.card_blocked", targetType: "Dispute", targetId: d.id, metadata: { cardIds: blocked, caseNumber: d.caseNumber } });
-  }
   await logAudit({
     actorRole: "SYSTEM",
     clinicId: d.clinicId,
@@ -153,15 +175,26 @@ export async function applyDisputeBilling(disputeId: string, opts: { historic: b
     },
   });
   const action = held.length || blocked.length ? "held" : "nothing_to_hold";
-  await record(action);
+  await finish(action);
   return { action, held, blockedCardIds: blocked, stillBilling };
 }
 
+/**
+ * Block card rows for a dispute. A blocked card is no longer anyone's
+ * default: the patient's newest active card that isn't blocked becomes it.
+ */
 async function blockCards(ids: string[], disputeId: string, now: Date): Promise<string[]> {
   const out: string[] = [];
   for (const id of ids) {
     const r = await prisma.paymentMethod.updateMany({ where: { id, blockedAt: null }, data: { blockedAt: now, blockedReason: BLOCK_REASON, blockedDisputeId: disputeId } });
     if (r.count) out.push(id);
+  }
+  if (!ids.length) return out;
+  const rows = await prisma.paymentMethod.findMany({ where: { id: { in: ids } }, select: { id: true, customerId: true, isDefault: true } });
+  for (const customerId of new Set(rows.filter((r) => r.isDefault).map((r) => r.customerId))) {
+    await prisma.paymentMethod.updateMany({ where: { customerId, isDefault: true, blockedAt: { not: null } }, data: { isDefault: false } });
+    const next = await prisma.paymentMethod.findFirst({ where: { customerId, isActive: true, blockedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    if (next) await prisma.paymentMethod.updateMany({ where: { id: next.id }, data: { isDefault: true } });
   }
   return out;
 }
@@ -209,9 +242,12 @@ export async function resumePlan(input: { kind: "subscription" | "schedule"; id:
   if (!plan.heldAt) throw new HoldError("That plan isn't on hold.", 409);
   if (plan.status !== "active") throw new HoldError("That plan isn't active any more.", 409);
   const cardId = input.paymentMethodId || plan.paymentMethodId;
-  const card = cardId ? await prisma.paymentMethod.findUnique({ where: { id: cardId }, select: { id: true, customerId: true, isActive: true, blockedAt: true, fortisAccountVaultId: true } }) : null;
+  const card = cardId ? await prisma.paymentMethod.findUnique({ where: { id: cardId } }) : null;
   if (!card || card.customerId !== plan.customerId || !card.isActive) throw new HoldError("Pick one of the patient's active cards.");
-  if (card.blockedAt) throw new HoldError(input.paymentMethodId ? BLOCKED_CARD_MESSAGE : "This plan's card has a dispute with the bank. Pick a different card to resume it.", 409);
+  // The card billing will charge: this row, or its Fortis-linked twin (linked-card.ts).
+  const charged = await linkedCard(card);
+  if (isBlockedCard(card, charged)) throw new HoldError(input.paymentMethodId ? BLOCKED_CARD_MESSAGE : "This plan's card has a dispute with the bank. Pick a different card to resume it.", 409);
+  if (!charged) throw new HoldError(UNLINKED_CARD_MESSAGE, 409);
 
   const cleared = { heldAt: null, heldReason: null, heldDisputeId: null };
   let changed = 0;
@@ -223,9 +259,20 @@ export async function resumePlan(input: { kind: "subscription" | "schedule"; id:
     });
     changed = r.count;
   } else {
-    // An installment plan keeps its dates; one due before the new day moves to it.
+    // The unpaid installments move together by the time held (from the first
+    // one that's due to the new day), so they keep their spacing and the
+    // overdue ones aren't all charged on one day.
     const items = parseScheduleItems((plan as { paymentsJson: string | null }).paymentsJson);
-    for (const it of items) if (it.status === "pending" && it.date && it.date < input.nextDay) it.date = input.nextDay;
+    const first = items.filter((it) => it.status === "pending" && it.date).map((it) => it.date).sort()[0];
+    const shiftDays = first && first < input.nextDay ? Math.round((Date.parse(`${input.nextDay}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000) : 0;
+    if (shiftDays > 0) {
+      for (const it of items) {
+        if (it.status !== "pending" || !it.date) continue;
+        const d = new Date(`${it.date}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + shiftDays);
+        it.date = d.toISOString().slice(0, 10);
+      }
+    }
     const r = await prisma.paymentSchedule.updateMany({
       where: { id: plan.id, heldAt: { not: null }, status: "active" },
       data: { ...cleared, paymentMethodId: card.id, paymentsJson: JSON.stringify(items) },
@@ -245,12 +292,16 @@ export async function resumePlan(input: { kind: "subscription" | "schedule"; id:
   return { ok: true as const };
 }
 
-/** Unblock a disputed card (super admin only): RevOS may charge it again. Its held plans stay held until resumed. */
+/**
+ * Unblock a disputed card (super admin only): RevOS may charge it again, and
+ * its duplicate rows with it. Its held plans stay held until resumed.
+ */
 export async function unblockCard(paymentMethodId: string, actor: { id: string; role: string }) {
-  const card = await prisma.paymentMethod.findUnique({ where: { id: paymentMethodId }, select: { id: true, blockedAt: true, blockedDisputeId: true, customer: { select: { clinicId: true } } } });
+  const card = await prisma.paymentMethod.findUnique({ where: { id: paymentMethodId }, select: { id: true, customerId: true, lastDigits: true, blockedAt: true, blockedDisputeId: true, customer: { select: { clinicId: true } } } });
   if (!card) throw new HoldError("That card wasn't found.", 404);
   if (!card.blockedAt) throw new HoldError("That card isn't blocked.", 409);
-  await prisma.paymentMethod.updateMany({ where: { id: card.id, blockedAt: { not: null } }, data: { blockedAt: null, blockedReason: null, blockedDisputeId: null } });
+  const rows = await sameCardRows(card.customerId, { id: card.id, last4: card.lastDigits });
+  await prisma.paymentMethod.updateMany({ where: { id: { in: rows.map((r) => r.id) }, blockedAt: { not: null } }, data: { blockedAt: null, blockedReason: null, blockedDisputeId: null } });
   await logAudit({
     actorId: actor.id,
     actorRole: actor.role,
@@ -258,7 +309,7 @@ export async function unblockCard(paymentMethodId: string, actor: { id: string; 
     action: "dispute.card_unblocked",
     targetType: "PaymentMethod",
     targetId: card.id,
-    metadata: { disputeId: card.blockedDisputeId },
+    metadata: { disputeId: card.blockedDisputeId, cardIds: rows.map((r) => r.id) },
   });
   return { ok: true as const };
 }

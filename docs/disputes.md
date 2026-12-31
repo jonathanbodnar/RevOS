@@ -54,18 +54,28 @@ who won, and RevOS shows it as "Closed".
 JB, Dec 2026: "Stop billing, alert". RevOS never resolves a case: answering,
 accepting or fighting it happens in Fortis, and RevOS never changes a charge
 because of one. When a **new** case arrives (any reason, unless it's already
-reversed):
+reversed), once per case (the sync claims it first, so two runs never both
+act on it):
 
-- the plan the disputed charge came from is put **on hold** (subscription or
-  payment plan, found from its billing attempt, its plan item or its payment
-  link), and so is every other active plan of the patient that charges the
-  disputed card;
-- the disputed card is **blocked**, with its duplicate rows (same patient,
-  last 4 and expiry). RevOS refuses to charge it anywhere: renewals, retries,
-  installments, one-off and hold charges, a new plan, swap card, restart, the
-  no-show fee, the pay and save-card pages (the same card typed again stays
-  blocked) and being made the default. `payments.charge` / `authHold` refuse
-  it too (`PaymentError` "rejected"), whoever asks;
+- the disputed card is **blocked** first, with its duplicate rows (same
+  patient, last 4 and expiry). It stops being the default; the patient's
+  newest active card without a dispute becomes it. RevOS refuses to charge
+  it anywhere:
+  - renewals, retries and installments;
+  - one-off charges, holds and capturing a hold;
+  - a new plan, swap card, restart and the no-show fee;
+  - the pay and save-card pages: the same card typed again, even after its
+    row was removed, stays blocked (the save carries the block onto the row);
+  - being made the default.
+
+  `payments.charge`, `authHold` and `capture` refuse it too
+  (`PaymentError` "rejected"), whoever asks. Each refusal is recorded
+  (`dispute.charge_refused`, with where), and the pay page records
+  `card_disputed` as its failure reason;
+- then the plan the disputed charge came from is put **on hold**
+  (subscription or payment plan, found from its billing attempt, its plan
+  item or its payment link), and so is every active plan that charges the
+  disputed card, whoever's plan it is;
 - plans on other cards keep billing. The Slack alert says what's held and
   what's still billing ("Billing held for … Resume in RevOS if they should
   keep paying"; "Still billing: subscription on ••1111, next …"). A case
@@ -79,42 +89,58 @@ finds on a blocked card is put on hold there.
 
 **Resume** (super admins and billing; on the patient's page for super admins,
 and on Admin → Disputes) asks for the next billing date (its due date, or
-tomorrow when that's past) and a card without a dispute. A subscription bills
-from that day (its billing day moves there, and earlier declines no longer
-count); a payment plan's items due before that day move to it. **Unblock
-card** (super admins) lets RevOS charge the card again; its plans stay held
-until someone resumes them. Clinic users see the hold, read-only.
+tomorrow when that's past) and a card that has no dispute and is connected to
+Fortis. A subscription bills from that day (its billing day moves there, and
+earlier declines no longer count). A payment plan's unpaid installments move
+together by the time held, from the first one due to the new day, so they
+keep their spacing. **Unblock card** (super admins) lets RevOS charge the card
+and its duplicate rows again; its plans stay held until someone resumes them.
+Clinic users see the hold, read-only.
 
 Cases the **first import** kept (`Dispute.firstImport`) are history: they
 never hold a plan. On the first run after this shipped, their cards were
-blocked only if no active plan used them (`billingAction` `historic`); the
-others were left alone (`historic_in_use`) for JB to decide.
-`Dispute.billingAction` records what each case did: `held`,
-`nothing_to_hold`, `historic`, `historic_in_use` or `reversed`.
+blocked only if no active plan used them (`billingAction` `historic`). The
+others (`historic_in_use`) are left for a person: Admin → Disputes shows
+"Card still billing an active plan: decide", and that run posted one Slack
+line saying how many. `Dispute.billingAction` records what each case did:
+`held`, `nothing_to_hold`, `reversed`, `historic` or `historic_in_use`
+(`claimed` while a run works on it).
 
 ## Lost chargebacks count like refunds (`chargeback-math.ts`)
 
-From the Dispute rows only (never the charge):
+From the Dispute rows and each case's status history (the status it had when
+first seen, from `dispute.received`, and each `dispute.status_changed`),
+never from the charge:
 
-- the money is back with us only while the charge's latest case is
-  `REVERSED`; otherwise it's charged back (`CLOSED` doesn't say who won, so it
-  counts as lost);
-- it goes out on the day the first case after the last reversal arrived (a
-  pre-arbitration after a reversal takes it out again), and comes back when
-  RevOS first saw `REVERSED` (a case the first import kept already reversed
-  nets to nothing);
+- the money goes out on the day a case arrived (Fortis's received day, a
+  calendar day, taken as that day in Central where payout periods are);
+- it comes back when RevOS first saw that case `REVERSED`. `REVERSED` then
+  `CLOSED` stays back (the case closed in our favour); `REVERSED` then `OPEN`
+  goes out again;
+- a later case on the same sale (a second chargeback, a pre-arbitration)
+  takes it out again from its received day; only the latest case moves it;
+- a case the first import kept already reversed nets to nothing, and one
+  never reversed (`CLOSED` alone) stays charged back;
 - a charge both refunded and charged back loses the larger of the two at
   each point in time, never both.
 
-Payout runs take the clinic's share back on a **Chargeback** line (and give it
-back on a later one if the bank reverses it): on the run that pays the sale,
-or the next run of the clinic whose run paid it (`docs/payouts.md`). The
-commission doesn't move (as for a refund that leaves sale money). Reports
-show a separate **Chargebacks** figure and the clinic balances a
-**Chargebacks** column; RevOS NET and revenue count the money as gone. The
+Payout runs take the clinic's share back on a **Chargeback** line per change
+(`chargeback:<case>:out:<n>` / `:back:<n>`, and `chargeback:<charge>:refund:<n>`
+for a refund made while it was out), on the run that pays the sale, or the
+next run of the clinic whose run paid it. Each change is taken once, so a run
+reopened after a later run gave the share back keeps its own line. A sale
+fully charged back gives the commission back the way a full refund does: the
+clinic nets $0 and payroll doesn't pay it. Reports show a separate
+**Chargebacks** figure and the clinic balances (Reports and Admin → Payouts)
+a **Chargebacks** column; RevOS NET and revenue count the money as gone. The
 clinic's earnings page and API (`chargebacksCents`, lines with `kind`
-`chargeback`) show it too. A chargeback before a clinic's runs start (the
-workbook paid that period) is history, like a refund then.
+`chargeback`) show it too.
+
+A chargeback on a charge from before a clinic's payout runs start (paid by
+the workbook, or before its first run) never comes out of the clinic's share,
+the same as a refund then: no run takes it, the ledger doesn't show it, and
+Reports leave the clinic's share alone and take it from RevOS's share
+instead.
 
 ## Running it
 
@@ -139,8 +165,13 @@ workbook paid that period) is history, like a refund then.
   - `flow.winback.stopped` with `reason: disputed`.
   - `dispute.billing_held`: the plans held, the cards blocked and what's
     still billing (or, from the billing run, `by: "billing"`).
-  - `dispute.card_blocked`, `dispute.card_unblocked`, `dispute.billing_resumed`
-    (the new date, the card and whether it changed).
+  - `dispute.card_blocked`, `dispute.card_unblocked` (with the duplicate
+    rows), `dispute.billing_resumed` (the new date, the card and whether it
+    changed).
+  - `dispute.charge_refused`: a charge, hold, capture, plan or default refused
+    because the card is blocked, with where.
+  - `dispute.alert` kinds `billing_held` (a hold after the alert) and
+    `historic_in_use` (the one-time line).
 - **Views:**
   - `ui.admin_disputes.view`, with the filter and counts.
   - `ui.patient.dispute_banner.view`, with the number of cases and open ones.
@@ -152,5 +183,6 @@ workbook paid that period) is history, like a refund then.
   - `ui.disputes.error`
   - `ui.billing_hold.resume_open`, `ui.billing_hold.resume_save`,
     `ui.billing_hold.resume_cancel` (target = the plan, detail = patient or
-    disputes), `ui.billing_hold.unblock` (target = the card),
-    `ui.billing_hold.error`
+    disputes), `ui.billing_hold.unblock` and `ui.billing_hold.unblock_cancel`
+    (target = the card), `ui.billing_hold.error`
+  - The pay page's `ui.pay.result` reason `card_disputed`.

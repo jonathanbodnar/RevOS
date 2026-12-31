@@ -37,7 +37,7 @@ import { fortis, fortisConfigured, type FortisChargeback, type FortisTransaction
 import { postSlackMessage, type AlertDelivery } from "../notify";
 import { formatMoneyCents } from "../format";
 import { cycleLabel, disputeDay, disputeStatusLabel } from "./labels";
-import { applyDisputeBilling, stillBillingFor } from "./billing-hold";
+import { applyDisputeBilling, CLAIMED, stillBillingFor } from "./billing-hold";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far either side of the sale's day the card-and-amount match looks. */
@@ -416,7 +416,8 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
   // holds the plans on the disputed card; the first import's cases are
   // history and only block a card nothing active uses.
   const pendingBilling = await prisma.dispute.findMany({
-    where: { billingAction: null, chargeId: { not: null } },
+    // Not done yet, or claimed by a run that never finished (applyDisputeBilling claims it first).
+    where: { chargeId: { not: null }, OR: [{ billingAction: null }, { billingAction: CLAIMED, billingActionAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) } }] },
     select: { id: true, firstImport: true, alertedAt: true, customerId: true, clinicId: true, caseNumber: true },
     orderBy: { firstSeenAt: "asc" },
     take: 200,
@@ -438,6 +439,16 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
     else if (o.action === "historic") result.billing.historic++;
     else if (o.action === "historic_in_use") result.billing.historicInUse++;
     else if (o.action === "reversed") result.billing.reversed++;
+  }
+  // Old cases whose card still pays an active plan: RevOS left those cards alone. One line says so.
+  if (result.billing.historicInUse) {
+    const n = result.billing.historicInUse;
+    const base = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/+$/, "");
+    const delivery = await post(
+      `:warning: ${n} older dispute${n === 1 ? "" : "s"} from before RevOS held billing ${n === 1 ? "is on a card that's" : "are on cards that are"} still billing an active plan. RevOS didn't block ${n === 1 ? "it" : "them"}: decide on ${base ? `<${base}/admin/disputes|Admin → Disputes>` : "Admin → Disputes"}.`,
+    );
+    tally(result, delivery);
+    await logAudit({ actorRole: "SYSTEM", action: "dispute.alert", targetType: "Dispute", targetId: "HISTORIC_IN_USE", metadata: { kind: "historic_in_use", cases: n, ...deliveryMeta(delivery) } });
   }
 
   // Alerts: each case once per status (alertedAt before the status's own time means not yet).

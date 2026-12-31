@@ -6,11 +6,13 @@ import { installPayoutsDb, payoutsDb, saveRun, type PayoutsDb } from "../test-he
 import { calcFee } from "../fees";
 import { computeRunLines, settleRun } from "./runs";
 import { clinicLines } from "./ledger";
+import { commissionLines } from "./payroll";
 import { chargeLine, clinicBalance, periodBounds, sumLines } from "./rules";
-import { chargebackTimeline, chargedBackBefore } from "../disputes/chargeback-math";
+import { chargebackTimeline, chargedBackBefore, fortisDayStart } from "../disputes/chargeback-math";
 
-// Lost chargebacks count like refunds (JB, Dec 2026): through payout runs and
-// the clinic ledger, on the in-memory payouts database. Made-up ids only.
+// Lost chargebacks count like refunds (JB, Dec 2026): through payout runs,
+// payroll and the clinic ledger, on the in-memory payouts database. Made-up
+// ids only.
 
 const NOW = new Date("2027-03-01T15:00:00Z");
 const RENEWAL = calcFee(25_000).totalCents; // $260.14
@@ -30,20 +32,26 @@ afterEach(() => {
   restore();
 });
 
+const CFG = { revosDownPaymentSharePct: 50, implementorFeeCents: 14_000, revosRecurringShareCents: 7_500 };
 const renewal = (at: string) => {
   const c = { id: `ch${++n}`, customerId: "p", clinicId: "A", amountCents: RENEWAL, refundedCents: 0, description: "Subscription renewal (auto)", createdAt: new Date(at), status: "paid" };
   db.charges.push(c);
   return c;
 };
-const share = () => chargeLine(db.charges[0] as never, { revosDownPaymentSharePct: 50, implementorFeeCents: 14_000, revosRecurringShareCents: 7_500 }, null, 0).netCents;
-/** A case on a charge, received `on`; RevOS saw it `seen` (default: that day at noon). */
+const share = () => chargeLine(db.charges[0] as never, CFG, null, 0).netCents;
+/** A case on a charge, received `on` (a Fortis calendar day); RevOS saw it that day at noon UTC, with `status`. */
 const dispute = (chargeId: string, on: string, over: Row = {}) => {
   const seen = new Date(`${on}T12:00:00Z`);
-  const d = { id: `d${++n}`, caseNumber: `case-${n}`, chargeId, cycle: 1, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date(`${on}T00:00:00Z`), firstSeenAt: seen, statusChangedAt: seen, firstImport: false, ...over };
+  const d: Row = { id: `d${++n}`, caseNumber: `case-${n}`, chargeId, cycle: 1, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date(`${on}T00:00:00Z`), firstSeenAt: seen, statusChangedAt: seen, firstImport: false, ...over };
   db.disputes.push(d);
+  db.audit.push({ targetType: "Dispute", targetId: d.id, action: "dispute.received", createdAt: d.firstSeenAt, metadata: JSON.stringify({ status: d.status, firstImport: d.firstImport }) });
   return d;
 };
-const reverse = (d: Row, at: string) => Object.assign(d, { status: "REVERSED", statusChangedAt: new Date(at) });
+/** Fortis's status for a case changed, as a sync saw it at `at`. */
+const status = (d: Row, to: string, at: string) => {
+  db.audit.push({ targetType: "Dispute", targetId: d.id, action: "dispute.status_changed", createdAt: new Date(at), metadata: JSON.stringify({ from: d.status, to }) });
+  Object.assign(d, { status: to, statusChangedAt: new Date(at) });
+};
 const refund = (ch: Row, at: string) => {
   ch.refundedCents = ch.amountCents;
   ch.status = "refunded";
@@ -53,27 +61,30 @@ async function run(first: string, last: string, status = "paid") {
   return saveRun(db, "A", first, last, await computeRunLines("A", first, last, null, NOW), status);
 }
 const cb = (lines: { kind: string; netCents: number }[]) => lines.filter((l) => l.kind === "chargeback").map((l) => l.netCents);
+const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 async function ledgerNet() {
   const { lines } = await clinicLines("A", { from: null, to: null }, NOW);
   return { net: sumLines(lines).netCents, lines };
 }
 
-test("the money's state: out when a case arrives, back only while the latest case is reversed", () => {
-  const seen = (d: string) => new Date(`${d}T12:00:00Z`);
-  const c1 = { caseNumber: "1", cycle: 1, status: "REVERSED", amountCents: RENEWAL, receivedOn: new Date("2026-12-01"), firstSeenAt: seen("2026-12-01"), statusChangedAt: seen("2026-12-13"), firstImport: false };
-  const c2 = { caseNumber: "2", cycle: 2, status: "OPEN", amountCents: RENEWAL, receivedOn: new Date("2026-12-27"), firstSeenAt: seen("2026-12-27"), statusChangedAt: seen("2026-12-27"), firstImport: false };
+test("the money's state comes from each case's history: out on arrival, back when first seen reversed", () => {
+  const at = (d: string) => new Date(`${d}T12:00:00Z`);
+  const c1 = { caseNumber: "1", cycle: 1, amountCents: RENEWAL, receivedOn: new Date("2026-12-01T00:00:00Z"), firstSeenAt: at("2026-12-01"), firstImport: false, statuses: [{ at: at("2026-12-01"), status: "OPEN" }, { at: at("2026-12-13"), status: "REVERSED" }] };
+  const c2 = { caseNumber: "2", cycle: 2, amountCents: RENEWAL, receivedOn: new Date("2026-12-27T00:00:00Z"), firstSeenAt: at("2026-12-27"), firstImport: false, statuses: [{ at: at("2026-12-27"), status: "OPEN" }] };
   const t = chargebackTimeline([c2, c1], RENEWAL);
-  assert.deepEqual(t.steps.map((s) => [s.caseNumber, s.out]), [["1", true], ["1", false], ["2", true]]);
+  assert.deepEqual(t.steps.map((s) => s.key), ["1:out:1", "1:back:1", "2:out:1"]);
+  // A Fortis day is that calendar day in Central (where payout periods are), not UTC midnight.
+  assert.equal(t.steps[0].at.toISOString(), fortisDayStart(new Date("2026-12-01T00:00:00Z")).toISOString());
+  assert.equal(t.steps[0].at.toISOString(), "2026-12-01T06:00:00.000Z");
   assert.equal(chargedBackBefore(t, new Date("2026-12-05")), RENEWAL);
   assert.equal(chargedBackBefore(t, new Date("2026-12-20")), 0);
   assert.equal(chargedBackBefore(t, new Date("2026-12-28")), RENEWAL);
-  // Already reversed when the first import kept it: nets to nothing (out and back the day it arrived).
-  const kept = new Date("2026-12-29T12:00:00Z");
-  const old = chargebackTimeline([{ ...c1, firstSeenAt: kept, statusChangedAt: kept, firstImport: true }], RENEWAL);
+  // Kept reversed by the first import: nets to nothing (out and back the day it arrived).
+  const old = chargebackTimeline([{ ...c1, firstImport: true, statuses: [{ at: at("2026-12-29"), status: "REVERSED" }] }], RENEWAL);
   assert.equal(old.steps[0].at.getTime(), old.steps[1].at.getTime());
-  assert.equal(chargedBackBefore(old, new Date("2026-12-05")), 0);
-  // CLOSED doesn't say we won: still charged back.
-  assert.equal(chargedBackBefore(chargebackTimeline([{ ...c1, status: "CLOSED" }], RENEWAL), new Date("2027-01-01")), RENEWAL);
+  // Never reversed: CLOSED is still charged back.
+  const closed = chargebackTimeline([{ ...c1, statuses: [{ at: at("2026-12-01"), status: "OPEN" }, { at: at("2026-12-20"), status: "CLOSED" }] }], RENEWAL);
+  assert.equal(chargedBackBefore(closed, new Date("2027-01-01")), RENEWAL);
 });
 
 test("1. a chargeback in an open period: the run that pays the renewal takes the clinic's share back", async () => {
@@ -100,14 +111,13 @@ test("2. after the charge's run settled: the next run takes it back, once", asyn
   assert.match(l.lines.find((x) => x.kind === "chargeback")!.description ?? "", /^Chargeback \(case case-/);
 });
 
-test("3. reversed in the same period: nothing on the run; the ledger shows it out and back", async () => {
+test("3. reversed in the same period: out and back on the same run, nothing net", async () => {
   const ch = renewal("2026-11-03T02:00:00Z");
   await run("2026-11-01", "2026-11-30");
-  reverse(dispute(ch.id, "2026-12-10"), "2026-12-20T12:00:00Z");
+  status(dispute(ch.id, "2026-12-10"), "REVERSED", "2026-12-20T12:00:00Z");
   const dec = await run("2026-12-01", "2026-12-31");
-  assert.deepEqual(cb(dec.lines), []);
-  const l = await ledgerNet();
-  assert.equal(l.net, share());
+  assert.deepEqual(cb(dec.lines), [-share(), share()]);
+  assert.equal((await ledgerNet()).net, share());
 });
 
 test("4. reversed after settlement: the next run gives the share back", async () => {
@@ -116,12 +126,12 @@ test("4. reversed after settlement: the next run gives the share back", async ()
   const d = dispute(ch.id, "2026-12-10");
   const dec = await run("2026-12-01", "2026-12-31");
   assert.deepEqual(cb(dec.lines), [-share()]);
-  reverse(d, "2027-01-05T12:00:00Z");
+  status(d, "REVERSED", "2027-01-05T12:00:00Z");
   const jan = await run("2027-01-01", "2027-01-31");
   assert.deepEqual(cb(jan.lines), [share()]);
   const l = await ledgerNet();
   assert.equal(l.net, share());
-  assert.match(l.lines.filter((x) => x.kind === "chargeback").at(-1)!.description ?? "", /^Chargeback reversed/);
+  assert.match(l.lines.filter((x) => x.kind === "chargeback").at(-1)!.description ?? "", /^Chargeback reversed \(case/);
 });
 
 test("5. refunded, then charged back: the share comes back once (the refund), not twice", async () => {
@@ -145,23 +155,64 @@ test("6. charged back, then refunded: the refund line and a chargeback line that
   const jan = await run("2027-01-01", "2027-01-31");
   assert.equal(jan.net, 0);
   assert.deepEqual(cb(jan.lines), [share()]);
-  const l = await ledgerNet();
-  assert.equal(l.net, 0);
+  assert.equal((await ledgerNet()).net, 0);
 });
 
 test("7. a pre-arbitration after a reversal takes it out again", async () => {
   const ch = renewal("2026-11-26T02:00:00Z");
   await run("2026-11-01", "2026-11-30");
-  reverse(dispute(ch.id, "2026-12-01"), "2026-12-13T12:00:00Z");
+  status(dispute(ch.id, "2026-12-01"), "REVERSED", "2026-12-13T12:00:00Z");
   const dec = await run("2026-12-01", "2026-12-31");
-  assert.deepEqual(cb(dec.lines), []);
+  assert.equal(total(cb(dec.lines)), 0);
   dispute(ch.id, "2027-01-10", { cycle: 2 });
   const jan = await run("2027-01-01", "2027-01-31");
   assert.deepEqual(cb(jan.lines), [-share()]);
   assert.equal((await ledgerNet()).net, 0);
 });
 
-test("8. settling still checks the total: a chargeback that arrived after the draft was worked out is refused", async () => {
+test("8. reversed, then closed: the case closed in our favour, so the money stays back", async () => {
+  const ch = renewal("2026-11-03T02:00:00Z");
+  await run("2026-11-01", "2026-11-30");
+  const d = dispute(ch.id, "2026-12-10");
+  status(d, "REVERSED", "2026-12-20T12:00:00Z");
+  await run("2026-12-01", "2026-12-31");
+  status(d, "CLOSED", "2027-01-05T12:00:00Z");
+  const jan = await run("2027-01-01", "2027-01-31");
+  assert.deepEqual(cb(jan.lines), []);
+  assert.equal((await ledgerNet()).net, share());
+});
+
+test("9. reversed, then opened again: the bank took it back again", async () => {
+  const ch = renewal("2026-11-03T02:00:00Z");
+  await run("2026-11-01", "2026-11-30");
+  const d = dispute(ch.id, "2026-12-10");
+  status(d, "REVERSED", "2026-12-20T12:00:00Z");
+  await run("2026-12-01", "2026-12-31");
+  status(d, "OPEN", "2027-01-05T12:00:00Z");
+  const jan = await run("2027-01-01", "2027-01-31");
+  assert.deepEqual(cb(jan.lines), [-share()]);
+  assert.equal((await ledgerNet()).net, 0);
+  // Each change has its own key: out, back, out again.
+  const keys = (await ledgerNet()).lines.filter((l) => l.kind === "chargeback").map((l) => l.lineKey.split(":").slice(2).join(":"));
+  assert.deepEqual(keys, ["out:1", "back:1", "out:2"]);
+});
+
+test("10. reopening a run after a later run gave the share back: it keeps its own chargeback, never twice", async () => {
+  const ch = renewal("2026-11-03T02:00:00Z");
+  await run("2026-11-01", "2026-11-30");
+  const d = dispute(ch.id, "2026-12-10");
+  const dec = await run("2026-12-01", "2026-12-31");
+  assert.deepEqual(cb(dec.lines), [-share()]);
+  status(d, "REVERSED", "2027-01-05T12:00:00Z");
+  const jan = await run("2027-01-01", "2027-01-31");
+  assert.deepEqual(cb(jan.lines), [share()]);
+  // December reopened and worked out again: still its own −share, not −2 × share.
+  db.payoutRuns.find((r) => r.id === dec.runId)!.status = "draft";
+  const again = await computeRunLines("A", "2026-12-01", "2026-12-31", dec.runId, NOW);
+  assert.deepEqual(cb(again), [-share()]);
+});
+
+test("11. settling still checks the total: a chargeback that arrived after the draft was worked out is refused", async () => {
   const ch = renewal("2026-12-03T02:00:00Z");
   const draft = saveRun(db, "A", "2026-12-01", "2026-12-31", await computeRunLines("A", "2026-12-01", "2026-12-31", null, NOW), "draft");
   // Just enough writes for refreshRun/settleRun on the in-memory rows.
@@ -190,18 +241,31 @@ test("8. settling still checks the total: a chargeback that arrived after the dr
   assert.equal(done.status, "closed");
   assert.deepEqual(cb(db.payoutLines.filter((l) => l.runId === draft.runId) as never), [-share()]);
   // Worked out again it's the same lines (same keys), so nothing is taken twice.
-  const again = await computeRunLines("A", "2027-01-01", "2027-01-31", null, NOW);
-  assert.deepEqual(cb(again), []);
+  assert.deepEqual(cb(await computeRunLines("A", "2027-01-01", "2027-01-31", null, NOW)), []);
 });
 
-test("a chargeback before the clinic's runs start is history: shown on its day, not taken by a run", async () => {
+test("12. a sale fully charged back gives the commission back, like a full refund: the clinic nets $0 and payroll doesn't pay it", async () => {
+  const T = calcFee(150_000).totalCents;
+  db.charges.push({ id: "sale", customerId: "p", clinicId: "A", amountCents: T, refundedCents: 0, description: "Down payment", createdAt: new Date("2026-12-03T18:00:00Z"), status: "paid" });
+  const dec = await run("2026-12-01", "2026-12-14");
+  assert.equal(dec.net, 61_000);
+  assert.equal(dec.fee, 14_000);
+  dispute("sale", "2026-12-20", { amountCents: T });
+  const late = await run("2026-12-15", "2026-12-31");
+  // −$750 share, +$140 commission back, on the chargeback line.
+  assert.equal(late.net, -61_000);
+  assert.equal(late.fee, -14_000);
+  assert.equal((await ledgerNet()).net, 0);
+  assert.equal(total((await commissionLines("2026-12-01", "2026-12-31")).map((l) => l.amountCents)), 0, "payroll pays nothing for it");
+});
+
+test("13. a chargeback on a charge the workbook paid (before the clinic's runs) never comes out of the clinic's share", async () => {
   db.clinics.A.payoutsPaidThrough = new Date("2026-11-30T00:00:00Z");
   const ch = renewal("2026-10-03T02:00:00Z");
-  // The revenue workbook paid it (and so through November).
   db.imports.push({ clinicId: "A", status: "applied", createdAt: new Date("2026-12-01T12:00:00Z"), changesJson: JSON.stringify({ paidThrough: { after: "2026-11-30" }, coveredChargeIds: [ch.id] }) });
-  dispute(ch.id, "2026-10-20");
+  dispute(ch.id, "2026-12-10");
   const dec = await run("2026-12-01", "2026-12-31");
   assert.deepEqual(cb(dec.lines), []);
-  const { lines } = await clinicLines("A", periodBounds("2026-10-01", "2026-10-31"), NOW);
-  assert.deepEqual(cb(lines), [-share()]);
+  const { lines } = await clinicLines("A", periodBounds("2026-10-01", "2026-12-31"), NOW);
+  assert.deepEqual(cb(lines), [], "not in the ledger either: RevOS absorbs it");
 });

@@ -63,7 +63,7 @@ export async function upsertVaultedCard(opts: {
     throw new Error("Payment method belongs to a different customer.");
   }
 
-  const existing =
+  const sameCard =
     byVault ??
     (card.lastDigits
       ? await prisma.paymentMethod.findFirst({
@@ -76,9 +76,26 @@ export async function upsertVaultedCard(opts: {
           orderBy: { createdAt: "desc" },
         })
       : null);
+  // A card the bank has a dispute on stays blocked however it comes back: any
+  // row of this patient with the same last four and type that's blocked,
+  // active or removed, carries its block onto the row saved now
+  // (src/lib/disputes/billing-hold.ts).
+  const found = card.lastDigits
+    ? await prisma.paymentMethod.findFirst({
+        where: { customerId: { equals: customerId }, lastDigits: card.lastDigits, sourceType: card.sourceType, blockedAt: { not: null } },
+        orderBy: { blockedAt: "desc" },
+      })
+    : null;
+  const blockedTwin = found?.blockedAt ? found : null;
+  // Two active rows of the same card: the blocked one wins.
+  const existing = !byVault && blockedTwin?.isActive ? blockedTwin : sameCard;
+  const block =
+    blockedTwin && !existing?.blockedAt
+      ? { blockedAt: blockedTwin.blockedAt, blockedReason: blockedTwin.blockedReason, blockedDisputeId: blockedTwin.blockedDisputeId }
+      : {};
 
   // A blocked card (a dispute with the bank) never becomes the default again.
-  if (existing?.blockedAt) setDefault = false;
+  if (existing?.blockedAt || blockedTwin) setDefault = false;
   if (setDefault) {
     await prisma.paymentMethod.updateMany({
       where: { customerId: { equals: customerId }, isDefault: true },
@@ -97,6 +114,7 @@ export async function upsertVaultedCard(opts: {
         expMonth: card.expMonth ?? existing.expMonth,
         expYear: card.expYear ?? existing.expYear,
         isActive: true,
+        ...block,
         ...(setDefault ? { isDefault: true } : {}),
       },
     });
@@ -113,6 +131,7 @@ export async function upsertVaultedCard(opts: {
       expMonth: card.expMonth,
       expYear: card.expYear,
       isDefault: setDefault,
+      ...block,
     },
   });
   return { id: created.id, deduped: false };

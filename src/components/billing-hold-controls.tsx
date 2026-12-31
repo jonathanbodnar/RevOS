@@ -141,7 +141,10 @@ function BlockedCard({ card, canUnblock, where }: { card: HoldCardView; canUnblo
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function unblock() {
-    if (!window.confirm(`Unblock card ••${card.last4 ?? "????"}? RevOS may charge it again. Its held plans stay on hold until someone resumes them.`)) return;
+    if (!window.confirm(`Unblock card ••${card.last4 ?? "????"}? RevOS may charge it again. Its held plans stay on hold until someone resumes them.`)) {
+      trackEvent("ui.billing_hold.unblock_cancel", { target: card.id, detail: where });
+      return;
+    }
     setSaving(true);
     setError(null);
     trackEvent("ui.billing_hold.unblock", { target: card.id, detail: where });

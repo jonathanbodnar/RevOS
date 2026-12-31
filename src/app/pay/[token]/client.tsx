@@ -340,9 +340,10 @@ export function PayClient({
               ok?: boolean;
               error?: string;
               charged?: boolean;
+              code?: string;
             };
             if (!submit.ok || !body.ok) {
-              fail(body.charged ? "incomplete" : "server", body.error || "Payment failed. Please try again.", submit.status);
+              fail(body.charged ? "incomplete" : body.code === "card_disputed" ? "card_disputed" : "server", body.error || "Payment failed. Please try again.", submit.status);
               p.submitted = false;
               return;
             }

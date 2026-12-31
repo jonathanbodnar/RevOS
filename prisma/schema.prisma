@@ -2416,7 +2416,9 @@ model Dispute {
   /// Kept by the first import (fortis-sync.ts isFirstImport): history, not news. It never holds billing, and a case
   /// already reversed then nets to nothing in payouts (chargeback-math.ts).
   firstImport         Boolean   @default(false)
-  /// What RevOS did about billing when the case came in: held | nothing_to_hold | historic (from the first import) | reversed (arrived already reversed).
+  /// What RevOS did about billing (billing-hold.ts): held | nothing_to_hold | reversed (arrived already reversed) for a new
+  /// case; historic (card blocked) | historic_in_use (card still pays an active plan: left for a person) for one the first
+  /// import kept; claimed while a run is working on it. Null: not done yet (or not matched to a payment yet).
   billingAction       String?
   billingActionAt     DateTime?
   /// "Mark handled" on Admin → Disputes: who, when, and their note.

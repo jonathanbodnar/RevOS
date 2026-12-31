@@ -15,7 +15,11 @@ const charge = (kind: "renewal" | "first" = "renewal") =>
   payments.charge({ accountVaultId: VAULT, amount: 26014, description: "[Frisco] renewal", kind, reference: "att-1" });
 
 // No card here has a dispute (that's the last test).
-const noDisputes = () => mock.method(payments, "vaultBlocked", async () => false);
+const noDisputes = () => {
+  mock.method(payments, "vaultBlocked", async () => false);
+  mock.method(payments, "transactionCardBlocked", async () => false);
+  mock.method(payments, "refusedBlocked", async () => {});
+};
 beforeEach(() => {
   mock.method(console, "warn", () => {});
   noDisputes();
@@ -152,7 +156,18 @@ test("a card with a dispute is never charged: refused before Fortis is called", 
   const send = mock.method(fortis, "saleByToken", async () => sale());
   const hold = mock.method(fortis, "authOnlyByToken", async () => sale());
   await assert.rejects(charge(), (e: unknown) => e instanceof PaymentError && e.kind === "rejected" && /dispute with the bank/.test(e.message));
+  const refused = mock.method(payments, "refusedBlocked", async () => {});
   await assert.rejects(payments.authHold({ accountVaultId: VAULT, amount: 100, description: "x" }), /dispute with the bank/);
+  assert.equal(refused.mock.calls[0].arguments[0], "payments.auth_hold");
   assert.equal(send.mock.callCount(), 0);
   assert.equal(hold.mock.callCount(), 0);
+});
+
+test("capturing a hold on a card with a dispute is refused before Fortis is called, and recorded", async () => {
+  mock.method(payments, "transactionCardBlocked", async () => true);
+  const refused = mock.method(payments, "refusedBlocked", async () => {});
+  const complete = mock.method(fortis, "authComplete", async () => sale());
+  await assert.rejects(payments.capture("11e95f8ec39de8fbdb0a4f1a", 100), (e: unknown) => e instanceof PaymentError && e.kind === "rejected" && /dispute with the bank/.test(e.message));
+  assert.equal(complete.mock.callCount(), 0);
+  assert.equal(refused.mock.calls[0].arguments[0], "payments.capture");
 });

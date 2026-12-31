@@ -150,6 +150,13 @@ function DisputeRowView({ r, canOpenPatient, canUnblock, clinics }: { r: Dispute
         ) : (
           "No plan"
         )}
+        {r.billingAction === "historic_in_use" && (
+          <div className="mt-1">
+            <span className="badge-yellow" title="An older case (from before RevOS held billing): its card wasn't blocked because it still pays an active plan.">
+              Card still billing an active plan: decide
+            </span>
+          </div>
+        )}
         {r.holds && <BillingHoldControls where="disputes" plans={r.holds.plans} cards={r.holds.cards} canResume canUnblock={canUnblock} compact />}
       </td>
       <td className="text-xs text-slate-600">

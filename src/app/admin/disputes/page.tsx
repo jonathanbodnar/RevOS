@@ -36,7 +36,8 @@ export default async function DisputesPage({ searchParams }: { searchParams: Pro
   // Billing sees first name and last initial only (as on flash reports): the full name never reaches their browser.
   const visible = isSuper ? rows : rows.map((r) => (r.customer ? { ...r, customer: { ...r.customer, name: r.customer.shortName } } : r));
   const held = rows.filter((r) => r.plan.held > 0).length;
-  await logPageView(session, "ui.admin_disputes.view", null, { filter, rows: rows.length, open, total, doubleRefund, held });
+  const decide = rows.filter((r) => r.billingAction === "historic_in_use").length;
+  await logPageView(session, "ui.admin_disputes.view", null, { filter, rows: rows.length, open, total, doubleRefund, held, decide });
   return (
     <div className="space-y-4">
       <div>

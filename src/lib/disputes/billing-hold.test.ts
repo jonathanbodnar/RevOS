@@ -55,8 +55,8 @@ afterEach(() => {
   restore();
 });
 
-const dispute = (over: Row = {}) => {
-  const d = { id: `d-${db.tables.dispute.length + 1}`, caseNumber: `c-${db.tables.dispute.length + 1}`, chargeId: "ch-1", customerId: "cust-1", clinicId: "clinic-a", last4: "4242", status: "OPEN", firstImport: false, billingAction: null, ...over };
+const dispute = (over: Row = {}): Row => {
+  const d: Row = { id: `d-${db.tables.dispute.length + 1}`, caseNumber: `c-${db.tables.dispute.length + 1}`, chargeId: "ch-1", customerId: "cust-1", clinicId: "clinic-a", last4: "4242", status: "OPEN", firstImport: false, billingAction: null, ...over };
   db.tables.dispute.push(d);
   return d;
 };
@@ -126,6 +126,7 @@ test("unblocking a card lets RevOS charge it again; its held plans stay held", a
   await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
   await unblockCard("pm-1", lisa);
   assert.equal(card("pm-1").blockedAt, null);
+  assert.equal(card("pm-1b").blockedAt, null, "its duplicate row too");
   assert.notEqual(sub("sub-dup").heldAt, null);
   assert.equal(audits("dispute.card_unblocked").length, 1);
   await assert.rejects(unblockCard("pm-1", lisa), /isn't blocked/);
@@ -137,4 +138,50 @@ test("the hold controls get each patient's held plans and every active card, blo
   assert.deepEqual(h.plans.map((p) => [p.id, p.defaultDay]).sort(), [["sub-dup", "2027-01-20"], ["sub-src", "2027-01-09"]]);
   assert.deepEqual(h.cards.map((c) => [c.id, c.blocked]).sort(), [["pm-1", true], ["pm-1b", true], ["pm-2", false]]);
   assert.deepEqual((await stillBillingFor("cust-1")).map((p) => p.id), ["sub-other"]);
+});
+
+test("a plan on the disputed card is held whoever's it is, and the card stops being the default", async () => {
+  card("pm-1").isDefault = true;
+  db.tables.subscription.push({ id: "sub-family", customerId: "cust-2", clinicId: "clinic-a", status: "active", heldAt: null, paymentMethodId: "pm-1", amountCents: 26014, frequency: "monthly", nextPaymentOn: new Date("2027-01-12T00:00:00Z") });
+  const o = await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
+  assert.ok(o.held.some((p) => p.id === "sub-family"));
+  assert.equal(card("pm-1").isDefault, false);
+  assert.equal(card("pm-2").isDefault, true, "the next card without a dispute is the default now");
+  // The historic check looks at the card the same way.
+  for (const s of db.tables.subscription) Object.assign(s, { status: s.id === "sub-family" ? "active" : "cancelled", heldAt: null });
+  for (const c of db.tables.paymentMethod) c.blockedAt = null;
+  assert.equal((await applyDisputeBilling(dispute({ firstImport: true }).id as string, { historic: true, now: NOW })).action, "historic_in_use");
+});
+
+test("a case another sync is working on isn't held twice; a claim that never finished is taken over", async () => {
+  const d = dispute({ billingAction: "claimed", billingActionAt: new Date(NOW.getTime() - 60_000) });
+  assert.equal((await applyDisputeBilling(d.id as string, { historic: false, now: NOW })).action, "claimed");
+  assert.equal(sub("sub-src").heldAt, null);
+  d.billingActionAt = new Date(NOW.getTime() - 60 * 60_000);
+  assert.equal((await applyDisputeBilling(d.id as string, { historic: false, now: NOW })).action, "held");
+  assert.equal(db.tables.dispute.find((x) => x.id === d.id)!.billingAction, "held");
+});
+
+test("resume refuses a card that isn't connected to Fortis", async () => {
+  await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
+  db.tables.paymentMethod.push({ id: "pm-3", customerId: "cust-1", lastDigits: "7777", expMonth: "02", expYear: "31", isActive: true, blockedAt: null, fortisAccountVaultId: null });
+  await assert.rejects(resumePlan({ kind: "subscription", id: "sub-dup", nextDay: "2027-01-20", paymentMethodId: "pm-3" }, lisa, NOW), /isn't connected to Fortis/);
+});
+
+test("resuming a payment plan moves its unpaid installments together, keeping their spacing", async () => {
+  db.tables.paymentSchedule.push({
+    id: "plan-1", customerId: "cust-1", clinicId: "clinic-a", status: "active", heldAt: null, paymentMethodId: "pm-1", totalAmountCents: 60000,
+    paymentsJson: JSON.stringify([
+      { id: "i1", amount: 20000, date: "2026-12-01", status: "paid" },
+      { id: "i2", amount: 20000, date: "2026-12-20", status: "pending" },
+      { id: "i3", amount: 20000, date: "2027-01-20", status: "pending" },
+    ]),
+  });
+  await applyDisputeBilling(dispute().id as string, { historic: false, now: NOW });
+  const plan = () => db.tables.paymentSchedule.find((p) => p.id === "plan-1")!;
+  assert.notEqual(plan().heldAt, null);
+  await resumePlan({ kind: "schedule", id: "plan-1", nextDay: "2027-01-10", paymentMethodId: "pm-2" }, lisa, NOW);
+  const items = JSON.parse(String(plan().paymentsJson)) as { id: string; date: string }[];
+  assert.deepEqual(items.map((i) => i.date), ["2026-12-01", "2027-01-10", "2027-02-10"]);
+  assert.equal(plan().heldAt, null);
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { linkedCard, UNLINKED_CARD_MESSAGE } from "@/lib/linked-card";
 import { BLOCKED_CARD_MESSAGE, isBlockedCard } from "@/lib/disputes/blocked";
+import { logChargeRefused } from "@/lib/disputes/refused";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireClinicAdminApi } from "@/lib/api-guard";
@@ -88,7 +89,8 @@ export async function POST(
   }
   // A card with a dispute with the bank is never charged or put on a plan (docs/disputes.md).
   if (isBlockedCard(saved, pm)) {
-    return NextResponse.json({ error: BLOCKED_CARD_MESSAGE }, { status: 409 });
+    await logChargeRefused({ where: "clinic.swap_card", paymentMethodId: saved.id });
+    return NextResponse.json({ error: BLOCKED_CARD_MESSAGE, code: "card_disputed" }, { status: 409 });
   }
 
   try {

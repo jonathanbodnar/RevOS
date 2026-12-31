@@ -137,17 +137,24 @@ and the billing department.
   $610).
 - **Chargebacks** count like refunds (JB, Dec 2026; `docs/disputes.md`,
   `src/lib/disputes/chargeback-math.ts`, `rules.ts` `chargebackLines`). From
-  the charge's Dispute rows, a `chargeback` line takes the clinic's share of
-  the charged-back money back (a reversal later gives it back on another
-  `chargeback` line), on the run that pays the sale or the next run of the
-  clinic whose run paid it. Each line is keyed by the chargeback state
-  (`chargeback:<charge>:<n>:<hash>`), so a state is taken once, and it counts
-  on top of refunds: a charge refunded and charged back loses the larger,
-  never both. The commission doesn't move. On the statement and its CSV the
-  line reads "Chargeback (case …)" or "Chargeback reversed (case …)". The
-  clinic balance has its own `chargebacksCents` bucket (Reports' Chargebacks
-  column, the earnings card, the clinic API). Before the clinic's floor a
-  chargeback is history, like a refund then.
+  the charge's cases and their status history, each change is its own
+  `chargeback` line: the share taken back when a case arrives
+  (`chargeback:<case>:out:<n>`), given back when it's reversed
+  (`:back:<n>`), and a refund made while it was out, which takes back less
+  on top (`chargeback:<charge>:refund:<n>`). The line goes on the run that
+  pays the sale, or the next run of the clinic whose run paid it, and each
+  key is taken once (a reopened run keeps its own lines; a later run's are
+  never taken again). A charge refunded and charged back loses the larger,
+  never both. A sale fully charged back gives the commission back, as a full
+  refund does: the take-back goes on the chargeback line, and payroll
+  doesn't pay it. On the statement, the invoice and the CSV a line reads
+  "Chargeback (case …)" or "Chargeback reversed (case …)". The clinic balance
+  has its own `chargebacksCents` bucket (Chargebacks columns on Admin →
+  Payouts and Reports, the earnings card, the clinic API).
+- **Chargebacks on workbook-paid charges** (and anything else before the
+  clinic's floor): no run takes them back, the same as refunds then, and the
+  ledger doesn't show them. Reports match: the clinic's share isn't cut and
+  RevOS's share takes the loss (`ledger.ts` `chargebackScopes`). Flagged to JB.
 - **Reopen** (super admins only) removes the payout or the unpaid invoice it
   recorded and makes it a draft again. A reopened run keeps its sales as it
   paid them when a later run already took refunds on them.

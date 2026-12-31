@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
+import { logChargeRefused } from "@/lib/disputes/refused";
 import { prisma } from "@/lib/prisma";
 import { requireClinicApi, requireSuperAdminClinicApi } from "@/lib/api-guard";
 import { customerScopeWhere } from "@/lib/roles";
@@ -32,7 +33,8 @@ export async function PATCH(
     return NextResponse.json({ error: "Payment method not found" }, { status: 404 });
   }
   if (pm.blockedAt) {
-    return NextResponse.json({ error: BLOCKED_CARD_MESSAGE }, { status: 409 });
+    await logChargeRefused({ where: "set_default", paymentMethodId: pm.id, actor: { id: session.user.id, role: session.user.originalRole } });
+    return NextResponse.json({ error: BLOCKED_CARD_MESSAGE, code: "card_disputed" }, { status: 409 });
   }
 
   // Clear current default then set the new one.

@@ -158,6 +158,7 @@ const ACTIONS = [
   "ui.billing_hold.resume_save",
   "ui.billing_hold.resume_cancel",
   "ui.billing_hold.unblock",
+  "ui.billing_hold.unblock_cancel",
   "ui.billing_hold.error",
 ] as const;
 

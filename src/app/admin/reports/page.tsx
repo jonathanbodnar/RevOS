@@ -20,7 +20,7 @@ import {
   RENEWAL_RE,
   type RefundStep,
 } from "@/lib/payouts/rules";
-import { clinicLedger, type ClinicLedger } from "@/lib/payouts/ledger";
+import { chargebackScopes, clinicLedger, type ClinicLedger } from "@/lib/payouts/ledger";
 import { sheetTotals } from "@/lib/payouts/sheet-server";
 import { chargebackTimelines, clinicMoves, refundTimelines } from "@/lib/payouts/sources";
 import { chargedBackBefore, effectiveRefunded } from "@/lib/disputes/chargeback-math";
@@ -408,6 +408,20 @@ export default async function ReportsPage({
   // longer has at the period's end is the larger of refunded and charged back.
   const cbTimelines = await chargebackTimelines(customers.flatMap((c) => c.charges));
   const chargedBackAsOfEnd = (ch: { id: string }) => chargedBackBefore(cbTimelines.get(ch.id), periodEndX ?? new Date(8.64e15));
+  // A chargeback comes out of the clinic's share only where a payout run takes
+  // it back (not on a charge from before the clinic's runs start, which the
+  // workbook paid): there RevOS absorbs it, as payouts do (docs/payouts.md).
+  const cbScopes = await chargebackScopes(clinics.map((c) => c.id));
+  const clinicTakesChargeback = (at: string | null, ch: { id: string; createdAt: Date }) => !at || (cbScopes.get(at)?.(ch) ?? true);
+  /** The split with `gone` cents gone, where only `clinicGone` of it comes out of the clinic's share (RevOS absorbs the rest). */
+  const withLoss = <E extends { clinicShareCents: number; revosShareCents: number; clinicProfitCents: number; revosProfitCents: number }>(eco: (net: number) => E, amount: number, gone: number, clinicGone: number): E => {
+    const g = eco(netChargeAmountCents(amount, gone));
+    if (clinicGone >= gone) return g;
+    const c = eco(netChargeAmountCents(amount, clinicGone));
+    const keep = c.clinicShareCents - g.clinicShareCents;
+    const keepProfit = c.clinicProfitCents - g.clinicProfitCents;
+    return { ...g, clinicShareCents: c.clinicShareCents, revosShareCents: g.revosShareCents - keep, clinicProfitCents: c.clinicProfitCents, revosProfitCents: g.revosProfitCents - keepProfit };
+  };
 
   type Row = {
     id: string;
@@ -490,6 +504,7 @@ export default async function ReportsPage({
       const goneCents = effectiveRefunded(refundedCents, chargedBackAsOfEnd(ch));
       t.chargebacks += goneCents - refundedCents;
       const netAmountCents = netChargeAmountCents(ch.amountCents, goneCents);
+      const clinicGone = clinicTakesChargeback(clinicAt(moves.get(cust.id), ch.createdAt, ch.clinicId ?? cust.clinicId), ch) ? goneCents : refundedCents;
       // Recurring/subscription charges (real Charge rows, written by the
       // billing run; older ones by the old processor) are counted as ACTUAL
       // recurring revenue for the selected period — no longer projected from
@@ -500,7 +515,7 @@ export default async function ReportsPage({
         (ch.description || "").toLowerCase(),
       );
       if (isRecurring) {
-        const eco = recurringEconomics(netAmountCents, cfg);
+        const eco = withLoss((net) => recurringEconomics(net, cfg), ch.amountCents, goneCents, clinicGone);
         t.recurringCount += 1;
         t.recurringMonthlyGross += eco.grossCents;
         t.recurringMonthlyBase += eco.baseCents;
@@ -516,7 +531,7 @@ export default async function ReportsPage({
       }
 
       // The commission is the patient's, from the clinic ledger (above).
-      const eco = downPaymentEconomics(netAmountCents, cfg, null);
+      const eco = withLoss((net) => downPaymentEconomics(net, cfg, null), ch.amountCents, goneCents, clinicGone);
       t.downCount += 1;
       t.downGross += eco.grossCents;
       t.downBase += eco.baseCents;
@@ -711,13 +726,12 @@ export default async function ReportsPage({
       if (after === before && refundedNow === refundedThen) continue;
       const at = clinicAt(moves.get(ch.customerId), ch.createdAt, ch.clinicId ?? ch.customer.clinicId);
       const cfg = (at && clinicCfg.get(at)) || { revosDownPaymentSharePct: 50, implementorFeeCents: 14000, revosRecurringShareCents: 7500 };
-      const was = netChargeAmountCents(ch.amountCents, before);
-      const now_ = netChargeAmountCents(ch.amountCents, after);
+      const takes = clinicTakesChargeback(at, ch);
       t.refunds += refundedNow - refundedThen;
       t.chargebacks += after - refundedNow - (before - refundedThen);
       if (RENEWAL_RE.test(ch.description ?? "")) {
-        const a = recurringEconomics(now_, cfg);
-        const b = recurringEconomics(was, cfg);
+        const a = withLoss((net) => recurringEconomics(net, cfg), ch.amountCents, after, takes ? after : refundedNow);
+        const b = withLoss((net) => recurringEconomics(net, cfg), ch.amountCents, before, takes ? before : refundedThen);
         t.recurringMonthlyGross += a.grossCents - b.grossCents;
         t.recurringMonthlyBase += a.baseCents - b.baseCents;
         t.recurringProcessingFee += a.processingFeeCents - b.processingFeeCents;
@@ -725,8 +739,8 @@ export default async function ReportsPage({
         t.revosRecurringShare += a.revosShareCents - b.revosShareCents;
         t.clinicRecurringShare += a.clinicShareCents - b.clinicShareCents;
       } else {
-        const a = downPaymentEconomics(now_, cfg, null);
-        const b = downPaymentEconomics(was, cfg, null);
+        const a = withLoss((net) => downPaymentEconomics(net, cfg, null), ch.amountCents, after, takes ? after : refundedNow);
+        const b = withLoss((net) => downPaymentEconomics(net, cfg, null), ch.amountCents, before, takes ? before : refundedThen);
         t.downGross += a.grossCents - b.grossCents;
         t.downBase += a.baseCents - b.baseCents;
         t.processingFeeRevenue += a.processingFeeCents - b.processingFeeCents;
