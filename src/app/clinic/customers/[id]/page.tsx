@@ -48,6 +48,8 @@ import {
 import { usMobile } from "@/lib/phone";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { CustomerTexts } from "./customer-texts";
+import { BillingAuthorizations } from "./billing-authorizations";
+import { billingAuthorizations } from "@/lib/recurring-auth-server";
 
 /**
  * The patient's texts in this clinic (flow texts, and their leads' appointment
@@ -265,6 +267,23 @@ export default async function CustomerDetailPage({
       "ui.customer_cancel_request.view",
       { targetType: "CancellationRequest", targetId: cancelRequest.id, clinicId },
       { status: cancelRequest.status, outcome: cancelRequest.outcome },
+    );
+  }
+
+  // The recurring-billing boxes the patient ticked (dispute evidence), with the plans.
+  const authorizations = show.plans ? await billingAuthorizations(customer.id) : [];
+  const coveredPlans = new Set(authorizations.flatMap((a) => [...a.subscriptionIds, ...a.scheduleIds]));
+  const activePlanIds = [
+    ...customer.subscriptions.filter((s) => s.status === "active").map((s) => s.id),
+    ...customer.schedules.filter((s) => s.status === "active").map((s) => s.id),
+  ];
+  const uncoveredPlans = activePlanIds.filter((id) => !coveredPlans.has(id)).length;
+  if (show.plans) {
+    await logPageView(
+      session,
+      "ui.patient.billing_auth.view",
+      { targetType: "Customer", targetId: customer.id, clinicId },
+      { authorizations: authorizations.length, activePlans: activePlanIds.length, uncoveredPlans },
     );
   }
 
@@ -781,6 +800,12 @@ export default async function CustomerDetailPage({
               </tbody>
             </table>
           </div>
+
+          <BillingAuthorizations
+            customerId={customer.id}
+            items={authorizations.map((a) => ({ id: a.id, when: formatDate(a.at), version: a.version, text: a.text, context: a.context }))}
+            uncovered={uncoveredPlans}
+          />
           </>
           )}
         </div>

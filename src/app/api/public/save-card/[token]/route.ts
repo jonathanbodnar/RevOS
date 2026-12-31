@@ -12,6 +12,14 @@ import { accountOptInText, recordAccountConsent } from "@/lib/texting/consent";
 import { afterCardSaved } from "@/lib/flows/billing-texts";
 import { linkPlanIds } from "@/lib/flows/send";
 import { afterResponse, safely } from "@/lib/flows/send";
+import { hasLaterCharges, recurringAuthText } from "@/lib/recurring-auth";
+import {
+  cardUpdateCharges,
+  checkRecurringAuth,
+  logRecurringAuthRefused,
+  recordRecurringAuthorization,
+  RECURRING_AUTH_REFUSED,
+} from "@/lib/recurring-auth-server";
 
 const Body = z.object({
   // The Fortis account vault id from the tokenization intention.
@@ -25,6 +33,9 @@ const Body = z.object({
   // number on file) and the version of its wording the page showed.
   accountTexts: z.boolean().optional(),
   accountDisclosureVersion: z.string().max(20).optional(),
+  // The recurring-billing box for the plan this card will pay (src/lib/recurring-auth):
+  // required when the patient has one.
+  recurringAuth: z.object({ version: z.string().max(20), digest: z.string().max(64) }).optional(),
 });
 
 export async function POST(
@@ -36,7 +47,7 @@ export async function POST(
   const { token } = params.value;
   const sess = await prisma.checkoutSession.findUnique({
     where: { token },
-    include: { customer: true },
+    include: { customer: true, clinic: { select: { name: true } } },
   });
   if (!sess || sess.mode !== "save_card" || sess.status !== "open") {
     return NextResponse.json({ error: "Link expired or invalid" }, { status: 404 });
@@ -49,6 +60,28 @@ export async function POST(
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid input" }, { status: 400 });
+  }
+
+  // The plan this card will pay (it becomes the default): the payer must have
+  // agreed to it with this wording. Refused before the card is saved.
+  const plan = await cardUpdateCharges(customer.id);
+  let authorization: { text: string; digest: string } | null = null;
+  if (hasLaterCharges(plan.terms)) {
+    const text = recurringAuthText(plan.terms, { clinicName: sess.clinic?.name ?? null, context: "card_update" });
+    const check = await checkRecurringAuth(parsed.data.recurringAuth, text);
+    if (!check.ok) {
+      await logRecurringAuthRefused({
+        page: "save_card",
+        checkoutSessionId: sess.id,
+        clinicId: sess.clinicId,
+        mode: "save_card",
+        reason: check.reason,
+        versionSent: parsed.data.recurringAuth?.version,
+        terms: plan.terms,
+      });
+      return NextResponse.json({ error: RECURRING_AUTH_REFUSED[check.reason], code: "recurring_auth", reason: check.reason }, { status: 400 });
+    }
+    authorization = { text, digest: check.digest };
   }
 
   try {
@@ -93,6 +126,21 @@ export async function POST(
       }
     })();
     await afterCardSaved({ customerId: customer.id, paymentMethodId: saved.id, clinicId: sess.clinicId, paymentScheduleIds: linkFor });
+    if (authorization) {
+      await recordRecurringAuthorization({
+        customerId: customer.id,
+        clinicId: sess.clinicId,
+        checkoutSessionId: sess.id,
+        context: "card_update",
+        terms: plan.terms,
+        text: authorization.text,
+        digest: authorization.digest,
+        subscriptionIds: plan.subscriptionIds,
+        scheduleIds: plan.scheduleIds,
+        ip: clientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+    }
     const textPhone = customer.phone ? usMobile(customer.phone) : null;
     if (parsed.data.accountTexts === true && textPhone && parsed.data.accountDisclosureVersion === ACCOUNT_DISCLOSURE_VERSION) {
       const consent = await safely("save-card text consent", () =>

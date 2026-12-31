@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { PayClient } from "./client";
 import { calcFee, FEE_LABEL } from "@/lib/fees";
 import { logPublicView } from "@/lib/public-view";
+import { hasLaterCharges, planKind, recurringAuthText } from "@/lib/recurring-auth";
+import { linkLaterCharges, type LaterLinkMeta } from "@/lib/recurring-auth-server";
 
 export const dynamic = "force-dynamic";
 
@@ -120,6 +122,18 @@ export default async function PayPage({
   const meta = (session.metadataJson ? safeJson(session.metadataJson) : {}) as Meta;
   const frequency = meta.frequency ?? null;
   const subTitle = frequencyLabel(frequency);
+
+  // The recurring-billing box for what this link saves to charge later (the
+  // route rebuilds the same wording and refuses the checkout without it). The
+  // master link's depends on the payer's choices, so its page builds it.
+  const later =
+    session.mode === "master" || session.status === "expired"
+      ? null
+      : linkLaterCharges(session.mode, meta as LaterLinkMeta, session.amountCents, new Date());
+  const recurringAuth =
+    later && hasLaterCharges(later)
+      ? { text: recurringAuthText(later, { clinicName: displayClinic?.name ?? null }), plan: planKind(later) }
+      : null;
 
   // Master links show an implementor dropdown so the right rep is attributed.
   const implementorOptions =
@@ -284,6 +298,8 @@ export default async function PayPage({
                 clinicId={displayClinic?.id}
                 implementor={implementorParam}
                 implementorOptions={implementorOptions.map((i) => i.name)}
+                clinicName={displayClinic?.name ?? null}
+                recurringAuth={recurringAuth}
               />
             </>
           )}

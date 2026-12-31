@@ -1,8 +1,10 @@
 "use client";
 
-import type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
+import type { MasterToggle, PayFailReason, PayMode, RECURRING_AUTH_BLOCKED_AT, RECURRING_AUTH_PLANS, RecurringAuthMode } from "@/lib/pay-events";
 
-export type { MasterToggle, PayFailReason, PayMode } from "@/lib/pay-events";
+export type { MasterToggle, PayFailReason, PayMode, RecurringAuthMode } from "@/lib/pay-events";
+type AuthPlan = (typeof RECURRING_AUTH_PLANS)[number];
+type AuthBlockedAt = (typeof RECURRING_AUTH_BLOCKED_AT)[number];
 
 export type PublicPage = "home" | "text_reminders" | "privacy" | "terms" | "login";
 export type PublicLinkTarget =
@@ -29,7 +31,12 @@ export type PublicEvent =
   // The pay page (/pay/<token>). `session` is the checkout session's id, never the token.
   | { action: "ui.pay.submit"; session: string; mode: PayMode }
   | { action: "ui.pay.result"; session: string; mode: PayMode; ok: boolean; reason?: PayFailReason; status?: number }
-  | { action: "ui.pay_master.toggle"; session: string; control: MasterToggle; on: boolean };
+  | { action: "ui.pay_master.toggle"; session: string; control: MasterToggle; on: boolean }
+  // The recurring-billing box (pay page and save-card page): shown once per
+  // page view, ticked or unticked, and an attempt to go on without it.
+  | { action: "ui.pay.recurring_auth.view"; session: string; mode: RecurringAuthMode; plan: AuthPlan }
+  | { action: "ui.pay.recurring_auth.toggle"; session: string; mode: RecurringAuthMode; checked: boolean }
+  | { action: "ui.pay.recurring_auth.blocked"; session: string; mode: RecurringAuthMode; at: AuthBlockedAt };
 
 /** Fire-and-forget telemetry that survives the page navigating away. */
 export function trackPublic(event: PublicEvent) {

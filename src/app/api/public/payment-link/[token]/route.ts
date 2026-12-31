@@ -12,13 +12,16 @@ import { resolveOrCreateImplementorByName } from "@/lib/implementor";
 import { recordFailedCharge } from "@/lib/failed-charge";
 import { recordProcessorCharge } from "@/lib/charge-record";
 import { formatMoneyCents } from "@/lib/format";
-import { addFrequency, createScheduleRecord, createSubscriptionRecord, parseDay } from "@/lib/billing";
+import { createScheduleRecord, createSubscriptionRecord, parseDay } from "@/lib/billing";
+import { MASTER_SUBSCRIPTION_CENTS, MASTER_SUBSCRIPTION_OPTIONS_CENTS } from "@/lib/master-link";
+import { hasLaterCharges, masterLaterCharges, NO_LATER_CHARGES, recurringAuthText } from "@/lib/recurring-auth";
 import {
-  MASTER_SUBSCRIPTION_CENTS,
-  MASTER_SUBSCRIPTION_OPTIONS_CENTS,
-  MASTER_SUBSCRIPTION_FREQUENCY,
-  MASTER_SUBSCRIPTION_DEFAULT_DAYS,
-} from "@/lib/master-link";
+  checkRecurringAuth,
+  linkLaterCharges,
+  logRecurringAuthRefused,
+  recordRecurringAuthorization,
+  RECURRING_AUTH_REFUSED,
+} from "@/lib/recurring-auth-server";
 import { usMobile } from "@/lib/phone";
 import { clientIp } from "@/lib/rate-limit";
 import { ACCOUNT_DISCLOSURE, ACCOUNT_DISCLOSURE_VERSION } from "@/lib/sms-program";
@@ -111,6 +114,10 @@ const Body = z.object({
         .optional(),
     })
     .optional(),
+  // The recurring-billing box (src/lib/recurring-auth): the wording's version
+  // and the SHA-256 of the text the page showed. Required whenever the
+  // checkout saves anything RevOS charges later.
+  recurringAuth: z.object({ version: z.string().max(20), digest: z.string().max(64) }).optional(),
 });
 
 type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
@@ -198,6 +205,40 @@ export async function POST(
       { error: "Pick dates from today up to a year out." },
       { status: 400 },
     );
+  }
+
+  // ── The recurring-billing box ─────────────────────────────────────────────
+  // Everything this checkout leaves RevOS to charge later (the route saves
+  // exactly these below). If there's any, the payer must have ticked the box
+  // with this wording: refused before anything is locked, saved or charged.
+  const now = new Date();
+  const later =
+    sess.mode === "master"
+      ? masterCfg
+        ? masterLaterCharges(masterCfg, todayDay())
+        : NO_LATER_CHARGES
+      : linkLaterCharges(sess.mode, meta, sess.amountCents, now);
+  let authorization: { text: string; digest: string } | null = null;
+  if (hasLaterCharges(later)) {
+    const clinicName =
+      sess.clinic?.name ??
+      (resolvedClinicId ? (await prisma.clinic.findUnique({ where: { id: resolvedClinicId }, select: { name: true } }))?.name : null) ??
+      null;
+    const text = recurringAuthText(later, { clinicName });
+    const check = await checkRecurringAuth(parsed.data.recurringAuth, text);
+    if (!check.ok) {
+      await logRecurringAuthRefused({
+        page: "pay",
+        checkoutSessionId: sess.id,
+        clinicId: resolvedClinicId,
+        mode: sess.mode,
+        reason: check.reason,
+        versionSent: parsed.data.recurringAuth?.version,
+        terms: later,
+      });
+      return NextResponse.json({ error: RECURRING_AUTH_REFUSED[check.reason], code: "recurring_auth", reason: check.reason }, { status: 400 });
+    }
+    authorization = { text, digest: check.digest };
   }
 
   // ── The lock (see the header) ─────────────────────────────────────────────
@@ -435,6 +476,23 @@ export async function POST(
       });
     };
 
+    // The box's record, once the card was accepted and the plan saved.
+    const recordAuthorization = async (saved: { subscriptionIds: string[]; scheduleIds: string[] }) => {
+      if (!authorization) return;
+      await recordRecurringAuthorization({
+        customerId: customer.id,
+        clinicId: resolvedClinicId,
+        checkoutSessionId: sess.id,
+        context: "checkout",
+        terms: later,
+        text: authorization.text,
+        digest: authorization.digest,
+        ...saved,
+        ip: clientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+    };
+
     // ─── MASTER (configurable) FLOW ───────────────────────────────────────
     // The payer chose the amounts at checkout. Charge the down payment now
     // (full, or first half when split), schedule the second half if split,
@@ -484,39 +542,29 @@ export async function POST(
       const secondIsCareCredit =
         isSplit && !!masterCfg.secondIsCareCredit && secondBase >= 1;
 
-      // Collect every payment that should be scheduled (vs charged today) so we
-      // can save them as one payment plan.
-      const scheduledPayments: { amount: number; date: string }[] = [];
+      // Every payment that's scheduled (vs charged today), saved as one
+      // payment plan: the deferred down payment and the split's second half,
+      // as the payer agreed to them (masterLaterCharges).
+      const scheduledPayments = later.payments.map((p) => ({ amount: p.amountCents, date: p.date }));
       const careCreditLogs: { amountCents: number }[] = [];
       const recurringFollows = masterCfg.subscription || isSplit || deferFirst;
 
-      // 1) First/down payment: care credit (log only), charge today, or schedule.
+      // 1) First/down payment: care credit (log only), charge today, or
+      //    (deferred) in the plan.
       if (firstIsCareCredit) {
         careCreditLogs.push({ amountCents: firstBase });
-      } else if (firstBase >= 50) {
-        if (deferFirst && masterCfg.firstPaymentDate) {
-          scheduledPayments.push({
-            amount: calcFee(firstBase).totalCents,
-            date: masterCfg.firstPaymentDate,
-          });
-        } else {
-          stage = "charge.master.downPayment";
-          await chargeNow(
-            calcFee(firstBase).totalCents,
-            recurringFollows ? "first" : "customer_once",
-            sess.description ?? "Down payment",
-          );
-        }
+      } else if (firstBase >= 50 && !deferFirst) {
+        stage = "charge.master.downPayment";
+        await chargeNow(
+          calcFee(firstBase).totalCents,
+          recurringFollows ? "first" : "customer_once",
+          sess.description ?? "Down payment",
+        );
       }
 
-      // 2) Second half: care credit (log only) or scheduled on the chosen date.
+      // 2) Second half: care credit (log only), else it's in the plan.
       if (secondIsCareCredit) {
         careCreditLogs.push({ amountCents: secondBase });
-      } else if (isSplit && secondBase >= 50 && masterCfg.secondPaymentDate) {
-        scheduledPayments.push({
-          amount: calcFee(secondBase).totalCents,
-          date: masterCfg.secondPaymentDate,
-        });
       }
 
       // Log any care-credit payments (no Fortis charge — clinic financed it).
@@ -534,34 +582,33 @@ export async function POST(
       }
 
       // Save any deferred payments as one plan (the billing cron charges them).
+      const saved = { subscriptionIds: [] as string[], scheduleIds: [] as string[] };
       if (scheduledPayments.length > 0) {
         stage = "schedule.master";
-        await createScheduleRecord({
+        const plan = await createScheduleRecord({
           clinicId: resolvedClinicId,
           customerId: customer.id,
           paymentMethodId: pm.id,
           description: sess.description ?? null,
           payments: scheduledPayments,
         });
+        saved.scheduleIds.push(plan.id);
       }
 
       // 3) $250 or $350/mo subscription, first charged on the chosen date (default +30d).
-      if (masterCfg.subscription) {
-        const subDay =
-          masterCfg.subscriptionDate && masterCfg.subscriptionDate >= todayStr
-            ? masterCfg.subscriptionDate
-            : addDaysDay(todayStr, MASTER_SUBSCRIPTION_DEFAULT_DAYS);
+      for (const s of later.subscriptions) {
         stage = "subscription.master";
-        await createSubscriptionRecord({
+        const sub = await createSubscriptionRecord({
           clinicId: resolvedClinicId,
           customerId: customer.id,
           paymentMethodId: pm.id,
           paymentLinkId: sess.id,
-          amountCents: calcFee(subscriptionBaseCents).totalCents,
-          frequency: MASTER_SUBSCRIPTION_FREQUENCY,
-          firstChargeOn: parseDay(subDay),
+          amountCents: s.amountCents,
+          frequency: s.frequency,
+          firstChargeOn: parseDay(s.firstChargeOn ?? todayStr),
           description: sess.description ?? null,
         });
+        saved.subscriptionIds.push(sub.id);
       }
 
       await logAudit({
@@ -580,6 +627,7 @@ export async function POST(
           customerId: customer.id,
         },
       });
+      await recordAuthorization(saved);
 
       await closeIfSingleUse();
       await flowTexts();
@@ -598,90 +646,35 @@ export async function POST(
       await chargeNow(chargeTotal, sess.mode === "payment" ? "customer_once" : "first", sess.description ?? null);
     }
 
+    // Later installments and any subscription, as the payer agreed to them
+    // (linkLaterCharges, the same plan the page showed).
+    const saved = { subscriptionIds: [] as string[], scheduleIds: [] as string[] };
     if (sess.mode === "installments" && meta.installments) {
-      const perPaymentCentsArr = Array.isArray(meta.perPaymentCents)
-        ? meta.perPaymentCents
-        : Array(meta.count ?? 1).fill(meta.perPaymentCents ?? 0);
-
-      const scheduleType = meta.scheduleType ?? "frequency";
-
-      let planPayments: { amount: number; date: string }[] = [];
-
-      if (scheduleType === "dates") {
-        if (meta.daysDelays) {
-          const delays = meta.daysDelays;
-          const today = new Date();
-          const dates: string[] = [today.toISOString().slice(0, 10)];
-
-          let currentDate = today;
-          for (const delay of delays) {
-            const nextDate = new Date(currentDate);
-            nextDate.setDate(nextDate.getDate() + delay);
-            dates.push(nextDate.toISOString().slice(0, 10));
-            currentDate = nextDate;
-          }
-
-          planPayments = dates.slice(1).map((date, i) => {
-            const base = perPaymentCentsArr[1 + i] ?? perPaymentCentsArr[0];
-            return { amount: calcFee(base).totalCents, date };
-          });
-        } else {
-          const dates = meta.scheduledDates ?? [];
-          const firstIsToday = meta.firstIsToday ?? false;
-          const startIdx = firstIsToday ? 1 : 0;
-          planPayments = dates.slice(startIdx).map((date, i) => {
-            const base = perPaymentCentsArr[startIdx + i] ?? perPaymentCentsArr[0];
-            return { amount: calcFee(base).totalCents, date };
-          });
-        }
-      } else {
-        const frequency: Frequency = (meta.frequency as Frequency) || "monthly";
-        const remainingCount = meta.remainingCount ?? 0;
-        let nextDate = addFrequency(parseDay(todayDay()), frequency);
-        for (let i = 0; i < remainingCount; i++) {
-          const base = perPaymentCentsArr[i + 1] ?? perPaymentCentsArr[0];
-          planPayments.push({
-            amount: calcFee(base).totalCents,
-            date: nextDate.toISOString().slice(0, 10),
-          });
-          nextDate = addFrequency(nextDate, frequency);
-        }
-      }
-
-      if (planPayments.length > 0) {
+      if (later.payments.length > 0) {
         stage = "schedule.installments";
-        await createScheduleRecord({
+        const plan = await createScheduleRecord({
           clinicId: resolvedClinicId,
           customerId: customer.id,
           paymentMethodId: pm.id,
           description: sess.description ?? null,
-          payments: planPayments,
+          payments: later.payments.map((p) => ({ amount: p.amountCents, date: p.date })),
         });
+        saved.scheduleIds.push(plan.id);
       }
 
-      if (meta.subAmountCents && meta.subFrequency && meta.subAmountCents >= 50) {
-        // First charge: N days out, or the chosen date, or (no date) one
-        // cycle from today.
-        let firstChargeOn: Date;
-        if (meta.subStartAfterDays !== undefined && Number(meta.subStartAfterDays) > 0) {
-          firstChargeOn = parseDay(addDaysDay(todayDay(), Number(meta.subStartAfterDays)));
-        } else if (meta.subStartAfterDays === undefined && meta.subFirstChargeDate) {
-          firstChargeOn = parseDay(meta.subFirstChargeDate);
-        } else {
-          firstChargeOn = addFrequency(parseDay(todayDay()), meta.subFrequency);
-        }
-
+      for (const s of later.subscriptions) {
         stage = "subscription.concurrent";
-        await createSubscriptionRecord({
+        const sub = await createSubscriptionRecord({
           clinicId: resolvedClinicId,
           customerId: customer.id,
           paymentMethodId: pm.id,
           paymentLinkId: sess.id,
-          amountCents: calcFee(meta.subAmountCents).totalCents,
-          frequency: meta.subFrequency,
-          firstChargeOn,
+          amountCents: s.amountCents,
+          frequency: s.frequency,
+          firstChargeOn: parseDay(s.firstChargeOn ?? todayDay()),
           description: sess.description ?? null,
         });
+        saved.subscriptionIds.push(sub.id);
       }
 
       await logAudit({
@@ -693,6 +686,7 @@ export async function POST(
         targetId: sess.id,
         metadata: { totalCents: meta.totalCents, count: meta.count, customerId: customer.id },
       });
+      await recordAuthorization(saved);
 
       await closeIfSingleUse();
       await flowTexts();
@@ -700,39 +694,21 @@ export async function POST(
     }
 
     if (sess.mode === "subscription" || sess.mode === "combined") {
-      const frequency: Frequency = (meta.frequency as Frequency) || "monthly";
-
-      const subAmountCents =
-        sess.mode === "combined"
-          ? meta.subscriptionAmountCents ?? 0
-          : meta.trial
-          ? meta.subscriptionAmountCents ?? sess.amountCents
-          : sess.amountCents;
-
-      // First charge by the billing cron. The day-of charge (or the trial)
-      // covers the first cycle, so it's one cycle from today unless the link
-      // starts later.
-      let firstChargeOn: Date;
-      if (laterFirstCharge) {
-        firstChargeOn = parseDay(laterFirstCharge);
-      } else if (sess.mode === "combined" && resolveStartAfterDays(meta) > 0) {
-        firstChargeOn = parseDay(addDaysDay(todayDay(), resolveStartAfterDays(meta)));
-      } else {
-        firstChargeOn = addFrequency(parseDay(todayDay()), frequency);
-      }
-
-      if (subAmountCents >= 50) {
+      // First charge by the billing cron: one cycle from today (the day-of
+      // charge or the trial covers the first), unless the link starts later.
+      for (const s of later.subscriptions) {
         stage = "subscription";
-        await createSubscriptionRecord({
+        const sub = await createSubscriptionRecord({
           clinicId: resolvedClinicId,
           customerId: customer.id,
           paymentMethodId: pm.id,
           paymentLinkId: sess.id,
-          amountCents: calcFee(subAmountCents).totalCents,
-          frequency,
-          firstChargeOn,
+          amountCents: s.amountCents,
+          frequency: s.frequency,
+          firstChargeOn: parseDay(s.firstChargeOn ?? todayDay()),
           description: sess.description ?? null,
         });
+        saved.subscriptionIds.push(sub.id);
       }
     }
 
@@ -756,6 +732,7 @@ export async function POST(
         invoice: !!meta.invoice,
       },
     });
+    await recordAuthorization(saved);
 
     await closeIfSingleUse();
     await flowTexts();
@@ -839,33 +816,6 @@ export async function POST(
 /** Today in UTC, "YYYY-MM-DD". */
 function todayDay(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-function addDaysDay(day: string, days: number): string {
-  const d = parseDay(day);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/**
- * Backwards-compat: links created before the relative-start change stored an
- * absolute `startOn` calendar date. For those, treat startAfterDays as the
- * delta between today and that stored date (clamped to non-negative).
- */
-function resolveStartAfterDays(meta: {
-  startAfterDays?: number;
-  startsToday?: boolean;
-  startOn?: string;
-}): number {
-  if (typeof meta.startAfterDays === "number") return Math.max(0, meta.startAfterDays);
-  if (meta.startsToday) return 0;
-  if (meta.startOn) {
-    const target = parseDay(meta.startOn);
-    const today = parseDay(todayDay());
-    const days = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
-    return Math.max(0, days);
-  }
-  return 0;
 }
 
 function safeJson(s: string): unknown {
