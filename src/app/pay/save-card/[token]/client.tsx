@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { trackPublic } from "@/components/public/track";
+import { trackPublic, type PayFailReason } from "@/components/public/track";
 import { ACCOUNT_DISCLOSURE_BODY, ACCOUNT_DISCLOSURE_VERSION, PRIVACY_PATH, TERMS_PATH } from "@/lib/sms-program";
 import { RECURRING_AUTH_VERSION, recurringAuthDigest, type RecurringPlanKind } from "@/lib/recurring-auth";
 import { RecurringAuthBox, RecurringAuthGate } from "@/components/public/recurring-auth-box";
@@ -46,9 +46,11 @@ export function SaveCardClient({
   // The recurring-billing box (required when the patient has a plan). After
   // a refusal because the plan moved on (a payment settled since the page
   // opened), it shows the wording the server checks now.
-  const [authNow, setAuthNow] = useState(recurringAuth);
-  const authTextRef = useRef(authNow?.text ?? null);
-  authTextRef.current = authNow?.text ?? null;
+  const [authNow, setAuthNow] = useState<{ text: string; version: string; plan: RecurringPlanKind } | null>(
+    recurringAuth ? { ...recurringAuth, version: RECURRING_AUTH_VERSION } : null,
+  );
+  const authValueRef = useRef(authNow);
+  authValueRef.current = authNow;
   const [authChecked, setAuthChecked] = useState(false);
   const authRef = useRef(false);
   authRef.current = authChecked;
@@ -65,6 +67,15 @@ export function SaveCardClient({
   // A card refused for the box alone (nothing was saved) stays, to send again once ticked.
   const retryRef = useRef<(() => Promise<void>) | null>(null);
   const [resubmit, setResubmit] = useState(false);
+  // The outcome of a save (a code, never the message shown).
+  const result = (ok: boolean, reason?: PayFailReason, status?: number) =>
+    trackPublic({ action: "ui.save_card.result", session: sessionId, ok, ...(reason ? { reason } : {}), ...(status ? { status } : {}) });
+  const authFail = (message: string, status?: number) => {
+    result(false, "recurring_auth", status);
+    setStatus("ready");
+    setError(message);
+    setResubmit(true);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +100,7 @@ export function SaveCardClient({
           Commerce?: { elements: new (token: string) => FortisElementsSDK };
         }).Commerce;
         if (!Commerce?.elements) {
+          result(false, "sdk_missing");
           setStatus("sdk-missing");
           return;
         }
@@ -103,27 +115,32 @@ export function SaveCardClient({
           nameHolder?: string,
         ) => {
           if (submitted) return;
+          // Taken before the first wait, so a second tap or a second Fortis
+          // event can't send the card twice.
+          submitted = true;
           retryRef.current = () => submitVault(tokenizeId, lastFour, expDate, nameHolder);
           let recurringAuthClaim: { version: string; digest: string } | undefined;
-          const authText = authTextRef.current;
-          if (authText) {
+          const auth = authValueRef.current;
+          if (auth) {
             if (!authRef.current) {
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "submit" });
-              setStatus("ready");
-              setError("Tick the box agreeing to the payments, then save your card again.");
-              setResubmit(true);
+              authFail("Tick the box agreeing to the payments, then save your card again.");
+              submitted = false;
               return;
             }
             try {
-              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(authText) };
+              // The version goes with the wording: the server's, after a refusal.
+              recurringAuthClaim = { version: auth.version, digest: await recurringAuthDigest(auth.text) };
             } catch (e) {
+              result(false, "recurring_auth");
               setStatus("error");
               setError(e instanceof Error ? e.message : "Couldn't confirm the payment terms.");
+              submitted = false;
               return;
             }
           }
-          submitted = true;
           setStatus("saving");
+          trackPublic({ action: "ui.save_card.submit", session: sessionId });
           try {
             const saveRes = await fetch(`/api/public/save-card/${token}`, {
               method: "POST",
@@ -143,28 +160,29 @@ export function SaveCardClient({
               ok?: boolean;
               error?: string;
               code?: string;
-              recurringAuth?: { text?: string; plan?: RecurringPlanKind };
+              recurringAuth?: { text?: string; version?: string; plan?: RecurringPlanKind };
             };
             if (body.code === "recurring_auth") {
               // Nothing was saved: show the wording the server checks now, to tick again.
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode: "save_card", at: "server" });
               const now = body.recurringAuth;
-              if (now?.text && now.plan) setAuthNow({ text: now.text, plan: now.plan });
-              setStatus("ready");
-              setError(body.error || "Please review the payment terms, tick the box and save your card again.");
-              setResubmit(true);
+              if (now?.text && now.plan && now.version) setAuthNow({ text: now.text, version: now.version, plan: now.plan });
+              authFail(body.error || "Please review the payment terms, tick the box and save your card again.", saveRes.status);
               submitted = false;
               return;
             }
             if (!saveRes.ok || !body.ok) {
+              result(false, "server", saveRes.status);
               setStatus("error");
               setError(body.error || "Failed to save card.");
               submitted = false;
               return;
             }
+            result(true);
             setResubmit(false);
             setStatus("done");
           } catch {
+            result(false, "network");
             setStatus("error");
             setError("Network error. Please try again.");
             submitted = false;
@@ -188,6 +206,7 @@ export function SaveCardClient({
           };
           const id = p.data?.id;
           if (!id) {
+            result(false, "card_entry");
             setStatus("error");
             setError("Card not saved. Please try again.");
             return;
@@ -217,6 +236,7 @@ export function SaveCardClient({
           // eslint-disable-next-line no-console
           console.error("[fortis] error", payload);
           const p = (payload ?? {}) as { message?: string };
+          result(false, "card_entry");
           setStatus("error");
           setError(p.message || "Card entry failed.");
         });
@@ -240,8 +260,11 @@ export function SaveCardClient({
       } catch (e) {
         if (cancelled) return;
         const msg = e instanceof Error ? e.message : "Error";
-        if (msg === "load failed") setStatus("sdk-missing");
-        else {
+        if (msg === "load failed") {
+          result(false, "sdk_missing");
+          setStatus("sdk-missing");
+        } else {
+          result(false, "init");
           setStatus("error");
           setError(msg);
         }
@@ -330,6 +353,7 @@ export function SaveCardClient({
           disabled={!!authNow && !authChecked}
           onClick={() => {
             setError(null);
+            trackPublic({ action: "ui.pay.recurring_auth.resubmit", session: sessionId, mode: "save_card" });
             void retryRef.current?.();
           }}
         >

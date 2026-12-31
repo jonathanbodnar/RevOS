@@ -77,7 +77,9 @@ no box. One-time payments with nothing later have no box.
   save. It says who charges (Premier Wellness, the billing partner for the
   clinic), each amount with the processing fee, how often and from when (or
   each installment date and the last one; a plan of more than 6 lists the
-  first 3, then the rest in one line), and that the charges may show on the
+  first 3, then the rest in one line: "every week" or "every month" only when
+  the spacing, the amount and the day of the month hold, else how many more
+  and their total), and that the charges may show on the
   statement as `STATEMENT_NAME` ("may": Fortis's API shows the location name,
   not the card descriptor). It also says how to cancel: Premier Wellness's
   support phone and email from `sms-program.ts`, or through the clinic. To
@@ -96,13 +98,15 @@ no box. One-time payments with nothing later have no box.
     locked, saved or charged, and logs `pay.recurring_authorization.refused`
     (at most 10 per address and link every 10 minutes).
   - The route saves exactly those plans.
-  - A link whose settings hold a date that doesn't work gets no box, and the
-    route refuses it up front (400, `code: "link_schedule"`,
-    `payment_link.bad_schedule`).
+  - A link whose settings hold a date that doesn't work shows "ask the clinic
+    for a new link" instead of the card form (`ui.pay.view` with
+    `badSchedule`), and the route refuses it up front (400,
+    `code: "link_schedule"`, `payment_link.bad_schedule`).
 - **A refusal isn't a dead end:** it comes with the wording the server checks
   now (`recurringAuth: { text, version, digest, plan }`). The page swaps its
   box to it, unticks it, keeps the card form and the card already entered,
-  and offers "Submit my card again" ("Save my card again"). That covers a page
+  and offers "Submit my card again" ("Save my card again"); the resubmit
+  sends the server's version with that wording. That covers a page
   opened before UTC midnight and submitted after, a payment that settled
   between opening and submitting, and a wording change. A page opened before
   the box existed gets "reload this page".
@@ -125,6 +129,10 @@ no box. One-time payments with nothing later have no box.
     - `ui.pay.recurring_auth.toggle`
     - `ui.pay.recurring_auth.blocked`: with `at` as `card_form`, `submit` or
       `server`.
+    - `ui.pay.recurring_auth.resubmit`: the "… my card again" button.
+    - `ui.save_card.submit` and `ui.save_card.result` (`ok`, a `reason` code,
+      the status): the save-card page's own submit and outcome, like the pay
+      page's `ui.pay.submit` / `ui.pay.result`.
   - **Patient page:**
     - `ui.patient.billing_auth.view`: with counts.
     - `ui.patient.billing_auth.open`

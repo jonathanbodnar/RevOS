@@ -235,7 +235,7 @@ export function PayClient({
   // When the server refused the box because the terms moved on (UTC midnight
   // rolled the dates, a settings change), it sent the wording it checks now:
   // the box shows that until the payer changes their choices.
-  const [override, setOverride] = useState<{ base: string | null; text: string; plan: RecurringPlanKind } | null>(null);
+  const [override, setOverride] = useState<{ base: string | null; text: string; version: string; plan: RecurringPlanKind } | null>(null);
   const overrideRef = useRef(override);
   overrideRef.current = override;
   const auth = override && override.base === (built?.text ?? null) ? { text: override.text, plan: override.plan } : built;
@@ -370,7 +370,10 @@ export function PayClient({
               })()
             : recurringAuth?.text ?? null;
           const o = overrideRef.current;
-          const laterText = o && o.base === builtText ? o.text : builtText;
+          const swapped = !!o && o.base === builtText;
+          const laterText = swapped ? o!.text : builtText;
+          // The version goes with the wording: the server's, after a refusal.
+          const laterVersion = swapped ? o!.version : RECURRING_AUTH_VERSION;
           if (laterText) {
             if (!authRef.current.checked || authRef.current.text !== laterText) {
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "submit" });
@@ -379,7 +382,7 @@ export function PayClient({
               return;
             }
             try {
-              recurringAuthClaim = { version: RECURRING_AUTH_VERSION, digest: await recurringAuthDigest(laterText) };
+              recurringAuthClaim = { version: laterVersion, digest: await recurringAuthDigest(laterText) };
             } catch (e) {
               fail("recurring_auth", e instanceof Error ? e.message : "Couldn't confirm the payment terms.");
               p.submitted = false;
@@ -418,14 +421,14 @@ export function PayClient({
               error?: string;
               charged?: boolean;
               code?: string;
-              recurringAuth?: { text?: string; plan?: RecurringPlanKind };
+              recurringAuth?: { text?: string; version?: string; plan?: RecurringPlanKind };
             };
             if (body.code === "recurring_auth") {
               // Refused before anything was saved or charged: show the
               // wording the server checks now, to tick again.
               trackPublic({ action: "ui.pay.recurring_auth.blocked", session: sessionId, mode, at: "server" });
               const now = body.recurringAuth;
-              if (now?.text && now.plan) setOverride({ base: builtText, text: now.text, plan: now.plan });
+              if (now?.text && now.plan && now.version) setOverride({ base: builtText, text: now.text, version: now.version, plan: now.plan });
               authFail(body.error || "Please review the payment terms, tick the box and submit again.", submit.status);
               p.submitted = false;
               return;
@@ -976,6 +979,7 @@ export function PayClient({
             disabled={!!auth && !authChecked}
             onClick={() => {
               setError(null);
+              trackPublic({ action: "ui.pay.recurring_auth.resubmit", session: sessionId, mode });
               void submitRef.current?.();
             }}
           >

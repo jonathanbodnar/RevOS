@@ -36,7 +36,11 @@ export type PublicEvent =
   // page view, ticked or unticked, and an attempt to go on without it.
   | { action: "ui.pay.recurring_auth.view"; session: string; mode: RecurringAuthMode; plan: AuthPlan }
   | { action: "ui.pay.recurring_auth.toggle"; session: string; mode: RecurringAuthMode; checked: boolean }
-  | { action: "ui.pay.recurring_auth.blocked"; session: string; mode: RecurringAuthMode; at: AuthBlockedAt };
+  | { action: "ui.pay.recurring_auth.blocked"; session: string; mode: RecurringAuthMode; at: AuthBlockedAt }
+  | { action: "ui.pay.recurring_auth.resubmit"; session: string; mode: RecurringAuthMode }
+  // The save-card page (/pay/save-card/<token>): card submitted, and the outcome.
+  | { action: "ui.save_card.submit"; session: string }
+  | { action: "ui.save_card.result"; session: string; ok: boolean; reason?: PayFailReason; status?: number };
 
 /** Fire-and-forget telemetry that survives the page navigating away. */
 export function trackPublic(event: PublicEvent) {

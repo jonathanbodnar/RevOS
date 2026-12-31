@@ -522,3 +522,26 @@ test("a long weekly plan lists its first payments, then the rest in one line, wi
   const uneven = recurringAuthText({ payments: payments.map((p, i) => ({ ...p, amountCents: 10000 + i })), subscriptions: [] });
   assert.match(uneven, /then 9 more payments totalling \$900\.\d\d through March 22, 2027\./);
 });
+
+test("a page built on an older wording version is refused with the current one; sending that version back goes through", async () => {
+  const { charge } = mockCheckout();
+  const old = recurringAuthText(masterLaterCharges(SUB_PLAN, today()), { clinicName: "Frisco" }).replace("may appear", "appear");
+  const refused = await submit({ master: SUB_PLAN, recurringAuth: { version: "2026-12-31", digest: await recurringAuthDigest(old) } });
+  assert.equal(refused.status, 400);
+  const body = await refused.json();
+  assert.equal(body.reason, "version");
+  assert.equal(body.recurringAuth.version, RECURRING_AUTH_VERSION);
+  assert.equal(charge.mock.callCount(), 0);
+  // What the page does after the swap: the server's wording and its version.
+  const res = await submit({ master: SUB_PLAN, recurringAuth: { version: body.recurringAuth.version, digest: body.recurringAuth.digest } });
+  assert.equal(res.status, 200);
+  assert.equal(charge.mock.callCount(), 1);
+});
+
+test("monthly only when the day of the month holds: month ends clamped to the 28th get the count and total", () => {
+  // The 31st of each month, clamped where the month is shorter (Apr 30, Jun 30).
+  const clamped = Array.from({ length: 8 }, (_, i) => ({ amountCents: 10429, date: dayKey(addFrequency(parseDay("2027-01-31"), "monthly", i)) }));
+  assert.match(recurringAuthText({ payments: clamped, subscriptions: [] }), /then 5 more payments totalling \$521\.45 through August 31, 2027\./);
+  const steady = Array.from({ length: 8 }, (_, i) => ({ amountCents: 10429, date: dayKey(new Date(Date.UTC(2027, i, 15))) }));
+  assert.match(recurringAuthText({ payments: steady, subscriptions: [] }), /then \$104\.29 every month through August 15, 2027\./);
+});

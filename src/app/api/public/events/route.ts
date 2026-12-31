@@ -60,6 +60,16 @@ const Event = z.discriminatedUnion("action", [
   z.object({ action: z.literal("ui.pay.recurring_auth.view"), session: SESSION, mode: AUTH_MODE, plan: z.enum(RECURRING_AUTH_PLANS) }),
   z.object({ action: z.literal("ui.pay.recurring_auth.toggle"), session: SESSION, mode: AUTH_MODE, checked: z.boolean() }),
   z.object({ action: z.literal("ui.pay.recurring_auth.blocked"), session: SESSION, mode: AUTH_MODE, at: z.enum(RECURRING_AUTH_BLOCKED_AT) }),
+  z.object({ action: z.literal("ui.pay.recurring_auth.resubmit"), session: SESSION, mode: AUTH_MODE }),
+  // The save-card page: card submitted, and the outcome.
+  z.object({ action: z.literal("ui.save_card.submit"), session: SESSION }),
+  z.object({
+    action: z.literal("ui.save_card.result"),
+    session: SESSION,
+    ok: z.boolean(),
+    reason: z.enum(PAY_FAIL_REASONS).optional(),
+    status: z.number().int().min(100).max(599).optional(),
+  }),
 ]);
 
 const limiter = createRateLimiter(60, 60_000);

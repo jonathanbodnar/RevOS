@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { PayClient } from "./client";
 import { calcFee, FEE_LABEL } from "@/lib/fees";
 import { logPublicView } from "@/lib/public-view";
-import { hasLaterCharges, planKind, recurringAuthText } from "@/lib/recurring-auth";
+import { hasLaterCharges, planKind, recurringAuthText, type LaterCharges } from "@/lib/recurring-auth";
 import { linkLaterCharges, LinkScheduleError, type LaterLinkMeta } from "@/lib/recurring-auth-server";
 
 export const dynamic = "force-dynamic";
@@ -107,6 +107,28 @@ export default async function PayPage({
     });
   }
 
+  const meta = (session.metadataJson ? safeJson(session.metadataJson) : {}) as Meta;
+
+  // The recurring-billing box for what this link saves to charge later (the
+  // route rebuilds the same wording and refuses the checkout without it). The
+  // master link's depends on the payer's choices, so its page builds it.
+  // A date in the link's settings that doesn't work: the page says so before
+  // anyone enters a card (the route refuses it too), rather than breaking.
+  let badSchedule: string | null = null;
+  let later: LaterCharges | null = null;
+  if (session.mode !== "master" && session.status !== "expired") {
+    try {
+      later = linkLaterCharges(session.mode, meta as LaterLinkMeta, session.amountCents, new Date());
+    } catch (e) {
+      if (!(e instanceof LinkScheduleError)) throw e;
+      badSchedule = e.message;
+    }
+  }
+  const recurringAuth =
+    later && hasLaterCharges(later)
+      ? { text: recurringAuthText(later, { clinicName: displayClinic?.name ?? null }), plan: planKind(later) }
+      : null;
+
   // One row per page view: which link, its kind, and whether it opened for a clinic.
   await logPublicView("ui.pay.view", {
     targetType: "CheckoutSession",
@@ -116,31 +138,12 @@ export default async function PayPage({
       status: session.status,
       global: !session.clinicId,
       clinicId: displayClinic?.id ?? null,
+      ...(badSchedule ? { badSchedule: true } : {}),
     },
   });
 
-  const meta = (session.metadataJson ? safeJson(session.metadataJson) : {}) as Meta;
   const frequency = meta.frequency ?? null;
   const subTitle = frequencyLabel(frequency);
-
-  // The recurring-billing box for what this link saves to charge later (the
-  // route rebuilds the same wording and refuses the checkout without it). The
-  // master link's depends on the payer's choices, so its page builds it.
-  // A date in the link's settings that doesn't work: no box (the route refuses
-  // the checkout with a clear message) rather than a broken page.
-  const later = (() => {
-    if (session.mode === "master" || session.status === "expired") return null;
-    try {
-      return linkLaterCharges(session.mode, meta as LaterLinkMeta, session.amountCents, new Date());
-    } catch (e) {
-      if (e instanceof LinkScheduleError) return null;
-      throw e;
-    }
-  })();
-  const recurringAuth =
-    later && hasLaterCharges(later)
-      ? { text: recurringAuthText(later, { clinicName: displayClinic?.name ?? null }), plan: planKind(later) }
-      : null;
 
   // Master links show an implementor dropdown so the right rep is attributed.
   const implementorOptions =
@@ -178,6 +181,10 @@ export default async function PayPage({
             <div className="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-md p-3 text-center">
               This payment link has expired. Please contact the clinic for a
               new one.
+            </div>
+          ) : badSchedule ? (
+            <div className="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-md p-3 text-center">
+              {badSchedule}
             </div>
           ) : (
             <>

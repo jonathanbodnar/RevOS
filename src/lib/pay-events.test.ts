@@ -73,3 +73,13 @@ test("the home page's links are recorded like the other public pages'", async ()
   assert.equal((await event({ action: "ui.public_page.link_open", from: "home", to: "elsewhere" })).status, 400);
   assert.equal(rows.length, 10);
 });
+
+test("the recurring-billing box's resubmit and the save-card page's submit and outcome are recorded", async () => {
+  assert.equal((await event({ action: "ui.pay.recurring_auth.resubmit", session, mode: "save_card" })).status, 204);
+  assert.equal((await event({ action: "ui.save_card.submit", session })).status, 204);
+  assert.equal((await event({ action: "ui.save_card.result", session, ok: false, reason: "recurring_auth", status: 400 })).status, 204);
+  assert.equal((await event({ action: "ui.save_card.result", session, ok: true })).status, 204);
+  assert.equal((await event({ action: "ui.save_card.result", session, ok: false, reason: "made_up" })).status, 400);
+  assert.deepEqual(rows.map((r) => r.action), ["ui.pay.recurring_auth.resubmit", "ui.save_card.submit", "ui.save_card.result", "ui.save_card.result"]);
+  assert.equal(rows[0].targetId, session);
+});

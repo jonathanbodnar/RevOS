@@ -88,8 +88,10 @@ function cadence(days: string[]): string | null {
     if (g === 7) return "every week";
     return g % 7 === 0 ? `every ${g / 7} weeks` : `every ${g} days`;
   }
+  // Monthly only on the same day of the month (a month end clamped to Feb 28 isn't).
   const months = days.slice(1).map((d, i) => monthNumber(d) - monthNumber(days[i]));
-  if (months.every((m) => m === months[0]) && months[0] > 0) return months[0] === 1 ? "every month" : `every ${months[0]} months`;
+  const sameDay = days.every((d) => d.slice(8) === days[0].slice(8));
+  if (sameDay && months.every((m) => m === months[0]) && months[0] > 0) return months[0] === 1 ? "every month" : `every ${months[0]} months`;
   return null;
 }
 
