@@ -147,7 +147,7 @@ test("a new case after the first import is alerted once, with the plan still bil
   assert.match(t, /\$260\.14 charged Dec 8, 2026 · received Dec 17, 2026 · 1st case · Open/);
   assert.match(t, /Reason: Cancelled recurring payment/);
   assert.match(t, /Implementor: Imp One/);
-  assert.match(t, /Still billing: active subscription, next charge Jan 9, 2027/);
+  assert.match(t, /Still billing: subscription, next Jan 9, 2027/);
   assert.match(t, /revosportal\.test\/clinic\/customers\/cust-1\|Open the patient/);
   assert.doesNotMatch(t, /Pat|Example|4242/, "no name or card without the PII setting");
   assert.equal(audits("dispute.alert").filter((a) => JSON.parse(String(a.metadata)).accepted).length, 1);

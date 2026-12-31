@@ -465,6 +465,10 @@ model PaymentMethod {
   expYear                 String?
   isDefault               Boolean  @default(false)
   isActive                Boolean  @default(true)
+  /// A card the bank has a dispute on: RevOS never charges it again until a super admin unblocks it (docs/disputes.md).
+  blockedAt               DateTime?
+  blockedReason           String? // disputed
+  blockedDisputeId        String?
   createdAt               DateTime @default(now())
 
   charges       Charge[]
@@ -570,6 +574,10 @@ model Subscription {
   cancelledAt         DateTime?
   cancelReason        String? // manual | auto_failed | webhook
   consecutiveFailures Int? // declined periods in a row (resets on a paid one)
+  /// On hold: billing skips it (no charge, no retries, no dunning) until someone resumes it (docs/disputes.md).
+  heldAt              DateTime?
+  heldReason          String? // card_disputed
+  heldDisputeId       String?
 
   // Set when this subscription replaces one that died. Restarting always
   // makes a new subscription; this link lets reporting read that as recovered
@@ -604,6 +612,10 @@ model PaymentSchedule {
   // The dated payments: [{ id, amount (cents, fee included), date
   // "YYYY-MM-DD", status pending|paid|failed|cancelled }].
   paymentsJson       String?
+  /// On hold: billing skips its items until someone resumes it (docs/disputes.md).
+  heldAt             DateTime?
+  heldReason         String? // card_disputed
+  heldDisputeId      String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2401,6 +2413,9 @@ model Dispute {
   statusChangedAt     DateTime  @default(now())
   /// When the Slack alert for the current status was sent (null: not yet).
   alertedAt           DateTime?
+  /// What RevOS did about billing when the case came in: held | nothing_to_hold | historic (from the first import) | reversed (arrived already reversed).
+  billingAction       String?
+  billingActionAt     DateTime?
   /// "Mark handled" on Admin → Disputes: who, when, and their note.
   notes               String?
   handledById         String?

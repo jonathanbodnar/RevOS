@@ -18,6 +18,8 @@
  *             tries again. Never record it as a decline.
  */
 import { randomBytes } from "crypto";
+import { prisma } from "@/lib/prisma";
+import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
 import {
   APPROVED,
   CAPTURED,
@@ -317,6 +319,8 @@ export const payments = {
     series?: { number: number; total?: number };
   }): Promise<{ data: ProcessorTxn; reference: string }> {
     const reference = opts.reference ?? newReference();
+    // A card with a dispute is never charged, whoever asks (src/lib/disputes/billing-hold.ts).
+    if (await payments.vaultBlocked(opts.accountVaultId)) throw new PaymentError(BLOCKED_CARD_MESSAGE, 409, "rejected", undefined, reference);
     const base = {
       transaction_amount: Math.round(opts.amount),
       token_id: opts.accountVaultId,
@@ -344,9 +348,15 @@ export const payments = {
     return { data: settle(t, opts.amount, reference), reference };
   },
 
+  /** Whether a card row with this Fortis vault is blocked (the bank has a dispute on it). */
+  async vaultBlocked(accountVaultId: string): Promise<boolean> {
+    return (await prisma.paymentMethod.count({ where: { fortisAccountVaultId: accountVaultId, blockedAt: { not: null } } })) > 0;
+  },
+
   /** Hold funds on a saved card (capture or void it within ~7 days). */
   async authHold(opts: { accountVaultId: string; amount: number; description: string }): Promise<{ data: ProcessorTxn }> {
     const reference = newReference();
+    if (await payments.vaultBlocked(opts.accountVaultId)) throw new PaymentError(BLOCKED_CARD_MESSAGE, 409, "rejected", undefined, reference);
     let t: FortisTransaction;
     try {
       t = await fortis.authOnlyByToken({

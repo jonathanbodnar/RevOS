@@ -8,6 +8,7 @@ import { prisma } from "../prisma";
 import type { ClinicShareConfig } from "../reporting";
 import type { Day } from "../call-center/time";
 import { clinicAt, periodBounds, refundSteps, type ClinicMove, type Commission, type RefundStep } from "./rules";
+import { chargebackCaseAt, chargebackTimeline, type ChargebackTimeline } from "../disputes/chargeback-math";
 
 const CHUNK = 1000;
 export const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / CHUNK) }, (_, i) => xs.slice(i * CHUNK, (i + 1) * CHUNK));
@@ -84,6 +85,72 @@ export const PATIENT_CLINIC = { customer: { select: { clinicId: true } } } as co
  */
 export function paidAt(moves: Map<string, ClinicMove[]>, row: { customerId: string; clinicId: string | null; customer?: { clinicId: string | null } | null }, at: Date): string | null {
   return clinicAt(moves.get(row.customerId), at, row.clinicId ?? row.customer?.clinicId ?? null);
+}
+
+/**
+ * Each charge's chargeback history (disputes matched to it), keyed by charge
+ * id; charges without a dispute aren't in the map. Read from Dispute rows
+ * only (../disputes/chargeback-math.ts).
+ */
+export async function chargebackTimelines(charges: { id: string; amountCents: number }[]): Promise<Map<string, ChargebackTimeline>> {
+  const out = new Map<string, ChargebackTimeline>();
+  if (!charges.length) return out;
+  const byId = new Map(charges.map((c) => [c.id, c]));
+  const cases: { chargeId: string | null; caseNumber: string; cycle: number; status: string; amountCents: number; receivedOn: Date | null; firstSeenAt: Date; statusChangedAt: Date }[] = [];
+  for (const part of chunks([...byId.keys()])) {
+    cases.push(
+      ...(await prisma.dispute.findMany({
+        where: { chargeId: { in: part } },
+        select: { chargeId: true, caseNumber: true, cycle: true, status: true, amountCents: true, receivedOn: true, firstSeenAt: true, statusChangedAt: true },
+      })),
+    );
+  }
+  if (!cases.length) return out;
+  const firstImportAt = await firstDisputeImportAt();
+  const of = new Map<string, typeof cases>();
+  for (const c of cases) if (c.chargeId) of.set(c.chargeId, [...(of.get(c.chargeId) ?? []), c]);
+  for (const [id, list] of of) {
+    const ch = byId.get(id);
+    if (ch) out.set(id, chargebackTimeline(list, ch.amountCents, firstImportAt));
+  }
+  return out;
+}
+
+/**
+ * Words for chargeback lines (statements, the ledger, CSVs), by line key:
+ * "Chargeback (case …)" when money went to the bank, "Chargeback reversed
+ * (case …)" when it came back.
+ */
+export async function chargebackLineNotes(lines: { lineKey: string; kind: string; chargeId: string | null; occurredOn: Date; netCents: number }[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const cb = lines.filter((l) => l.kind === "chargeback" && l.chargeId);
+  if (!cb.length) return out;
+  const amounts = new Map<string, number>();
+  for (const part of chunks([...new Set(cb.map((l) => l.chargeId as string))])) {
+    for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, amountCents: true } })) amounts.set(c.id, c.amountCents);
+  }
+  const timelines = await chargebackTimelines([...amounts].map(([id, amountCents]) => ({ id, amountCents })));
+  for (const l of cb) {
+    const step = chargebackCaseAt(timelines.get(l.chargeId as string), l.occurredOn);
+    const c = step ? ` (case ${step.caseNumber})` : "";
+    out.set(l.lineKey, l.netCents < 0 || (l.netCents === 0 && step?.out) ? `Chargeback${c}` : step && !step.out ? `Chargeback reversed${c}` : `Chargeback, refunded since${c}`);
+  }
+  return out;
+}
+
+/** When the first dispute import ran: the earliest case RevOS has (its cases are history, not news). */
+export async function firstDisputeImportAt(): Promise<Date | null> {
+  const first = await prisma.dispute.findFirst({ orderBy: { firstSeenAt: "asc" }, select: { firstSeenAt: true } });
+  return first?.firstSeenAt ?? null;
+}
+
+/** Of these charges, the ones with a dispute matched to them. */
+export async function disputedChargeIds(chargeIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const part of chunks([...new Set(chargeIds)])) {
+    for (const d of await prisma.dispute.findMany({ where: { chargeId: { in: part } }, select: { chargeId: true } })) if (d.chargeId) out.add(d.chargeId);
+  }
+  return out;
 }
 
 /** When each charge's refunds happened (refunds RevOS made, and ones the processor reported). */

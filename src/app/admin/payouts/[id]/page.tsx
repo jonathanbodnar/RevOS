@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { sheetLineNotes } from "@/lib/payouts/sheet-server";
+import { chargebackLineNotes } from "@/lib/payouts/sources";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/session";
@@ -43,6 +44,8 @@ export default async function PayoutRunPage({ params }: { params: Promise<{ id: 
   const implementorById = new Map(implementors.map((i) => [i.id, i.name]));
   // Payouts sheet lines: what each is for.
   const sheetNotes = await sheetLineNotes(run.lines.flatMap((l) => (l.kind === "adjustment" ? [l.lineKey] : [])));
+  // Chargeback lines: which case, and whether the money went out or came back.
+  const chargebackNotes = await chargebackLineNotes(run.lines);
   const totals = sumLines(run.lines);
   const period = `${dayOf(run.periodStart)} – ${dayOf(run.periodEnd)}`;
 
@@ -61,7 +64,13 @@ export default async function PayoutRunPage({ params }: { params: Promise<{ id: 
       return [
         centralDay(l.occurredOn),
         csvEsc(c ? personName(c) ?? "" : ""),
-        csvEsc(l.kind === "adjustment" ? `Adjustment: ${sheetNotes.get(l.lineKey) ?? "Sheet"}` : KIND_LABEL[l.kind as LineKind] ?? l.kind),
+        csvEsc(
+          l.kind === "adjustment"
+            ? `Adjustment: ${sheetNotes.get(l.lineKey) ?? "Sheet"}`
+            : l.kind === "chargeback"
+            ? chargebackNotes.get(l.lineKey) ?? "Chargeback"
+            : KIND_LABEL[l.kind as LineKind] ?? l.kind,
+        ),
         METHOD_LABEL[l.method as PayoutMethod] ?? l.method,
         csvEsc(l.implementorId ? implementorById.get(l.implementorId) ?? "" : ""),
         csvMoney(l.grossCents),
@@ -180,10 +189,11 @@ export default async function PayoutRunPage({ params }: { params: Promise<{ id: 
                       )}
                     </td>
                     <td>
-                      <span className={l.kind === "refund" ? "badge-red" : l.kind === "outside" ? "badge-purple" : l.kind === "automations" ? "badge-slate" : l.kind === "renewal" ? "badge-indigo" : "badge-green"}>
+                      <span className={l.kind === "refund" || l.kind === "chargeback" ? "badge-red" : l.kind === "outside" ? "badge-purple" : l.kind === "automations" ? "badge-slate" : l.kind === "renewal" ? "badge-indigo" : "badge-green"}>
                         {KIND_LABEL[l.kind as LineKind] ?? l.kind}
                       </span>
                       {l.kind === "adjustment" && <span className="text-xs text-slate-600"> · {sheetNotes.get(l.lineKey) ?? "Sheet"}</span>}
+                      {l.kind === "chargeback" && <span className="text-xs text-slate-600"> · {chargebackNotes.get(l.lineKey) ?? "Chargeback"}</span>}
                       {l.method !== "revos" && l.method !== "automations" && l.method !== "adjustment" && (
                         <span className="text-xs text-slate-500"> · {METHOD_LABEL[l.method as PayoutMethod] ?? l.method}</span>
                       )}

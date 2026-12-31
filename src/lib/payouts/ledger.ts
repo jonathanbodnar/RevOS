@@ -18,6 +18,8 @@ import { addDays, type Day } from "../call-center/time";
 import { commissionStates } from "./commission";
 import { computeRunLines, SETTLED } from "./runs";
 import {
+  chargebackLineNotes,
+  chargebackTimelines,
   chunks,
   clinicMoves,
   lateForWorkbook,
@@ -33,6 +35,7 @@ import {
 } from "./sources";
 import {
   centralDay,
+  chargebackLines,
   chargeLine,
   clinicBalance,
   dayOf,
@@ -142,7 +145,7 @@ export async function clinicLines(clinicId: string, window: LedgerWindow, now: D
 /**
  * Payments from before the clinic's floor that no run takes (the workbook
  * paid them, or they're from before its first run), at their dates, with the
- * refunds made before the floor. Workbook-imported Care Credit and
+ * refunds and chargebacks made before the floor. Workbook-imported Care Credit and
  * clinic-collected sales are here too, whatever their date: the workbook
  * settled them.
  */
@@ -175,6 +178,7 @@ async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom:
   const op = outside.filter((o) => here(o, o.collectedOn) && (o.importBatchId || !loggedAfterWorkbook(cov, o)) && isOutsideMethod(o.method));
   const [chTaken, ccTaken, opTaken] = await Promise.all([onRuns("chargeId", ch.map((c) => c.id)), onRuns("careCreditId", cc.map((c) => c.id)), onRuns("outsidePaymentId", op.map((o) => o.id))]);
   const steps = await refundTimelines(ch);
+  const chargebacks = await chargebackTimelines(ch);
   const states = await commissionStates([...ch, ...cc, ...op].map((x) => x.customerId));
   const commissionFor = (customerId: string, source: "charge" | "carecredit" | "outside", id: string) => {
     const s = states.get(customerId);
@@ -196,6 +200,8 @@ async function historyLines(clinicId: string, cfg: ClinicShareConfig, floorFrom:
       add(line);
       before = sumAmounts([before, line]);
     }
+    const none = { grossCents: 0, baseCents: 0, clinicShareCents: 0, revosShareCents: 0, implementorFeeCents: 0, netCents: 0 };
+    for (const line of chargebackLines(c, cfg, chargebacks.get(c.id), steps.get(c.id) ?? [], none, floorFrom, { split: true })) add(line);
   }
   for (const c of cc) {
     if (ccTaken.has(c.id)) continue;
@@ -229,9 +235,11 @@ async function labelled(lines: Booked[]): Promise<LedgerLine[]> {
   const colIds = ids((l) => (l.kind === "adjustment" && l.lineKey.startsWith("cell:") ? l.lineKey.split(":")[1] : null));
   for (const part of chunks(adjIds)) for (const a of await prisma.payoutAdjustment.findMany({ where: { id: { in: part } }, select: { id: true, description: true } })) notes.set(`adjustment:${a.id}`, a.description);
   for (const part of chunks(colIds)) for (const c of await prisma.payoutSheetColumn.findMany({ where: { id: { in: part } }, select: { id: true, label: true } })) notes.set(`column:${c.id}`, c.label);
+  const cbNotes = await chargebackLineNotes(lines);
   const describe = (l: Booked): string | null => {
     if (l.kind === "adjustment") return l.lineKey.startsWith("cell:") ? notes.get(`column:${l.lineKey.split(":")[1]}`) ?? "Sheet" : notes.get(l.lineKey) ?? "Adjustment";
     if (l.kind === "refund") return "Refund";
+    if (l.kind === "chargeback") return cbNotes.get(l.lineKey) ?? "Chargeback";
     if (l.kind === "automations") return "RevOS Automations";
     if (l.kind === "commission") return l.implementorFeeCents < 0 ? "Commission given back (no sale money left)" : "Commission (credited after the sale was paid)";
     return notes.get(l.chargeId ?? l.careCreditId ?? l.outsidePaymentId ?? "") ?? null;

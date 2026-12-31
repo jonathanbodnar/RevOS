@@ -36,6 +36,7 @@ import {
   type ClinicShareConfig,
 } from "../reporting";
 import { addDays, dayInTz, zonedTimeToUtc, type Day } from "../call-center/time";
+import { chargebackStateKey, chargedBackBefore, effectiveRefunded, type ChargebackTimeline } from "../disputes/chargeback-math";
 
 /** Payout periods are Central calendar days (RevOS bills at 8 PM Central). */
 export const PAYOUT_TZ = "America/Chicago";
@@ -47,7 +48,7 @@ export const OUTSIDE_METHODS = ["cash", "cherry", "patientnow", "other"] as cons
 export type OutsideMethod = (typeof OUTSIDE_METHODS)[number];
 
 export type PayoutMethod = "revos" | "care_credit" | OutsideMethod | "automations" | "adjustment";
-export type LineKind = "sale" | "renewal" | "refund" | "outside" | "automations" | "commission" | "adjustment";
+export type LineKind = "sale" | "renewal" | "refund" | "chargeback" | "outside" | "automations" | "commission" | "adjustment";
 
 export const METHOD_LABEL: Record<PayoutMethod, string> = {
   revos: "RevOS",
@@ -64,6 +65,7 @@ export const KIND_LABEL: Record<LineKind, string> = {
   sale: "Sale",
   renewal: "Renewal",
   refund: "Refund",
+  chargeback: "Chargeback",
   outside: "Paid at clinic",
   automations: "Automations tier",
   commission: "Commission",
@@ -212,6 +214,93 @@ export function refundLine(
     method: "revos",
     refundedCentsSnapshot: Math.max(0, refundedCents),
   });
+}
+
+const NO_AMOUNTS: Amounts = { grossCents: 0, baseCents: 0, clinicShareCents: 0, revosShareCents: 0, implementorFeeCents: 0, netCents: 0 };
+
+/**
+ * What a chargeback takes from a charge on top of its refunds: the charge at
+ * its refunds, against the charge with the charged-back money gone too (a
+ * chargeback counts like a refund, JB Dec 2026). A charge both refunded and
+ * charged back loses the larger, never both. Like a refund it never moves
+ * the commission.
+ */
+export function chargebackAmounts(ch: ChargeIn, cfg: ClinicShareConfig, refundedCents: number, chargedBackCents: number): Amounts {
+  const gone = effectiveRefunded(refundedCents, chargedBackCents);
+  if (gone <= refundedCents) return NO_AMOUNTS;
+  const a = chargeLine(ch, cfg, null, gone);
+  const b = chargeLine(ch, cfg, null, refundedCents);
+  return {
+    grossCents: a.grossCents - b.grossCents,
+    baseCents: a.baseCents - b.baseCents,
+    clinicShareCents: a.clinicShareCents - b.clinicShareCents,
+    revosShareCents: a.revosShareCents - b.revosShareCents,
+    implementorFeeCents: 0,
+    netCents: a.clinicShareCents - b.clinicShareCents,
+  };
+}
+
+/**
+ * Chargeback lines for a charge up to `to`: what its chargeback state takes
+ * now (or gives back, once reversed) less what lines already took
+ * (`booked`, the charge's chargeback lines on other runs, the last dated
+ * `bookedThrough`). One line dated at the last change, or with `split` one
+ * per change since `bookedThrough` on its own day (the clinic ledger). Keyed
+ * by the state (chargebackStateKey), so a state is paid once.
+ */
+export function chargebackLines(
+  ch: ChargeIn,
+  cfg: ClinicShareConfig,
+  t: ChargebackTimeline | undefined,
+  refunds: RefundStep[],
+  booked: Amounts,
+  to: Date,
+  opts: { split?: boolean; bookedThrough?: Date | null } = {},
+): PayoutLineDraft[] {
+  if (!t || !t.steps.length) return [];
+  // Every moment the state could change: the chargeback's own changes and the charge's refunds.
+  const points = [...new Set([...t.steps.map((s) => s.at.getTime()), ...refunds.map((s) => s.at.getTime())])]
+    .filter((p) => p < to.getTime())
+    .sort((a, b) => a - b);
+  if (!points.length) return [];
+  const lineAt = (p: number, before: Amounts): PayoutLineDraft | null => {
+    const after = new Date(p + 1);
+    const refunded = refundedBefore(refunds, after);
+    const target = chargebackAmounts(ch, cfg, refunded, chargedBackBefore(t, after));
+    const d = {
+      grossCents: target.grossCents - before.grossCents,
+      baseCents: target.baseCents - before.baseCents,
+      clinicShareCents: target.clinicShareCents - before.clinicShareCents,
+      revosShareCents: target.revosShareCents - before.revosShareCents,
+    };
+    if (Object.values(d).every((v) => v === 0)) return null;
+    return blank({
+      ...d,
+      netCents: d.clinicShareCents,
+      lineKey: chargebackStateKey(ch.id, t, after, refunded),
+      kind: "chargeback",
+      chargeId: ch.id,
+      customerId: ch.customerId,
+      occurredOn: new Date(p),
+      method: "revos",
+    });
+  };
+  if (!opts.split) {
+    const line = lineAt(points[points.length - 1], booked);
+    return line ? [line] : [];
+  }
+  const out: PayoutLineDraft[] = [];
+  let before = booked;
+  // What booked lines took is the state as of their last day: only later changes are new.
+  const since = opts.bookedThrough?.getTime() ?? -Infinity;
+  for (const p of points) {
+    if (p <= since) continue;
+    const line = lineAt(p, before);
+    if (!line) continue;
+    out.push(line);
+    before = sumAmounts([before, line]);
+  }
+  return out;
 }
 
 /** The commission docked on a line (the sale's first payment): taken from the clinic's due. */
@@ -515,6 +604,8 @@ export function sumLines(lines: Pick<PayoutLineDraft, keyof LineTotals>[]): Line
 export type ClinicBalance = {
   /** Clinic share of money RevOS collected (sales, renewals, refunds). */
   collectedShareCents: number;
+  /** Chargebacks: the clinic's share of money the bank took back (negative), and of any it gave back after a reversal. */
+  chargebacksCents: number;
   /** Implementor commissions taken from the clinic's due. */
   implementorFeesCents: number;
   /** RevOS's share of money the clinic collected itself. */
@@ -531,7 +622,7 @@ export type ClinicBalance = {
 };
 
 export function clinicBalance(
-  lines: Pick<PayoutLineDraft, "method" | "clinicShareCents" | "implementorFeeCents" | "collectedByClinicCents" | "deductionCents" | "netCents">[],
+  lines: (Pick<PayoutLineDraft, "method" | "clinicShareCents" | "implementorFeeCents" | "collectedByClinicCents" | "deductionCents" | "netCents"> & { kind?: string })[],
   payoutsCents: number,
   invoicePaymentsCents: number,
 ): ClinicBalance {
@@ -540,11 +631,16 @@ export function clinicBalance(
   let outsideOwed = 0;
   let automations = 0;
   let adjustments = 0;
+  let chargebacks = 0;
   let net = 0;
   for (const l of lines) {
     net += l.netCents;
     if (l.method === "adjustment") {
       adjustments += l.netCents;
+      continue;
+    }
+    if (l.kind === "chargeback") {
+      chargebacks += l.netCents;
       continue;
     }
     if (l.method === "revos") collectedShare += l.clinicShareCents;
@@ -554,6 +650,7 @@ export function clinicBalance(
   }
   return {
     collectedShareCents: collectedShare,
+    chargebacksCents: chargebacks,
     implementorFeesCents: fees,
     outsideOwedCents: outsideOwed,
     automationsCents: automations,

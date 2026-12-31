@@ -35,15 +35,17 @@ export default async function DisputesPage({ searchParams }: { searchParams: Pro
   }
   // Billing sees first name and last initial only (as on flash reports): the full name never reaches their browser.
   const visible = isSuper ? rows : rows.map((r) => (r.customer ? { ...r, customer: { ...r.customer, name: r.customer.shortName } } : r));
-  await logPageView(session, "ui.admin_disputes.view", null, { filter, rows: rows.length, open, total, doubleRefund });
+  const held = rows.filter((r) => r.plan.held > 0).length;
+  await logPageView(session, "ui.admin_disputes.view", null, { filter, rows: rows.length, open, total, doubleRefund, held });
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-xl font-semibold text-slate-900">Disputes</h1>
         <p className="text-sm text-slate-500">
           Card disputes (chargebacks) from Fortis, matched to the patient and payment. Open cases first: answer them in Fortis, then
-          mark them handled here. A 2nd case on the same payment is a second chargeback or a pre-arbitration. RevOS doesn&apos;t
-          change any payment or plan because of a dispute.
+          mark them handled here. A 2nd case on the same payment is a second chargeback or a pre-arbitration. A new case puts the
+          patient&apos;s billing on the disputed card on hold and blocks that card: resume a plan here once they should keep paying.
+          Lost chargebacks count like refunds in payouts and reports.
         </p>
         <p className="mt-1 text-xs text-slate-500">
           {total} case{total === 1 ? "" : "s"}, {open} open.{" "}
@@ -52,7 +54,7 @@ export default async function DisputesPage({ searchParams }: { searchParams: Pro
             : "Not checked with Fortis yet (it runs every 6 hours)."}
         </p>
       </div>
-      <DisputesClient rows={visible} filter={filter} canOpenPatient={isSuper} clinics={clinics} />
+      <DisputesClient rows={visible} filter={filter} canOpenPatient={isSuper} canUnblock={isSuper} clinics={clinics} />
     </div>
   );
 }

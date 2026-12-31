@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
@@ -354,6 +355,8 @@ export async function POST(
     const pm = await prisma.paymentMethod.findUniqueOrThrow({
       where: { id: upserted.id },
     });
+    // The same card as one the bank has a dispute on: never charged or put on a plan (docs/disputes.md).
+    if (pm.blockedAt) throw new BadInput(BLOCKED_CARD_MESSAGE);
     const accountVaultId = vault.accountVaultId;
 
     const clinicLabel = sess.clinic?.name ?? "RevOS";

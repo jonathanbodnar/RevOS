@@ -272,7 +272,9 @@ export type BillingOutcome =
   | "blocked"
   /** Declined; its next try (RETRY_LADDER_DAYS) isn't due yet. */
   | "retry_later"
-  | "no_card";
+  | "no_card"
+  /** On hold: the card has a dispute with the bank (src/lib/disputes/billing-hold.ts). Nothing charged, nothing retried. */
+  | "held";
 
 export type BillingResult = {
   kind: "subscription" | "installment";
@@ -302,10 +304,10 @@ export type BillingSummary = {
   more: boolean;
 };
 
-type CardRow = Pick<PaymentMethod, "id" | "fortisAccountVaultId" | "isActive" | "sourceType">;
+type CardRow = Pick<PaymentMethod, "id" | "fortisAccountVaultId" | "isActive" | "sourceType" | "blockedAt" | "blockedDisputeId">;
 type Kind = "subscription" | "installment";
 
-const CARD_SELECT = { id: true, fortisAccountVaultId: true, isActive: true, sourceType: true } satisfies Prisma.PaymentMethodSelect;
+const CARD_SELECT = { id: true, fortisAccountVaultId: true, isActive: true, sourceType: true, blockedAt: true, blockedDisputeId: true } satisfies Prisma.PaymentMethodSelect;
 
 /** Fortis refusing this many charges in a row (412 etc.) stops the run: it's us, not the cards. */
 const MAX_REJECTIONS_IN_A_ROW = 3;
@@ -485,6 +487,33 @@ function usableCard(card: CardRow | null): (CardRow & { fortisAccountVaultId: st
   return card && card.isActive && card.fortisAccountVaultId ? (card as CardRow & { fortisAccountVaultId: string }) : null;
 }
 
+/**
+ * A plan on hold, or one whose card is blocked (a dispute): never charged.
+ * A plan found on a blocked card is put on hold here, so it shows on the
+ * patient's page and waits for someone to resume it on another card.
+ */
+async function heldPlan(kind: Kind, plan: { id: string; clinicId: string | null; heldAt?: Date | null; paymentMethod: CardRow | null }, now: Date, dryRun: boolean): Promise<boolean> {
+  if (plan.heldAt) return true;
+  const card = plan.paymentMethod;
+  if (!card?.blockedAt) return false;
+  if (dryRun) return true;
+  const data = { heldAt: now, heldReason: "card_disputed", heldDisputeId: card.blockedDisputeId };
+  const where = { id: plan.id, heldAt: null };
+  const r = kind === "subscription" ? await prisma.subscription.updateMany({ where, data }) : await prisma.paymentSchedule.updateMany({ where, data });
+  if (r.count) {
+    await logAudit({
+      actorId: null,
+      actorRole: "SYSTEM",
+      clinicId: plan.clinicId,
+      action: "dispute.billing_held",
+      targetType: kind === "subscription" ? "Subscription" : "PaymentSchedule",
+      targetId: plan.id,
+      metadata: { by: "billing", disputeId: card.blockedDisputeId, cardIds: [card.id] },
+    });
+  }
+  return true;
+}
+
 async function noCard(opts: { kind: Kind; targetId: string; periodKey: string; amountCents: number; card: CardRow | null; clinicId: string | null; customerId: string; description: string }) {
   // Shows as a failed payment (and alerts once per period) so someone adds a card.
   await recordFailedCharge({
@@ -533,6 +562,8 @@ async function billSubscription(id: string, now: Date, dryRun: boolean): Promise
     return { ...base, outcome: "repaired", fortisTransactionId: gate.attempt.fortisTransactionId ?? undefined };
   }
 
+  // A dispute on the card: on hold, nothing charged or retried, no failed payment.
+  if (await heldPlan("subscription", sub, now, dryRun)) return { ...base, outcome: "held" };
   const card = usableCard(sub.paymentMethod);
   if (!card) {
     if (!dryRun) await noCard({ ...base, card: sub.paymentMethod, clinicId: sub.clinicId, customerId: sub.customerId, description: RENEWAL_DESCRIPTION });
@@ -660,6 +691,10 @@ async function billSchedule(id: string, now: Date, dryRun: boolean): Promise<Bil
         await updateScheduleItem(sched.id, item.id, { status: "paid", fortisTransactionId: gate.attempt.fortisTransactionId });
       }
       results.push({ ...base, outcome: "repaired" });
+      continue;
+    }
+    if (await heldPlan("installment", sched, now, dryRun)) {
+      results.push({ ...base, outcome: "held" });
       continue;
     }
     const card = usableCard(sched.paymentMethod);
@@ -860,6 +895,7 @@ export async function runBilling(opts: { now?: Date; dryRun?: boolean; limit?: n
     blocked: 0,
     retry_later: 0,
     no_card: 0,
+    held: 0,
   } as Record<BillingOutcome, number>;
   for (const r of results) counts[r.outcome] += 1;
 

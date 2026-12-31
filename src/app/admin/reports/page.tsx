@@ -22,7 +22,8 @@ import {
 } from "@/lib/payouts/rules";
 import { clinicLedger, type ClinicLedger } from "@/lib/payouts/ledger";
 import { sheetTotals } from "@/lib/payouts/sheet-server";
-import { clinicMoves, refundTimelines } from "@/lib/payouts/sources";
+import { chargebackTimelines, clinicMoves, refundTimelines } from "@/lib/payouts/sources";
+import { chargedBackBefore, effectiveRefunded } from "@/lib/disputes/chargeback-math";
 import {
   parsePaymentsJson,
   formatDateOnly,
@@ -336,6 +337,8 @@ export default async function ReportsPage({
     clinicDownShare: 0,
     implementorCommission: 0,
     refunds: 0,
+    // Lost chargebacks, counted like refunds (beyond what was refunded already), net of reversals.
+    chargebacks: 0,
     recurringCount: 0,
     recurringMonthlyGross: 0,
     recurringMonthlyBase: 0,
@@ -401,6 +404,10 @@ export default async function ReportsPage({
   const refundSteps = await refundTimelines(customers.flatMap((c) => c.charges));
   const refundedAsOfEnd = (ch: { id: string; refundedCents: number }) =>
     periodEndX ? refundedBefore(refundSteps.get(ch.id) ?? [], periodEndX) : ch.refundedCents;
+  // Chargebacks count like refunds (docs/disputes.md): the money a charge no
+  // longer has at the period's end is the larger of refunded and charged back.
+  const cbTimelines = await chargebackTimelines(customers.flatMap((c) => c.charges));
+  const chargedBackAsOfEnd = (ch: { id: string }) => chargedBackBefore(cbTimelines.get(ch.id), periodEndX ?? new Date(8.64e15));
 
   type Row = {
     id: string;
@@ -480,7 +487,9 @@ export default async function ReportsPage({
       // made later counts in its own month (below), so a closed month's
       // numbers don't change after the fact.
       const refundedCents = refundedAsOfEnd(ch);
-      const netAmountCents = netChargeAmountCents(ch.amountCents, refundedCents);
+      const goneCents = effectiveRefunded(refundedCents, chargedBackAsOfEnd(ch));
+      t.chargebacks += goneCents - refundedCents;
+      const netAmountCents = netChargeAmountCents(ch.amountCents, goneCents);
       // Recurring/subscription charges (real Charge rows, written by the
       // billing run; older ones by the old processor) are counted as ACTUAL
       // recurring revenue for the selected period — no longer projected from
@@ -673,24 +682,39 @@ export default async function ReportsPage({
   });
   for (const ac of clinicLevelCosts) t.advancedCosts += ac.amountCents;
 
-  // Refunds made in the period on charges from before it: they count now,
-  // not in the month the charge was made (that month's numbers stay put).
+  // Refunds and chargebacks made in the period on charges from before it:
+  // they count now, not in the month the charge was made (that month's
+  // numbers stay put). A chargeback reversed in the period gives it back.
   if (period.start) {
-    const earlier = await prisma.charge.findMany({
+    const earlierSelect = { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { clinicId: true } } } as const;
+    const refundedEarlier = await prisma.charge.findMany({
       where: { status: { in: ["paid", "refunded"] }, refundedCents: { gt: 0 }, createdAt: { lt: period.start }, customer: scopeCustomerWhere },
-      select: { id: true, customerId: true, clinicId: true, amountCents: true, refundedCents: true, description: true, createdAt: true, customer: { select: { clinicId: true } } },
+      select: earlierSelect,
     });
+    const disputedIds = [...new Set((await prisma.dispute.findMany({ where: { chargeId: { not: null } }, select: { chargeId: true } })).map((d) => d.chargeId as string))];
+    const disputedEarlier = disputedIds.length
+      ? await prisma.charge.findMany({
+          where: { id: { in: disputedIds }, status: { in: ["paid", "refunded"] }, createdAt: { lt: period.start }, customer: scopeCustomerWhere },
+          select: earlierSelect,
+        })
+      : [];
+    const earlier = [...new Map([...refundedEarlier, ...disputedEarlier].map((c) => [c.id, c])).values()];
     const steps = await refundTimelines(earlier);
+    const cbs = await chargebackTimelines(earlier);
+    const endX = periodEndX ?? new Date(8.64e15);
     for (const ch of earlier) {
       const s: RefundStep[] = steps.get(ch.id) ?? [];
-      const before = refundedBefore(s, period.start);
-      const after = periodEndX ? refundedBefore(s, periodEndX) : ch.refundedCents;
-      if (after <= before) continue;
+      const refundedThen = refundedBefore(s, period.start);
+      const refundedNow = periodEndX ? refundedBefore(s, periodEndX) : ch.refundedCents;
+      const before = effectiveRefunded(refundedThen, chargedBackBefore(cbs.get(ch.id), period.start));
+      const after = effectiveRefunded(refundedNow, chargedBackBefore(cbs.get(ch.id), endX));
+      if (after === before && refundedNow === refundedThen) continue;
       const at = clinicAt(moves.get(ch.customerId), ch.createdAt, ch.clinicId ?? ch.customer.clinicId);
       const cfg = (at && clinicCfg.get(at)) || { revosDownPaymentSharePct: 50, implementorFeeCents: 14000, revosRecurringShareCents: 7500 };
       const was = netChargeAmountCents(ch.amountCents, before);
       const now_ = netChargeAmountCents(ch.amountCents, after);
-      t.refunds += after - before;
+      t.refunds += refundedNow - refundedThen;
+      t.chargebacks += after - refundedNow - (before - refundedThen);
       if (RENEWAL_RE.test(ch.description ?? "")) {
         const a = recurringEconomics(now_, cfg);
         const b = recurringEconomics(was, cfg);
@@ -744,6 +768,7 @@ export default async function ReportsPage({
         outsideOwed: b.outsideOwedCents,
         automations: b.automationsCents,
         adjustments: b.adjustmentsCents,
+        chargebacks: b.chargebacksCents,
         payouts: b.payoutsCents,
         invoicePayments: b.invoicePaymentsCents,
         downCount: downs.count,
@@ -905,6 +930,7 @@ export default async function ReportsPage({
   csvLines.push(`Paid at clinic (cash / Cherry / PatientNow / other),${money(t.outsideTotal)}`);
   csvLines.push(`Paid at clinic RevOS take (owed by clinic),${money(t.outsideRevosShare)}`);
   csvLines.push(`Refunds,${money(t.refunds)}`);
+  csvLines.push(`Chargebacks (lost to the bank; counted like refunds),${money(t.chargebacks)}`);
   csvLines.push(`Failed payments (count),${failedCount}`);
   csvLines.push(`Failed payments (amount attempted),${money(failedAmountCents)}`);
   csvLines.push(`Implementor commissions (from clinic share),${money(t.implementorCommission)}`);
@@ -916,13 +942,14 @@ export default async function ReportsPage({
   csvLines.push(`Balance still owed to clinics,${money(totalBalanceDue)}`);
   csvLines.push("");
   csvLines.push(
-    "Clinic,Clinic share collected,Implementor commissions,Paid at clinic (RevOS share owed),Automations tier,Sheet adjustments,Payouts,Invoice payments,Balance due,Down payments,Avg down payment",
+    "Clinic,Clinic share collected,Chargebacks,Implementor commissions,Paid at clinic (RevOS share owed),Automations tier,Sheet adjustments,Payouts,Invoice payments,Balance due,Down payments,Avg down payment",
   );
   for (const c of clinicBalances) {
     csvLines.push(
       [
         csvEsc(c.name),
         money(c.clinicCollectedShare),
+        money(c.chargebacks),
         money(c.implementorFees),
         money(c.outsideOwed),
         money(c.automations),
@@ -1008,6 +1035,7 @@ export default async function ReportsPage({
       sub: `after ${formatMoneyCents(payoutsTotal)} paid out`,
     },
     { label: "Refunds", value: formatMoneyCents(t.refunds) },
+    ...(t.chargebacks ? [{ label: "Chargebacks", value: formatMoneyCents(t.chargebacks) }] : []),
     { label: "Advanced costs", value: formatMoneyCents(t.advancedCosts) },
     {
       label: "Failed payments",
@@ -1395,6 +1423,7 @@ export default async function ReportsPage({
                   <th className="text-right">Paid at clinic (RevOS take)</th>
                   <th className="text-right">Automations tier</th>
                   <th className="text-right">Sheet</th>
+                  <th className="text-right" title="The clinic's share of money the bank took back (counted like refunds), net of reversals">Chargebacks</th>
                   <th className="text-right">Payouts</th>
                   <th className="text-right">Invoice payments</th>
                   <th className="text-right">Balance due</th>
@@ -1403,7 +1432,7 @@ export default async function ReportsPage({
               <tbody>
                 {clinicBalances.length === 0 && (
                   <tr>
-                    <td colSpan={10} className="text-center text-slate-500 py-6">
+                    <td colSpan={11} className="text-center text-slate-500 py-6">
                       No clinic activity in this period.
                     </td>
                   </tr>
@@ -1438,6 +1467,9 @@ export default async function ReportsPage({
                     </td>
                     <td className="text-right text-slate-600">
                       {c.adjustments ? `${c.adjustments > 0 ? "+" : "−"}${formatMoneyCents(Math.abs(c.adjustments))}` : "—"}
+                    </td>
+                    <td className="text-right text-slate-600">
+                      {c.chargebacks ? `${c.chargebacks > 0 ? "+" : "−"}${formatMoneyCents(Math.abs(c.chargebacks))}` : "—"}
                     </td>
                     <td className="text-right text-slate-600">
                       {c.payouts > 0 ? `−${formatMoneyCents(c.payouts)}` : "—"}

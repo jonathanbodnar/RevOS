@@ -52,7 +52,8 @@ export async function upsertVaultedCard(opts: {
   card: VaultedCard;
   setDefault: boolean;
 }): Promise<{ id: string; deduped: boolean }> {
-  const { customerId, card, setDefault } = VaultedCardInput.parse(opts);
+  const { customerId, card } = VaultedCardInput.parse(opts);
+  let { setDefault } = VaultedCardInput.parse(opts);
 
   // Same vault => the very same card entry (a retry).
   const byVault = await prisma.paymentMethod.findUnique({
@@ -76,6 +77,8 @@ export async function upsertVaultedCard(opts: {
         })
       : null);
 
+  // A blocked card (a dispute with the bank) never becomes the default again.
+  if (existing?.blockedAt) setDefault = false;
   if (setDefault) {
     await prisma.paymentMethod.updateMany({
       where: { customerId: { equals: customerId }, isDefault: true },

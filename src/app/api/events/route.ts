@@ -149,6 +149,15 @@ const ACTIONS = [
   "ui.disputes.handle",
   "ui.disputes.filter",
   "ui.disputes.error",
+  // Billing held for a card dispute (patient page, Admin → Disputes): Resume
+  // opened / saved / cancelled (target = the plan, detail = where), a card
+  // unblocked (target = the card) and errors shown. Saves are logged by their
+  // routes as dispute.billing_resumed / dispute.card_unblocked.
+  "ui.billing_hold.resume_open",
+  "ui.billing_hold.resume_save",
+  "ui.billing_hold.resume_cancel",
+  "ui.billing_hold.unblock",
+  "ui.billing_hold.error",
 ] as const;
 
 const Body = z.object({

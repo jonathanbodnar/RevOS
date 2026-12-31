@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { trackEvent } from "@/components/track";
+import { BillingHoldControls } from "@/components/billing-hold-controls";
 import { formatMoneyCents } from "@/lib/format";
 import { cycleLabel, disputeStatusLabel, refundedAndChargedBack } from "@/lib/disputes/labels";
 import type { DisputeFilter, DisputeRow } from "@/lib/disputes/queries";
@@ -23,11 +24,14 @@ export function DisputesClient({
   rows,
   filter,
   canOpenPatient,
+  canUnblock,
   clinics,
 }: {
   rows: DisputeRow[];
   filter: DisputeFilter;
   canOpenPatient: boolean;
+  /** Super admins: billing can resume a held plan but not unblock a card. */
+  canUnblock: boolean;
   clinics: ClinicOption[];
 }) {
   return (
@@ -67,7 +71,7 @@ export function DisputesClient({
               </tr>
             )}
             {rows.map((r) => (
-              <DisputeRowView key={r.id} r={r} canOpenPatient={canOpenPatient} clinics={clinics} />
+              <DisputeRowView key={r.id} r={r} canOpenPatient={canOpenPatient} canUnblock={canUnblock} clinics={clinics} />
             ))}
           </tbody>
         </table>
@@ -76,7 +80,7 @@ export function DisputesClient({
   );
 }
 
-function DisputeRowView({ r, canOpenPatient, clinics }: { r: DisputeRow; canOpenPatient: boolean; clinics: ClinicOption[] }) {
+function DisputeRowView({ r, canOpenPatient, canUnblock, clinics }: { r: DisputeRow; canOpenPatient: boolean; canUnblock: boolean; clinics: ClinicOption[] }) {
   const doubled = refundedAndChargedBack(r);
   return (
     <tr className="align-top">
@@ -141,11 +145,12 @@ function DisputeRowView({ r, canOpenPatient, clinics }: { r: DisputeRow; canOpen
           "—"
         ) : r.plan.active ? (
           <span className="font-medium text-red-700">Still billing{r.plan.nextPaymentOn ? ` · next ${day(r.plan.nextPaymentOn)}` : ""}</span>
-        ) : r.plan.lastEndedAt ? (
+        ) : r.plan.held ? null : r.plan.lastEndedAt ? (
           `Cancelled ${day(r.plan.lastEndedAt)}`
         ) : (
           "No plan"
         )}
+        {r.holds && <BillingHoldControls where="disputes" plans={r.holds.plans} cards={r.holds.cards} canResume canUnblock={canUnblock} compact />}
       </td>
       <td className="text-xs text-slate-600">
         {r.customer ? (

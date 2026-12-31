@@ -20,9 +20,12 @@
  * The first import (no Dispute rows yet) posts one summary instead of an
  * alert per old case.
  *
- * It only reads Fortis and never changes a charge, a plan or a payout:
- * holding billing on a disputed card and counting lost chargebacks are for
- * later (see `hasOpenDispute` in ./queries.ts and docs/disputes.md).
+ * It only reads Fortis and never changes a charge or resolves a case. A new
+ * case (not one from the first import) holds the patient's billing on the
+ * disputed card and blocks the card (./billing-hold.ts), before its alert,
+ * so the alert says what was held and what's still billing. Lost
+ * chargebacks count like refunds in payouts and reports
+ * (./chargeback-math.ts), computed from these rows.
  *
  * Run by /api/cron/disputes-sync every 6 hours; safe to run again at any time.
  */
@@ -33,6 +36,8 @@ import { fortis, fortisConfigured, type FortisChargeback, type FortisTransaction
 import { postSlackMessage, type AlertDelivery } from "../notify";
 import { formatMoneyCents } from "../format";
 import { cycleLabel, disputeDay, disputeStatusLabel } from "./labels";
+import { applyDisputeBilling, stillBillingFor } from "./billing-hold";
+import { firstDisputeImportAt } from "../payouts/sources";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far either side of the sale's day the card-and-amount match looks. */
@@ -64,6 +69,8 @@ export type DisputeSyncResult = {
   newlyMatched: number;
   unmatched: number;
   alerts: { sent: number; refused: number; noDestination: number };
+  /** What new cases did to billing this run (billing-hold.ts). */
+  billing: { held: number; nothingToHold: number; historic: number; historicInUse: number; reversed: number };
   firstImport: boolean;
   more: boolean;
 };
@@ -184,19 +191,32 @@ export async function findCharges(cases: DisputeCase[]): Promise<Map<string, Mat
   return out;
 }
 
-/** What the alert says about the patient's plans now: the point is whether we're still billing them. */
-async function planNow(customerId: string | null): Promise<string> {
+/**
+ * What the alert says about the patient's billing now: what this case put on
+ * hold, and what's still billing on other cards. The point is whether we're
+ * still charging them.
+ */
+async function planNow(customerId: string | null, disputeId: string): Promise<string> {
   if (!customerId) return "";
-  const [subs, schedules] = await Promise.all([
-    prisma.subscription.findMany({ where: { customerId, status: "active" }, select: { nextPaymentOn: true }, orderBy: { nextPaymentOn: "asc" } }),
-    prisma.paymentSchedule.count({ where: { customerId, status: "active" } }),
+  const [heldSubs, heldSchedules, still] = await Promise.all([
+    prisma.subscription.findMany({ where: { heldDisputeId: disputeId, heldAt: { not: null } }, select: { nextPaymentOn: true } }),
+    prisma.paymentSchedule.count({ where: { heldDisputeId: disputeId, heldAt: { not: null } } }),
+    stillBillingFor(customerId),
   ]);
-  if (subs.length) {
-    const next = subs[0].nextPaymentOn;
-    return `Still billing: active subscription${next ? `, next charge ${disputeDay(next)}` : ""}`;
+  const parts: string[] = [];
+  const held = [
+    ...heldSubs.map((s) => `subscription${s.nextPaymentOn ? ` (was due ${disputeDay(s.nextPaymentOn)})` : ""}`),
+    ...(heldSchedules ? [`${heldSchedules} payment plan${heldSchedules === 1 ? "" : "s"}`] : []),
+  ];
+  if (held.length) parts.push(`Billing held for ${held.join(", ")}: the disputed card is blocked. Resume in RevOS if they should keep paying.`);
+  if (still.length) {
+    parts.push(
+      `Still billing: ${still
+        .map((p) => `${p.kind === "subscription" ? "subscription" : "payment plan"}${p.last4 ? ` on ••${p.last4}` : ""}${p.nextOn ? `, next ${disputeDay(p.nextOn)}` : ""}`)
+        .join("; ")}`,
+    );
   }
-  if (schedules) return "Still billing: active payment plan";
-  return "No active plan";
+  return parts.join("\n") || "No active plan";
 }
 
 const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -258,6 +278,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
     newlyMatched: 0,
     unmatched: 0,
     alerts: { sent: 0, refused: 0, noDestination: 0 },
+    billing: { held: 0, nothingToHold: 0, historic: 0, historicInUse: 0, reversed: 0 },
     firstImport: false,
     more: false,
   };
@@ -337,6 +358,36 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
     }
   }
 
+  // Billing, once per case, before its alert (billing-hold.ts): a new case
+  // holds the plans on the disputed card; the first import's cases are
+  // history and only block a card nothing active uses.
+  const firstImportAt = await firstDisputeImportAt();
+  const pendingBilling = await prisma.dispute.findMany({
+    where: { billingAction: null, chargeId: { not: null } },
+    select: { id: true, firstSeenAt: true, alertedAt: true, customerId: true, clinicId: true, caseNumber: true },
+    orderBy: { firstSeenAt: "asc" },
+    take: 200,
+  });
+  for (const d of pendingBilling) {
+    if (outOfTime()) {
+      result.more = true;
+      break;
+    }
+    const historic = !!firstImportAt && d.firstSeenAt.getTime() === firstImportAt.getTime();
+    const o = await applyDisputeBilling(d.id, { historic, now });
+    if (o.action === "held" && d.alertedAt) {
+      // Matched to its payment after its alert went out: say what was held now.
+      const delivery = await post(`:pause_button: *Billing held* · case ${slackEscape(d.caseNumber)}\n${slackEscape(await planNow(d.customerId, d.id))}`);
+      tally(result, delivery);
+      await logAudit({ actorRole: "SYSTEM", clinicId: d.clinicId, action: "dispute.alert", targetType: "Dispute", targetId: d.id, metadata: { kind: "billing_held", caseNumber: d.caseNumber, ...deliveryMeta(delivery) } });
+    }
+    if (o.action === "held") result.billing.held++;
+    else if (o.action === "nothing_to_hold") result.billing.nothingToHold++;
+    else if (o.action === "historic") result.billing.historic++;
+    else if (o.action === "historic_in_use") result.billing.historicInUse++;
+    else if (o.action === "reversed") result.billing.reversed++;
+  }
+
   // Alerts: each case once per status (alertedAt before the status's own time means not yet).
   const rows = await prisma.dispute.findMany({
     where: { caseNumber: { in: cases.map((c) => c.caseNumber) } },
@@ -383,7 +434,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
       implementorName: r.customer?.implementor?.name ?? null,
       patientName: r.customer ? [r.customer.firstName, r.customer.lastName].filter(Boolean).join(" ") || null : null,
       customerId: r.customerId,
-      plan: await planNow(r.customerId),
+      plan: await planNow(r.customerId, r.id),
     };
     const delivery = await post(disputeSlackText(alert, { includePii, appUrl }));
     tally(result, delivery);

@@ -4,11 +4,9 @@
  */
 import { prisma } from "../prisma";
 import { decryptField } from "../encryption";
+import { patientHolds, type PatientHolds } from "./billing-hold";
 
-/**
- * Whether a patient, or one card, has a dispute still open with the bank.
- * Nothing uses it to hold billing yet: that waits on JB (docs/disputes.md).
- */
+/** Whether a patient, or one card, has a dispute still open with the bank. */
 export async function hasOpenDispute(by: { customerId: string } | { paymentMethodId: string }): Promise<boolean> {
   const where = "customerId" in by ? { customerId: by.customerId } : { charge: { paymentMethodId: by.paymentMethodId } };
   return (await prisma.dispute.count({ where: { ...where, status: "OPEN" } })) > 0;
@@ -68,8 +66,11 @@ export type DisputeRow = {
   } | null;
   implementor: string | null;
   charge: { id: string; createdAt: string; amountCents: number; refundedCents: number; status: string } | null;
-  /** The patient's plans now: whether RevOS is still billing them. */
-  plan: { active: number; nextPaymentOn: string | null; lastEndedAt: string | null };
+  /** The patient's plans now: whether RevOS is still billing them (`active` leaves out plans on hold). */
+  plan: { active: number; held: number; nextPaymentOn: string | null; lastEndedAt: string | null };
+  /** What the case did to billing (billing-hold.ts), and the patient's held plans and cards for Resume / Unblock. */
+  billingAction: string | null;
+  holds: PatientHolds | null;
   lastInBodyOn: string | null;
   cancelRequests: number;
   notesCount: number;
@@ -94,9 +95,9 @@ export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> 
   const none = Promise.resolve([] as never[]);
   const [subs, schedules, scans, requests, notes, crmNotes, handlers] = await Promise.all([
     customerIds.length
-      ? prisma.subscription.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, nextPaymentOn: true, cancelledAt: true } })
+      ? prisma.subscription.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, nextPaymentOn: true, cancelledAt: true, heldAt: true } })
       : none,
-    customerIds.length ? prisma.paymentSchedule.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true } }) : none,
+    customerIds.length ? prisma.paymentSchedule.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, status: true, heldAt: true } }) : none,
     customerIds.length
       ? prisma.inBodyTest.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _max: { testedAt: true } })
       : none,
@@ -107,14 +108,17 @@ export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> 
     customerIds.length ? prisma.crmNote.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _count: { _all: true } }) : none,
     handlerIds.length ? prisma.user.findMany({ where: { id: { in: handlerIds } }, select: { id: true, name: true, email: true } }) : none,
   ]);
+  const holds = await patientHolds(customerIds);
   const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
   const countOf = (list: { customerId: string | null; _count: { _all: number } }[], id: string) => list.find((x) => x.customerId === id)?._count._all ?? 0;
 
   const out = rows.map((r): DisputeRow => {
     const cid = r.customerId;
     const theirSubs = cid ? subs.filter((s) => s.customerId === cid) : [];
-    const active = theirSubs.filter((s) => s.status === "active");
-    const activeSchedules = cid ? schedules.filter((s) => s.customerId === cid && s.status === "active").length : 0;
+    const active = theirSubs.filter((s) => s.status === "active" && !s.heldAt);
+    const heldSubs = theirSubs.filter((s) => s.status === "active" && s.heldAt).length;
+    const activeSchedules = cid ? schedules.filter((s) => s.customerId === cid && s.status === "active" && !s.heldAt).length : 0;
+    const heldSchedules = cid ? schedules.filter((s) => s.customerId === cid && s.status === "active" && s.heldAt).length : 0;
     const next = active.map((s) => s.nextPaymentOn).filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
     const ended = theirSubs.map((s) => s.cancelledAt).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
     const handler = r.handledById ? handlers.find((u) => u.id === r.handledById) : null;
@@ -146,7 +150,9 @@ export async function disputeRows(filter: DisputeFilter): Promise<DisputeRow[]> 
       charge: r.charge
         ? { id: r.charge.id, createdAt: r.charge.createdAt.toISOString(), amountCents: r.charge.amountCents, refundedCents: r.charge.refundedCents, status: r.charge.status }
         : null,
-      plan: { active: active.length + activeSchedules, nextPaymentOn: day(next), lastEndedAt: day(ended) },
+      plan: { active: active.length + activeSchedules, held: heldSubs + heldSchedules, nextPaymentOn: day(next), lastEndedAt: day(ended) },
+      billingAction: r.billingAction,
+      holds: cid ? holds.get(cid) ?? null : null,
       lastInBodyOn: cid ? day(scans.find((s) => s.customerId === cid)?._max.testedAt ?? null) : null,
       cancelRequests: cid ? countOf(requests, cid) : 0,
       notesCount: cid ? countOf(notes, cid) + countOf(crmNotes, cid) : 0,

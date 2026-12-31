@@ -14,7 +14,12 @@ const sale = (over: Record<string, unknown> = {}) => ({
 const charge = (kind: "renewal" | "first" = "renewal") =>
   payments.charge({ accountVaultId: VAULT, amount: 26014, description: "[Frisco] renewal", kind, reference: "att-1" });
 
-beforeEach(() => mock.method(console, "warn", () => {}));
+// No card here has a dispute (that's the last test).
+const noDisputes = () => mock.method(payments, "vaultBlocked", async () => false);
+beforeEach(() => {
+  mock.method(console, "warn", () => {});
+  noDisputes();
+});
 afterEach(() => mock.restoreAll());
 
 test("approved: the renewal goes out with M103 / recurring and our reference", async () => {
@@ -59,6 +64,7 @@ test("declined (301) is a decline; 1801 'duplicate' is unknown (an earlier ident
   mock.method(fortis, "saleByToken", async () => sale({ status_code: 301, reason_code_id: 1616, verbiage: "NSF" }));
   await assert.rejects(charge(), (e: PaymentError) => e.kind === "declined" && /NSF/.test(e.message));
   mock.restoreAll();
+  noDisputes();
   mock.method(fortis, "saleByToken", async () => sale({ status_code: 301, reason_code_id: 1801 }));
   await assert.rejects(charge(), (e: PaymentError) => e.kind === "unknown");
 });
@@ -83,6 +89,8 @@ test("no answer: looked up by its reference; found approved → success, not fou
   assert.equal(find.mock.calls[0].arguments[0], "rev-att-1");
 
   mock.restoreAll();
+
+  noDisputes();
   mock.method(fortis, "saleByToken", async () => { throw new FortisError("Bad gateway", 502); });
   mock.method(fortis, "findByApiId", async () => null);
   await assert.rejects(charge(), (e: PaymentError) => e.kind === "unknown" && e.reference === "att-1");
@@ -104,6 +112,7 @@ test("refused (4xx) is 'rejected'; credentials and throttling are 'config'", asy
   await assert.rejects(charge(), (e: PaymentError) => e.kind === "rejected");
   for (const status of [401, 403, 406, 429]) {
     mock.restoreAll();
+    noDisputes();
     mock.method(fortis, "saleByToken", async () => { throw new FortisError("nope", status); });
     await assert.rejects(charge(), (e: PaymentError) => e.kind === "config", String(status));
   }
@@ -118,6 +127,7 @@ test("a card read back from Fortis must be an active card in our location; publi
     assert.equal((await payments.vaultedCard(VAULT, { fresh: true })).expYear, "2028");
     for (const bad of [{ location_id: "11ef69fdc684ae30b436c55c" }, { payment_method: "ach" }, { active: 0 }, { created_ts: Math.floor(Date.now() / 1000) - 5 * 3600 }]) {
       mock.restoreAll();
+      noDisputes();
       mock.method(fortis, "getToken", async () => tok(bad));
       await assert.rejects(payments.vaultedCard(VAULT, { fresh: true }), (e: PaymentError) => e.kind === "rejected", JSON.stringify(bad));
     }
@@ -132,6 +142,17 @@ test("a refund is only 'done' when Fortis's answer says refunded", async () => {
   mock.method(fortis, "refund", async () => ({ id: "11e95f8ec39de8fbdb0a4f20", status_code: 111, reason_code_id: 1000 }));
   assert.equal((await payments.refund("11e95f8ec39de8fbdb0a4f1a", 1000)).data.refundedAmount, 1000);
   mock.restoreAll();
+  noDisputes();
   mock.method(fortis, "refund", async () => ({ id: "x", status_code: 301, reason_code_id: 1500 }));
   await assert.rejects(payments.refund("11e95f8ec39de8fbdb0a4f1a", 1000), (e: PaymentError) => e.kind === "unknown");
+});
+
+test("a card with a dispute is never charged: refused before Fortis is called", async () => {
+  mock.method(payments, "vaultBlocked", async () => true);
+  const send = mock.method(fortis, "saleByToken", async () => sale());
+  const hold = mock.method(fortis, "authOnlyByToken", async () => sale());
+  await assert.rejects(charge(), (e: unknown) => e instanceof PaymentError && e.kind === "rejected" && /dispute with the bank/.test(e.message));
+  await assert.rejects(payments.authHold({ accountVaultId: VAULT, amount: 100, description: "x" }), /dispute with the bank/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(hold.mock.callCount(), 0);
 });
