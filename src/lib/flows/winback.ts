@@ -113,19 +113,26 @@ async function stopReason(en: { customerId: string; startedAt: Date; leadId: str
 }
 
 /**
- * A patient who disputed a charge after win-back put them back on the desk:
- * their lead comes off it (lost, "Disputed a charge"), so nobody calls them
- * about coming back. Only a lead still as win-back left it (new, from
- * win-back); one the desk has worked since stays as it is.
+ * Lead stages a dispute never takes off the desk: booked, rebooking or came
+ * in, do not call / not qualified, already lost, or handed to the clinic.
  */
-async function takeOffDesk(leadId: string, now: Date): Promise<boolean> {
+const DISPUTE_LEAVES = ["booked", "resched", "showed", "dnc", "dnq", "lost", "handed"];
+
+/**
+ * A patient who disputed a charge after win-back put them back on the desk:
+ * their lead comes off it (lost, "Disputed a charge", no call back), so
+ * nobody calls them about coming back. Only a lead win-back put there
+ * (winBackAt) and still being worked (new, cycle, nurture); one booked, lost
+ * or handed over stays as it is.
+ */
+export async function takeOffDesk(leadId: string, now: Date): Promise<boolean> {
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { clinicId: true, stage: true, winBackAt: true } });
-  if (!lead || lead.stage !== "new" || !lead.winBackAt) return false;
+  if (!lead || DISPUTE_LEAVES.includes(lead.stage) || !lead.winBackAt) return false;
   const rules = await loadRules(lead.clinicId);
   return prisma.$transaction(async (tx) => {
     const r = await tx.lead.updateMany({
-      where: { id: leadId, stage: "new", winBackAt: { not: null } },
-      data: { stage: "lost", lostReason: "Disputed a charge", priority: false, nextDueDay: null },
+      where: { id: leadId, stage: lead.stage, winBackAt: { not: null } },
+      data: { stage: "lost", lostReason: "Disputed a charge", priority: false, nextDueDay: null, callbackAt: null, callbackReason: null, apptAt: null },
     });
     if (!r.count) return false;
     await tx.leadActivity.create({
@@ -250,7 +257,7 @@ async function backOnDesk(input: { clinicId: string; customerId: string; phone: 
 
 /** The win-back step of the flows cron. Returns counts. */
 export async function runWinBack(now: Date, outOfTime: () => boolean = () => false) {
-  const counts = { ended: 0, enrolled: 0, onDesk: 0, texts: 0, stopped: 0, done: 0, more: false };
+  const counts = { ended: 0, enrolled: 0, onDesk: 0, texts: 0, stopped: 0, done: 0, offDesk: 0, more: false };
   const settingsFor = flowSettingsCache();
   const texting = await loadTextingSettings();
 
@@ -307,8 +314,8 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
       break;
     }
     const stop = async (reason: string) => {
+      const offDesk = reason === "disputed" && en.leadId ? !!(await safely("win-back take off desk", () => takeOffDesk(en.leadId!, now))) : false;
       await prisma.flowEnrollment.update({ where: { id: en.id }, data: { status: "stopped", stopReason: reason, nextAt: null } });
-      const offDesk = reason === "disputed" && en.leadId ? await takeOffDesk(en.leadId, now) : false;
       await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: en.customerId, metadata: { reason, ...(offDesk ? { leadOffDesk: true } : {}) } });
       counts.stopped++;
     };
@@ -375,5 +382,33 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     });
     if (last) counts.done++;
   }
+  if (!outOfTime()) counts.offDesk = await disputedOffDesk(now);
   return { ...counts, texting: texting.smsEnabled ? ("on" as const) : ("off" as const) };
+}
+
+/** How far back the dispute sweep looks at win-backs (they keep a lead flagged on the desk for 90 days). */
+const OFF_DESK_LOOKBACK_DAYS = 120;
+
+/**
+ * Every win-back lead (running, finished or stopped in the last 120 days) of
+ * a patient who has disputed a charge comes off the desk, whenever the
+ * dispute arrived: between steps, or after the last one. A lead already off
+ * it (lost, booked, …) is left alone, so this is a no-op once done.
+ */
+export async function disputedOffDesk(now: Date): Promise<number> {
+  const recent = await prisma.flowEnrollment.findMany({
+    where: { flow: "winback", leadId: { not: null }, updatedAt: { gte: new Date(now.getTime() - OFF_DESK_LOOKBACK_DAYS * DAY_MS) } },
+    select: { id: true, clinicId: true, customerId: true, leadId: true },
+    take: 2000,
+  });
+  const disputed = await customersWithDisputes([...new Set(recent.map((e) => e.customerId))]);
+  let n = 0;
+  for (const en of recent) {
+    if (!en.leadId || !disputed.has(en.customerId)) continue;
+    if (await safely("win-back take off desk", () => takeOffDesk(en.leadId!, now))) {
+      n++;
+      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.off_desk", targetType: "Lead", targetId: en.leadId, metadata: { reason: "disputed", customerId: en.customerId } });
+    }
+  }
+  return n;
 }
