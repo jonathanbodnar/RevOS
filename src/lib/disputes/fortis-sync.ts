@@ -269,13 +269,13 @@ async function post(textBody: string): Promise<AlertDelivery> {
 
 /** Writes and alerts always get at least this long, however slow Fortis was to read. */
 const MIN_WRITE_MS = 15_000;
-/** A first import that stopped part way is finished as one (still one summary) within this long. */
-const FIRST_IMPORT_GRACE_MS = 60 * 60 * 1000;
+/** A first import that stopped part way is finished as one (still one summary) within this long: past the next 6-hourly run. */
+const FIRST_IMPORT_GRACE_MS = 7 * 60 * 60 * 1000;
 
 /**
  * Whether this run is the first import: no summary posted yet, and either no
- * cases stored or only ones a first import started within the last hour (it
- * stopped part way, and the workflow ran it again).
+ * cases stored or only ones a first import started within the last 7 hours (it
+ * stopped part way, and the workflow or the next 6-hourly run ran it again).
  */
 async function isFirstImport(now: Date): Promise<boolean> {
   const summary = await prisma.auditLog.findFirst({ where: { action: "dispute.alert", targetType: "Dispute", targetId: "ALL" }, select: { id: true } });
@@ -290,7 +290,7 @@ export async function syncDisputes(now = new Date(), opts: { budgetMs?: number }
   const started = Date.now();
   const budget = opts.budgetMs ?? DISPUTE_SYNC_BUDGET_MS;
   // Set once Fortis has been read: the writes get what's left of the budget, and never less than MIN_WRITE_MS.
-  let writesFrom = 0;
+  let writesFrom = started;
   let writeBudget = budget;
   const outOfTime = () => Date.now() - writesFrom > writeBudget;
   const result: DisputeSyncResult = {
