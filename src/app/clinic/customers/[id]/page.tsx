@@ -48,6 +48,9 @@ import {
 import { usMobile } from "@/lib/phone";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { CustomerTexts } from "./customer-texts";
+import { patientDisputes } from "@/lib/disputes/queries";
+import { DisputesLink } from "./disputes-link";
+import { cycleLabel, disputeDay, disputeStatusLabel, isOpenDispute } from "@/lib/disputes/labels";
 
 /**
  * The patient's texts in this clinic (flow texts, and their leads' appointment
@@ -171,6 +174,17 @@ export default async function CustomerDetailPage({
     targetId: customer.id,
     metadata: { view: show.view },
   });
+  // Card disputes (chargebacks) from Fortis: a banner on top, a badge on the charge.
+  const disputes = await patientDisputes(customer.id);
+  const disputedCharges = new Set(disputes.map((d) => d.chargeId).filter((x): x is string => !!x));
+  if (disputes.length) {
+    await logPageView(
+      session,
+      "ui.patient.dispute_banner.view",
+      { targetType: "Customer", targetId: customer.id, clinicId },
+      { count: disputes.length, open: disputes.filter(isOpenDispute).length, view: show.view },
+    );
+  }
   // Billing staff see the patient's texts; providers and the front desk don't need them.
   const customerTexts = show.texts ? await loadCustomerTexts(customer, customer.clinicId ?? clinicId) : null;
 
@@ -432,6 +446,34 @@ export default async function CustomerDetailPage({
         )}
       </div>
 
+      {disputes.length > 0 && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <div className="font-semibold">
+            Disputed charge{disputes.length === 1 ? "" : "s"}
+            {disputes.some(isOpenDispute) ? " · open with the bank" : ""}
+          </div>
+          <ul className="mt-1 space-y-0.5">
+            {disputes.map((d) => (
+              <li key={d.id}>
+                {formatMoneyCents(d.amountCents)} charged {disputeDay(d.transactionOn)} · {d.reason ?? "no reason given"} ·{" "}
+                {disputeStatusLabel(d.status)} (received {disputeDay(d.receivedOn)})
+                {d.cycle > 1 ? ` · ${cycleLabel(d.cycle)} case` : ""}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-1 text-xs text-red-800">
+            The patient disputed {disputes.length === 1 ? "this charge" : "these charges"} with their bank. Billing answers disputes in
+            Fortis{canPerformSensitiveActions ? (
+              <>
+                {" "}
+                (<DisputesLink open={disputes.filter((d) => d.status === "OPEN").length} />)
+              </>
+            ) : null}
+            .
+          </div>
+        </div>
+      )}
+
       {/* Clinical tabs only for roles that use them: the front desk gets the
           billing overview alone, with no tab bar. */}
       <CustomerTabs
@@ -575,6 +617,11 @@ export default async function CustomerDetailPage({
                         >
                           {c.status}
                         </span>
+                        {disputedCharges.has(c.id) && (
+                          <span className="badge-red ml-1" title="The patient disputed this charge with their bank (see the banner above).">
+                            Disputed
+                          </span>
+                        )}
                       </td>
                       <td className="text-slate-600">{c.description || "—"}</td>
                       <td className="text-slate-500 text-xs">

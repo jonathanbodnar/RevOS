@@ -64,6 +64,7 @@ const STOP_LABEL: Record<string, string> = {
   no_phone: "No mobile number",
   no_clinic: "No clinic",
   inactive: "Inactive",
+  disputed: "Disputed a charge",
 };
 const EVENT_STATUS: Record<string, string> = {
   sent: "badge-green",

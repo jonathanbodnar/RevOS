@@ -32,7 +32,7 @@ process.env.NEXT_PUBLIC_APP_URL = "https://revosportal.test";
 const MODELS = [
   "smsMessage", "smsConsent", "callCenterSettings", "auditLog", "lead", "leadActivity", "clinic", "clinicPhoneNumber", "callRules",
   "clinicFlowSettings", "flowEvent", "flowEnrollment", "noShowFee", "customer", "subscription", "paymentSchedule", "paymentMethod",
-  "charge", "checkoutSession", "flashConsult", "flashReport",
+  "charge", "checkoutSession", "flashConsult", "flashReport", "dispute",
 ];
 const FROM = "+12145550100";
 const PAT = "2145550123";
@@ -398,6 +398,53 @@ test("win-back: 30 days after the last plan ends, back on the desk with an offer
   assert.deepEqual([r2.onDesk, r2.texts, r2.done], [1, 1, 1]);
   assert.match(sent[1].text, /Oak Clinic has openings this month/);
   assert.equal(db.tables.flowEnrollment[0].status, "done");
+});
+
+test("win-back never takes up a patient who disputed a charge: recorded as stopped, nothing sent", async () => {
+  consent({ marketing: true });
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+  db.tables.dispute.push({ id: "dsp-1", caseNumber: "case-1", customerId: "cust-1", status: "CLOSED", amountCents: 26014, cycle: 1 });
+  const r = await runWinBack(clock);
+  assert.deepEqual([r.enrolled, r.stopped, r.onDesk, r.texts], [0, 1, 0, 0]);
+  assert.deepEqual([db.tables.flowEnrollment[0].status, db.tables.flowEnrollment[0].stopReason], ["stopped", "disputed"]);
+  assert.equal(db.tables.lead.length, 0, "not put back on the desk");
+  assert.equal(sent.length, 0);
+  assert.equal(db.tables.auditLog.filter((a) => a.action === "flow.winback.stopped").length, 1);
+  // Recorded once: the next run leaves it.
+  assert.deepEqual([(await runWinBack(clock)).stopped, db.tables.flowEnrollment.length], [0, 1]);
+});
+
+test("win-back stops a patient already enrolled when a dispute arrives before their step", async () => {
+  consent({ marketing: true });
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 20 * DAY), cancelReason: "manual" });
+  assert.equal((await runWinBack(clock)).enrolled, 1);
+  db.tables.dispute.push({ id: "dsp-1", caseNumber: "case-1", customerId: "cust-1", status: "OPEN", amountCents: 26014, cycle: 1 });
+  later(11 * DAY);
+  const r = await runWinBack(clock);
+  assert.deepEqual([r.stopped, r.onDesk, r.texts], [1, 0, 0]);
+  assert.equal(db.tables.flowEnrollment[0].stopReason, "disputed");
+  assert.equal(sent.length, 0);
+});
+
+test("a dispute after win-back put the patient on the desk takes their lead off it, even between steps and once worked", async () => {
+  consent({ marketing: true });
+  db.tables.subscription.push({ id: "sub-old", customerId: "cust-1", clinicId: "clinic-a", status: "cancelled", processor: "fortis", cancelledAt: new Date(clock.getTime() - 31 * DAY), cancelReason: "manual" });
+  assert.equal((await runWinBack(clock)).onDesk, 1);
+  const leadId = db.tables.lead[0].id;
+  const lead = () => db.tables.lead.find((l) => l.id === leadId)!;
+  // The desk has called once since (no longer "new") and set a call back.
+  Object.assign(lead(), { stage: "nurture", callbackAt: new Date(clock.getTime() + 2 * DAY) });
+  db.tables.dispute.push({ id: "dsp-1", caseNumber: "case-1", customerId: "cust-1", status: "OPEN", amountCents: 26014, cycle: 1 });
+  later(3 * DAY); // well before the follow-up step
+  const r = await runWinBack(clock);
+  assert.equal(r.offDesk, 1);
+  assert.deepEqual([lead().stage, lead().lostReason, lead().priority, lead().callbackAt], ["lost", "Disputed a charge", false, null]);
+  assert.equal(db.tables.auditLog.filter((a) => a.action === "flow.winback.off_desk").length, 1);
+  assert.equal((await runWinBack(clock)).offDesk, 0, "once off, left alone");
+  // A booked lead is never touched.
+  Object.assign(lead(), { stage: "booked", lostReason: null });
+  assert.equal((await runWinBack(clock)).offDesk, 0);
+  assert.equal(lead().stage, "booked");
 });
 
 test("win-back stops for a new plan, and sends no offer without offer consent (the desk step still happens)", async () => {

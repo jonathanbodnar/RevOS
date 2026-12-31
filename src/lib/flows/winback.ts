@@ -11,7 +11,10 @@
  *      back at the top of the list.
  *
  * It stops when they book, reply STOP, start a new plan, or are marked do
- * not call. A lead with a call back still ahead is left as it is (the offer
+ * not call. A patient who disputed a charge with their bank (any dispute,
+ * open or not: src/lib/disputes) is never won back: their enrolment is
+ * recorded as stopped ("disputed") and nothing is sent. A lead with a call
+ * back still ahead is left as it is (the offer
  * text still goes), and before any lead changes, what the desk had (stage,
  * call back, lost reason, appointment) goes into its history. Only endings in
  * the last WINBACK_LOOKBACK_DAYS are enrolled, so switching it on doesn't put
@@ -34,6 +37,7 @@ import { winBackTimes, DAY_MS } from "./rules";
 import { safely, sendFlowText } from "./send";
 import { isPaused } from "./settings";
 import { renderTemplate } from "./templates";
+import { customersWithDisputes } from "../disputes/queries";
 
 export const WINBACK_LOOKBACK_DAYS = 90;
 /** At most this many new win-back enrolments per cron call (the rest wait for the next). */
@@ -92,6 +96,7 @@ export async function endedPlans(now: Date): Promise<Ended[]> {
 
 /** Why a win-back should stop now, or null. */
 async function stopReason(en: { customerId: string; startedAt: Date; leadId: string | null }, phone: string | null): Promise<string | null> {
+  if ((await customersWithDisputes([en.customerId])).size) return "disputed";
   const newPlan = await prisma.subscription.count({ where: { customerId: en.customerId, status: "active" } }) +
     (await prisma.paymentSchedule.count({ where: { customerId: en.customerId, status: "active" } }));
   if (newPlan) return "new_plan";
@@ -105,6 +110,45 @@ async function stopReason(en: { customerId: string; startedAt: Date; leadId: str
     if (consent?.optedOutAt) return "opted_out";
   }
   return null;
+}
+
+/**
+ * Lead stages a dispute never takes off the desk: booked, rebooking or came
+ * in, do not call / not qualified, already lost, or handed to the clinic.
+ */
+const DISPUTE_LEAVES = ["booked", "resched", "showed", "dnc", "dnq", "lost", "handed"];
+
+/**
+ * A patient who disputed a charge after win-back put them back on the desk:
+ * their lead comes off it (lost, "Disputed a charge", no call back), so
+ * nobody calls them about coming back. Only a lead win-back put there
+ * (winBackAt) and still being worked (new, cycle, nurture); one booked, lost
+ * or handed over stays as it is.
+ */
+export async function takeOffDesk(leadId: string, now: Date): Promise<boolean> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { clinicId: true, stage: true, winBackAt: true } });
+  if (!lead || DISPUTE_LEAVES.includes(lead.stage) || !lead.winBackAt) return false;
+  const rules = await loadRules(lead.clinicId);
+  return prisma.$transaction(async (tx) => {
+    const r = await tx.lead.updateMany({
+      where: { id: leadId, stage: lead.stage, winBackAt: { not: null } },
+      data: { stage: "lost", lostReason: "Disputed a charge", priority: false, nextDueDay: null, callbackAt: null, callbackReason: null, apptAt: null },
+    });
+    if (!r.count) return false;
+    await tx.leadActivity.create({
+      data: {
+        leadId,
+        clinicId: lead.clinicId,
+        userId: null,
+        day: dayInTz(now, rules.timezone),
+        at: now,
+        kind: "mark",
+        outcome: "lost",
+        note: encryptField("Win-back stopped: they disputed a charge with their bank. Don't call about coming back."),
+      },
+    });
+    return true;
+  });
 }
 
 /** Stages the win-back never resets: the desk has them booked, rebooking, or they came in. */
@@ -213,12 +257,13 @@ async function backOnDesk(input: { clinicId: string; customerId: string; phone: 
 
 /** The win-back step of the flows cron. Returns counts. */
 export async function runWinBack(now: Date, outOfTime: () => boolean = () => false) {
-  const counts = { ended: 0, enrolled: 0, onDesk: 0, texts: 0, stopped: 0, done: 0, more: false };
+  const counts = { ended: 0, enrolled: 0, onDesk: 0, texts: 0, stopped: 0, done: 0, offDesk: 0, more: false };
   const settingsFor = flowSettingsCache();
   const texting = await loadTextingSettings();
 
   const ended = await endedPlans(now);
   counts.ended = ended.length;
+  const disputed = await customersWithDisputes(ended.map((e) => e.customerId));
   let enrolledThisRun = 0;
   for (const e of ended) {
     // Bounded: the rest are enrolled on the next call or run.
@@ -237,6 +282,15 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     const settings = await settingsFor(clinicId);
     const [first] = winBackTimes(e.endedAt, settings.winBackDays, settings.winBackSecondDays);
     try {
+      if (disputed.has(e.customerId)) {
+        // Disputed a charge with their bank: recorded once, stopped, nothing sent.
+        await prisma.flowEnrollment.create({
+          data: { flow: "winback", clinicId, customerId: e.customerId, refKey: `ended:${e.planId}`, startedAt: e.endedAt, nextAt: null, status: "stopped", stopReason: "disputed" },
+        });
+        counts.stopped++;
+        await logAudit({ actorRole: "SYSTEM", clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: e.customerId, metadata: { reason: "disputed", planId: e.planId } });
+        continue;
+      }
       await prisma.flowEnrollment.create({
         data: { flow: "winback", clinicId, customerId: e.customerId, refKey: `ended:${e.planId}`, startedAt: e.endedAt, nextAt: first },
       });
@@ -260,8 +314,9 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
       break;
     }
     const stop = async (reason: string) => {
+      const offDesk = reason === "disputed" && en.leadId ? !!(await safely("win-back take off desk", () => takeOffDesk(en.leadId!, now))) : false;
       await prisma.flowEnrollment.update({ where: { id: en.id }, data: { status: "stopped", stopReason: reason, nextAt: null } });
-      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: en.customerId, metadata: { reason } });
+      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.stopped", targetType: "Customer", targetId: en.customerId, metadata: { reason, ...(offDesk ? { leadOffDesk: true } : {}) } });
       counts.stopped++;
     };
     const settings = await settingsFor(en.clinicId);
@@ -327,5 +382,33 @@ export async function runWinBack(now: Date, outOfTime: () => boolean = () => fal
     });
     if (last) counts.done++;
   }
+  if (!outOfTime()) counts.offDesk = await disputedOffDesk(now);
   return { ...counts, texting: texting.smsEnabled ? ("on" as const) : ("off" as const) };
+}
+
+/** How far back the dispute sweep looks at win-backs (they keep a lead flagged on the desk for 90 days). */
+const OFF_DESK_LOOKBACK_DAYS = 120;
+
+/**
+ * Every win-back lead (running, finished or stopped in the last 120 days) of
+ * a patient who has disputed a charge comes off the desk, whenever the
+ * dispute arrived: between steps, or after the last one. A lead already off
+ * it (lost, booked, …) is left alone, so this is a no-op once done.
+ */
+export async function disputedOffDesk(now: Date): Promise<number> {
+  const recent = await prisma.flowEnrollment.findMany({
+    where: { flow: "winback", leadId: { not: null }, updatedAt: { gte: new Date(now.getTime() - OFF_DESK_LOOKBACK_DAYS * DAY_MS) } },
+    select: { id: true, clinicId: true, customerId: true, leadId: true },
+    take: 2000,
+  });
+  const disputed = await customersWithDisputes([...new Set(recent.map((e) => e.customerId))]);
+  let n = 0;
+  for (const en of recent) {
+    if (!en.leadId || !disputed.has(en.customerId)) continue;
+    if (await safely("win-back take off desk", () => takeOffDesk(en.leadId!, now))) {
+      n++;
+      await logAudit({ actorRole: "SYSTEM", clinicId: en.clinicId, action: "flow.winback.off_desk", targetType: "Lead", targetId: en.leadId, metadata: { reason: "disputed", customerId: en.customerId } });
+    }
+  }
+  return n;
 }

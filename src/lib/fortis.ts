@@ -65,6 +65,27 @@ export type FortisTransaction = {
   recurring_flag?: string | null;
   transaction_api_id?: string | null;
   type_id?: number | null;
+  /** The processor's order number: a chargeback names its sale by it. */
+  order_number?: string | null;
+};
+
+/** One case on Fortis's chargeback report (GET /v1/reporting/reports/chargebacks). */
+export type FortisChargeback = {
+  /** One per case: a second chargeback or pre-arbitration on the same sale is a new one. */
+  sequence_case?: string | null;
+  /** The disputed sale's order_number (the same on every case for that sale). */
+  order_number?: string | null;
+  last_four_digits?: string | null;
+  account_type?: string | null;
+  /** Cents. */
+  transaction_amount?: number | null;
+  reason?: string | null;
+  /** OPEN | CLOSED | REVERSED. */
+  status?: string | null;
+  /** Unix seconds (a day, at UTC midnight). */
+  date_received_ts?: number | null;
+  transaction_date_ts?: number | null;
+  merchant_id?: string | null;
 };
 
 export type FortisToken = {
@@ -263,6 +284,38 @@ export const fortis = {
     const list = r.list ?? r.data ?? [];
     const total = r.pagination?.total_count;
     return { list, more: typeof total === "number" ? opts.page * size < total : list.length === size };
+  },
+
+  /** A page of the chargeback report: every case on our location, newest received first. */
+  async listChargebacks(page: number, size = 100): Promise<{ list: FortisChargeback[]; more: boolean }> {
+    const q = listQuery(page, size, [["location_id", "=", fortisConfig().locationId]]);
+    q.set("order[0][key]", "date_received_ts");
+    q.set("order[0][operator]", "desc");
+    const r = await request<{ list?: FortisChargeback[]; pagination?: { total_count?: number } }>("GET", `reporting/reports/chargebacks?${q}`);
+    const list = r.list ?? [];
+    const total = r.pagination?.total_count;
+    return { list, more: typeof total === "number" ? page * size < total : list.length === size };
+  },
+
+  /** Our transactions with these order numbers (at most 50 per call). */
+  async findByOrderNumbers(orderNumbers: string[]): Promise<FortisTransaction[]> {
+    if (!orderNumbers.length) return [];
+    // Every page, in a fixed order (a sale's refunds and voids can share its
+    // order number); a transaction a page boundary repeats is kept once.
+    const out = new Map<string, FortisTransaction>();
+    for (let page = 1; page <= 10; page++) {
+      const q = listQuery(page, 100, [
+        ["location_id", "=", fortisConfig().locationId],
+        ["order_number", "IN", orderNumbers.slice(0, 50).join(",")],
+      ]);
+      q.set("order[0][key]", "created_ts");
+      q.set("order[0][operator]", "asc");
+      const r = await request<{ list?: FortisTransaction[]; data?: FortisTransaction[] }>("GET", `transactions?${q}`);
+      const list = r.list ?? r.data ?? [];
+      for (const t of list) if (t.id && !out.has(t.id)) out.set(t.id, t);
+      if (list.length < 100) break;
+    }
+    return [...out.values()];
   },
 
   /** Every transaction on one card token (sales, refunds, declines), oldest first. */
