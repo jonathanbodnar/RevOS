@@ -189,7 +189,8 @@ export async function decideFee(input: { feeId: string; action: "approve" | "wai
   }
   const card = fee.customerId
     ? await prisma.paymentMethod.findFirst({
-        where: { customerId: fee.customerId, isActive: true, fortisAccountVaultId: { not: null } },
+        // Never a card the bank has a dispute on (docs/disputes.md).
+        where: { customerId: fee.customerId, isActive: true, fortisAccountVaultId: { not: null }, blockedAt: null },
         orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
       })
     : null;

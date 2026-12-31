@@ -6,6 +6,7 @@ import { logPageView } from "@/lib/page-view";
 import { formatMoneyCents } from "@/lib/format";
 import { centralDay, dayOf, METHOD_LABEL, type PayoutMethod } from "@/lib/payouts/rules";
 import { personName } from "@/lib/payouts/ledger";
+import { chargebackLineNotes } from "@/lib/payouts/sources";
 import { InvoiceActions } from "../../payouts-client";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,8 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const customerIds = [...new Set(inv.payoutRun?.lines.flatMap((l) => (l.customerId ? [l.customerId] : [])) ?? [])];
   const customers = await prisma.customer.findMany({ where: { id: { in: customerIds } }, select: { id: true, firstName: true, lastName: true, email: true } });
   const nameOf = new Map(customers.map((c) => [c.id, personName(c)]));
+  // Chargeback lines: which case, and whether the money went out or came back.
+  const chargebackNotes = await chargebackLineNotes(inv.payoutRun?.lines ?? []);
   const remaining = inv.status === "void" ? 0 : Math.max(0, inv.amountCents - inv.paidCents);
 
   await logPageView(session, "ui.admin_invoice.view", { targetType: "ClinicInvoice", targetId: inv.id, clinicId: inv.clinicId }, {
@@ -110,7 +113,9 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                 <tr key={l.id}>
                   <td className="text-slate-600">{centralDay(l.occurredOn)}</td>
                   <td>{l.customerId ? nameOf.get(l.customerId) ?? "—" : "—"}</td>
-                  <td className="text-slate-600">{METHOD_LABEL[l.method as PayoutMethod] ?? l.method}{l.kind === "refund" ? " refund" : ""}</td>
+                  <td className="text-slate-600">
+                    {l.kind === "chargeback" ? chargebackNotes.get(l.lineKey) ?? "Chargeback" : `${METHOD_LABEL[l.method as PayoutMethod] ?? l.method}${l.kind === "refund" ? " refund" : ""}`}
+                  </td>
                   <td className="text-right tabular-nums pr-5">{formatMoneyCents(-l.netCents)}</td>
                 </tr>
               ))}

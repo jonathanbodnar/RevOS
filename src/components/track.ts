@@ -95,7 +95,13 @@ export type AppEvent =
   | "ui.disputes.handle"
   | "ui.disputes.filter"
   | "ui.disputes.error"
-  | "ui.patient.dispute_banner.open_disputes";
+  | "ui.patient.dispute_banner.open_disputes"
+  | "ui.billing_hold.resume_open"
+  | "ui.billing_hold.resume_save"
+  | "ui.billing_hold.resume_cancel"
+  | "ui.billing_hold.unblock"
+  | "ui.billing_hold.unblock_cancel"
+  | "ui.billing_hold.error";
 
 /** Records one event through `/api/events`; never throws or blocks. */
 export function trackEvent(action: AppEvent, data: { target?: string; detail?: string } = {}) {

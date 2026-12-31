@@ -49,6 +49,8 @@ import { usMobile } from "@/lib/phone";
 import { TEXT_KIND_LABEL, type TextKind } from "@/lib/texting/messages";
 import { CustomerTexts } from "./customer-texts";
 import { patientDisputes } from "@/lib/disputes/queries";
+import { patientHolds } from "@/lib/disputes/billing-hold";
+import { BillingHoldControls } from "@/components/billing-hold-controls";
 import { DisputesLink } from "./disputes-link";
 import { cycleLabel, disputeDay, disputeStatusLabel, isOpenDispute } from "@/lib/disputes/labels";
 
@@ -183,6 +185,17 @@ export default async function CustomerDetailPage({
       "ui.patient.dispute_banner.view",
       { targetType: "Customer", targetId: customer.id, clinicId },
       { count: disputes.length, open: disputes.filter(isOpenDispute).length, view: show.view },
+    );
+  }
+  // Billing held for a card dispute: plans on hold and blocked cards (super admins resume and unblock).
+  const holds = (await patientHolds([customer.id])).get(customer.id) ?? { plans: [], cards: [] };
+  const blockedCards = holds.cards.filter((c) => c.blocked).length;
+  if (holds.plans.length || blockedCards) {
+    await logPageView(
+      session,
+      "ui.patient.billing_hold.view",
+      { targetType: "Customer", targetId: customer.id, clinicId },
+      { plans: holds.plans.length, blockedCards, canResume: canPerformSensitiveActions, view: show.view },
     );
   }
   // Billing staff see the patient's texts; providers and the front desk don't need them.
@@ -474,6 +487,8 @@ export default async function CustomerDetailPage({
         </div>
       )}
 
+      <BillingHoldControls where="patient" plans={show.plans ? holds.plans : []} cards={holds.cards} canResume={canPerformSensitiveActions} canUnblock={canPerformSensitiveActions} />
+
       {/* Clinical tabs only for roles that use them: the front desk gets the
           billing overview alone, with no tab bar. */}
       <CustomerTabs
@@ -521,6 +536,7 @@ export default async function CustomerDetailPage({
               isDefault: m.isDefault,
               expMonth: m.expMonth,
               expYear: m.expYear,
+              blocked: !!m.blockedAt,
             }))}
           />
 
@@ -686,6 +702,11 @@ export default async function CustomerDetailPage({
                       >
                         {s.status}
                       </span>
+                      {s.status === "active" && s.heldAt && (
+                        <span className="badge-yellow ml-1" title="The bank has a dispute on the card: RevOS isn't charging this plan until someone resumes it.">
+                          On hold — card disputed
+                        </span>
+                      )}
                     </td>
                     <td className="text-slate-500 text-xs">
                       {s.nextPaymentOn
@@ -783,6 +804,11 @@ export default async function CustomerDetailPage({
                       >
                         {s.status}
                       </span>
+                      {s.status === "active" && s.heldAt && (
+                        <span className="badge-yellow ml-1" title="The bank has a dispute on the card: RevOS isn't charging this plan until someone resumes it.">
+                          On hold — card disputed
+                        </span>
+                      )}
                       {payments.length === 1 &&
                         s.totalAmountCents === Math.round(payments[0].amount) && (
                           <span className="badge-indigo ml-1 text-[10px]">

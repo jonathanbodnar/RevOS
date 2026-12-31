@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
+import { logChargeRefused } from "@/lib/disputes/refused";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
@@ -354,6 +356,11 @@ export async function POST(
     const pm = await prisma.paymentMethod.findUniqueOrThrow({
       where: { id: upserted.id },
     });
+    // The same card as one the bank has a dispute on: never charged or put on a plan (docs/disputes.md).
+    if (pm.blockedAt) {
+      await logChargeRefused({ where: "pay_link", paymentMethodId: pm.id });
+      throw new BadInput(BLOCKED_CARD_MESSAGE);
+    }
     const accountVaultId = vault.accountVaultId;
 
     const clinicLabel = sess.clinic?.name ?? "RevOS";
@@ -767,7 +774,8 @@ export async function POST(
 
     if (e instanceof BadInput) {
       await finishLock("released");
-      return NextResponse.json({ error: e.message }, { status: 400 });
+      // The pay page records why (a code only): a card with a dispute on it is its own reason.
+      return NextResponse.json({ error: e.message, ...(e.message === BLOCKED_CARD_MESSAGE ? { code: "card_disputed" } : {}) }, { status: 400 });
     }
 
     // The card may have been charged: keep the lock, never say "try again".

@@ -7,7 +7,8 @@
  *  - negative total → "invoiced": the clinic owes RevOS, a ClinicInvoice is made;
  *  - zero → "closed".
  * A refund on a charge an earlier run already paid becomes a refund line on
- * the next run.
+ * the next run; so does a chargeback (and its reversal), counted like a
+ * refund (chargebackLines in rules.ts, docs/disputes.md).
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -17,8 +18,10 @@ import { nextInvoiceNumber } from "./invoices";
 import { assertSheetLinesCurrent, lockSheet, sheetLines } from "./sheet-server";
 import { commissionStates } from "./commission";
 import {
+  chargebackTimelines,
   chunks,
   clinicMoves,
+  disputedChargeIds,
   lateForWorkbook,
   loggedAfterWorkbook,
   nullableRowsMaybeAt,
@@ -34,6 +37,7 @@ import {
   automationsFeeDays,
   automationsLine,
   centralDay,
+  chargebackLines,
   chargeLine,
   commissionLine,
   commissionMove,
@@ -72,7 +76,8 @@ const LINE_SELECT = {
   revosShareCents: true,
   implementorFeeCents: true,
   netCents: true,
-  run: { select: { clinicId: true, status: true } },
+  occurredOn: true,
+  run: { select: { clinicId: true, status: true, periodStart: true, periodEnd: true } },
 } as const;
 type SavedLine = Prisma.PayoutLineGetPayload<{ select: typeof LINE_SELECT }>;
 
@@ -170,8 +175,16 @@ export async function computeRunLines(
 
   const candidates = new Set(charges.map((c) => c.id));
   const refunded: typeof foundCharges = [];
-  for (const part of chunks(paidHere.flatMap((l) => (l.chargeId && !candidates.has(l.chargeId) ? [l.chargeId] : [])))) {
-    refunded.push(...(await prisma.charge.findMany({ where: { id: { in: part }, refundedCents: { gt: 0 }, status: { in: ["paid", "refunded"] } }, select: chargeSelect })));
+  const paidEarlier = paidHere.flatMap((l) => (l.chargeId && !candidates.has(l.chargeId) ? [l.chargeId] : []));
+  // Sales this clinic's runs paid that were refunded or charged back since.
+  const disputed = await disputedChargeIds(paidEarlier);
+  for (const part of chunks(paidEarlier)) {
+    refunded.push(
+      ...(await prisma.charge.findMany({
+        where: { id: { in: part }, status: { in: ["paid", "refunded"] }, OR: [{ refundedCents: { gt: 0 } }, { id: { in: part.filter((id) => disputed.has(id)) } }] },
+        select: chargeSelect,
+      })),
+    );
   }
 
   // Lines any run already holds for these payments (only these: never all earlier lines).
@@ -194,8 +207,11 @@ export async function computeRunLines(
   const takenOutside = new Set(others.flatMap((l) => (l.outsidePaymentId ? [l.outsidePaymentId] : [])));
 
   const steps = await refundTimelines([...byId.values()]);
+  const chargebacks = await chargebackTimelines([...byId.values()]);
   const refundedBy = (ch: ChargeIn) => refundedBefore(steps.get(ch.id) ?? [], to);
   const isSale = (l: SavedLine) => l.kind === "sale" || l.kind === "renewal";
+  // Chargeback lines are their own (below): refunds never count them.
+  const notChargeback = (ls: SavedLine[]) => ls.filter((l) => l.kind !== "chargeback");
   const maxSnap = (ls: SavedLine[]) => ls.reduce((m, l) => Math.max(m, l.refundedCentsSnapshot), 0);
   /** Refund lines taking the charge from `fromCents` to `toCents` refunded: one (dated at the last refund), or one per refund when split. */
   const refundsOf = (ch: ChargeIn, before: Parameters<typeof refundLine>[2], fromCents: number, toCents: number): PayoutLineDraft[] => {
@@ -226,7 +242,7 @@ export async function computeRunLines(
       if (elsewhere.some((l) => l.run.status === "draft")) continue;
       const snap = maxSnap(elsewhere);
       if (paidBy.run.clinicId !== clinicId || target <= snap) continue;
-      lines.push(...refundsOf(ch, sumAmounts(elsewhere), snap, target));
+      lines.push(...refundsOf(ch, sumAmounts(notChargeback(elsewhere)), snap, target));
       continue;
     }
     if (!candidates.has(ch.id)) continue;
@@ -248,6 +264,35 @@ export async function computeRunLines(
     const line = chargeLine(ch, cfg, null, target);
     if (line.grossCents === 0 && line.netCents === 0) continue; // fully refunded within the period
     lines.push(line);
+  }
+
+  // Chargebacks, counted like refunds: on the run that pays the sale, or
+  // (paid already) the next run of the clinic whose run paid it. Each run
+  // reconciles: what the history takes as of its last day less what earlier
+  // runs took (rules.ts chargebackLines). A run reopened after a later run
+  // took chargeback lines for the charge keeps its own as they were (as the
+  // refund "Reopened" branch does), so it never absorbs the later run's.
+  const periodFrom = periodBounds(first, first).from;
+  for (const ch of byId.values()) {
+    const t = chargebacks.get(ch.id);
+    if (!t) continue;
+    const { mine: here, others: elsewhere } = linesOf.get(ch.id) ?? { mine: [], others: [] };
+    const paidBy = elsewhere.find(isSale);
+    if (paidBy) {
+      if (elsewhere.some((l) => l.run.status === "draft") || paidBy.run.clinicId !== clinicId) continue;
+    } else if (!candidates.has(ch.id)) continue;
+    const cbLines = elsewhere.filter((l) => l.kind === "chargeback");
+    const later = cbLines.filter((l) => dayOf(l.run.periodStart) > last);
+    if (later.length && !opts.split) {
+      for (const own of here.filter((l) => l.kind === "chargeback")) lines.push(keptChargeback(own, ch.customerId));
+      continue;
+    }
+    const earlier = cbLines.filter((l) => dayOf(l.run.periodEnd) < first);
+    let seq = cbLines.length + 1;
+    while (takenKeys.has(`chargeback:${ch.id}:fix:${seq}`)) seq++;
+    for (const line of chargebackLines(ch, cfg, t, steps.get(ch.id) ?? [], to, { booked: sumAmounts(earlier), seq, ...(opts.split ? { split: { from: periodFrom } } : {}) })) {
+      lines.push(line);
+    }
   }
 
   for (const cc of careCredits) {
@@ -280,8 +325,8 @@ export async function computeRunLines(
       continue;
     }
     if (move.kind === "take_back") {
-      // On the refund that left no sale money, when it's on this run.
-      const refundAt = lines.reduce((best, l, i) => (l.customerId === customerId && l.kind === "refund" && (best < 0 || l.occurredOn >= lines[best].occurredOn) ? i : best), -1);
+      // On the refund (or chargeback, which counts like one) that left no sale money, when it's on this run.
+      const refundAt = lines.reduce((best, l, i) => (l.customerId === customerId && (l.kind === "refund" || (l.kind === "chargeback" && l.netCents < 0)) && (best < 0 || l.occurredOn >= lines[best].occurredOn) ? i : best), -1);
       if (refundAt >= 0) {
         lines[refundAt] = withTakeBack(lines[refundAt], move);
         continue;
@@ -308,6 +353,35 @@ export async function computeRunLines(
   }
   lines.sort((a, b) => a.occurredOn.getTime() - b.occurredOn.getTime());
   return lines;
+}
+
+/**
+ * A reopened run's own chargeback line, as it was. The commission it gave
+ * back isn't kept: the commission is worked out again for the run (so it's
+ * never given back twice).
+ */
+function keptChargeback(l: SavedLine, customerId: string): PayoutLineDraft {
+  return {
+    lineKey: l.lineKey,
+    kind: "chargeback",
+    chargeId: l.chargeId,
+    outsidePaymentId: null,
+    careCreditId: null,
+    automationsPeriodId: null,
+    customerId,
+    implementorId: null,
+    occurredOn: l.occurredOn,
+    method: "revos",
+    grossCents: l.grossCents,
+    baseCents: l.baseCents,
+    clinicShareCents: l.clinicShareCents,
+    revosShareCents: l.revosShareCents,
+    implementorFeeCents: 0,
+    collectedByClinicCents: 0,
+    deductionCents: 0,
+    netCents: l.clinicShareCents,
+    refundedCentsSnapshot: 0,
+  };
 }
 
 const toRow = (runId: string, l: PayoutLineDraft): Prisma.PayoutLineCreateManyInput => ({ runId, ...l });

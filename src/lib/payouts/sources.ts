@@ -8,6 +8,7 @@ import { prisma } from "../prisma";
 import type { ClinicShareConfig } from "../reporting";
 import type { Day } from "../call-center/time";
 import { clinicAt, periodBounds, refundSteps, type ClinicMove, type Commission, type RefundStep } from "./rules";
+import { chargebackStepFor, chargebackTimeline, type CaseStatus, type ChargebackCase, type ChargebackTimeline } from "../disputes/chargeback-math";
 
 const CHUNK = 1000;
 export const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / CHUNK) }, (_, i) => xs.slice(i * CHUNK, (i + 1) * CHUNK));
@@ -86,17 +87,119 @@ export function paidAt(moves: Map<string, ClinicMove[]>, row: { customerId: stri
   return clinicAt(moves.get(row.customerId), at, row.clinicId ?? row.customer?.clinicId ?? null);
 }
 
+/**
+ * Each charge's chargeback history (disputes matched to it), keyed by charge
+ * id; charges without a dispute aren't in the map. From the Dispute rows and
+ * their status history: the status each case had when RevOS first saw it
+ * (`dispute.received`) and each change since (`dispute.status_changed`),
+ * never from the charge (../disputes/chargeback-math.ts).
+ */
+export async function chargebackTimelines(charges: { id: string; amountCents: number }[]): Promise<Map<string, ChargebackTimeline>> {
+  const out = new Map<string, ChargebackTimeline>();
+  if (!charges.length) return out;
+  const byId = new Map(charges.map((c) => [c.id, c]));
+  const cases: { id: string; chargeId: string | null; caseNumber: string; cycle: number; status: string; amountCents: number; receivedOn: Date | null; firstSeenAt: Date; statusChangedAt: Date; firstImport: boolean }[] = [];
+  for (const part of chunks([...byId.keys()])) {
+    cases.push(
+      ...(await prisma.dispute.findMany({
+        where: { chargeId: { in: part } },
+        select: { id: true, chargeId: true, caseNumber: true, cycle: true, status: true, amountCents: true, receivedOn: true, firstSeenAt: true, statusChangedAt: true, firstImport: true },
+      })),
+    );
+  }
+  if (!cases.length) return out;
+  const history = await disputeStatusHistory(cases);
+  const of = new Map<string, ChargebackCase[]>();
+  for (const c of cases) {
+    if (!c.chargeId) continue;
+    of.set(c.chargeId, [
+      ...(of.get(c.chargeId) ?? []),
+      { caseNumber: c.caseNumber, cycle: c.cycle, amountCents: c.amountCents, receivedOn: c.receivedOn, firstSeenAt: c.firstSeenAt, firstImport: !!c.firstImport, statuses: history.get(c.id) ?? [] },
+    ]);
+  }
+  for (const [id, list] of of) {
+    const ch = byId.get(id);
+    if (ch) out.set(id, chargebackTimeline(list, ch.amountCents));
+  }
+  return out;
+}
+
+/**
+ * Each case's statuses over time, oldest first: what it was when first seen,
+ * then every change. A case with no audit rows (or none readable) has its
+ * current status from when it was first seen.
+ */
+async function disputeStatusHistory(cases: { id: string; status: string; firstSeenAt: Date; statusChangedAt: Date }[]): Promise<Map<string, CaseStatus[]>> {
+  const rows: { targetId: string | null; action: string; createdAt: Date; metadata: string | null }[] = [];
+  for (const part of chunks(cases.map((c) => c.id))) {
+    rows.push(
+      ...(await prisma.auditLog.findMany({
+        where: { targetType: "Dispute", targetId: { in: part }, action: { in: ["dispute.received", "dispute.status_changed"] } },
+        select: { targetId: true, action: true, createdAt: true, metadata: true },
+      })),
+    );
+  }
+  const byCase = new Map<string, typeof rows>();
+  for (const r of rows) if (r.targetId) byCase.set(r.targetId, [...(byCase.get(r.targetId) ?? []), r]);
+  const out = new Map<string, CaseStatus[]>();
+  for (const c of cases) {
+    const own = (byCase.get(c.id) ?? []).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const received = own.find((r) => r.action === "dispute.received");
+    const changes = own.filter((r) => r.action === "dispute.status_changed").map((r) => ({ at: r.createdAt, m: parse(r.metadata) }));
+    const first = (received && typeof parse(received.metadata)?.status === "string" ? (parse(received.metadata)!.status as string) : null) ?? (typeof changes[0]?.m?.from === "string" ? (changes[0].m!.from as string) : null) ?? c.status;
+    const list: CaseStatus[] = [{ at: c.firstSeenAt, status: first }];
+    for (const ch of changes) if (typeof ch.m?.to === "string") list.push({ at: ch.at, status: ch.m.to as string });
+    // The row is the truth: a status with no audit row (one that failed to write) counts from when it changed.
+    if (list[list.length - 1].status !== c.status) list.push({ at: c.statusChangedAt > list[list.length - 1].at ? c.statusChangedAt : list[list.length - 1].at, status: c.status });
+    out.set(c.id, list);
+  }
+  return out;
+}
+
+/**
+ * Words for chargeback lines (statements, the ledger, CSVs), by line key:
+ * "Chargeback (case …)" when money went to the bank, "Chargeback reversed
+ * (case …)" when it came back, and "Chargeback, refunded since (case …)"
+ * for a refund made while it was charged back.
+ */
+export async function chargebackLineNotes(lines: { lineKey: string; kind: string; chargeId: string | null; occurredOn: Date; netCents: number; clinicShareCents?: number }[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const cb = lines.filter((l) => l.kind === "chargeback" && l.chargeId);
+  if (!cb.length) return out;
+  const amounts = new Map<string, number>();
+  for (const part of chunks([...new Set(cb.map((l) => l.chargeId as string))])) {
+    for (const c of await prisma.charge.findMany({ where: { id: { in: part } }, select: { id: true, amountCents: true } })) amounts.set(c.id, c.amountCents);
+  }
+  const timelines = await chargebackTimelines([...amounts].map(([id, amountCents]) => ({ id, amountCents })));
+  for (const l of cb) {
+    const step = chargebackStepFor(timelines.get(l.chargeId as string), l.lineKey, l.occurredOn);
+    const c = step ? ` (case ${step.caseNumber})` : "";
+    // Money to the bank, or back: by the line's sign, and what the history says then.
+    out.set(l.lineKey, l.netCents < 0 ? `Chargeback${c}` : step && !step.out ? `Chargeback reversed${c}` : `Chargeback, refunded since${c}`);
+  }
+  return out;
+}
+
+/** Of these charges, the ones with a dispute matched to them. */
+export async function disputedChargeIds(chargeIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const part of chunks([...new Set(chargeIds)])) {
+    for (const d of await prisma.dispute.findMany({ where: { chargeId: { in: part } }, select: { chargeId: true } })) if (d.chargeId) out.add(d.chargeId);
+  }
+  return out;
+}
+
 /** When each charge's refunds happened (refunds RevOS made, and ones the processor reported). */
 export async function refundTimelines(charges: { id: string; amountCents: number; refundedCents: number; createdAt: Date }[]): Promise<Map<string, RefundStep[]>> {
   const byId = new Map(charges.filter((c) => c.refundedCents > 0).map((c) => [c.id, c]));
   const out = new Map<string, RefundStep[]>();
   if (!byId.size) return out;
-  const logged = new Map<string, { at: Date; totalRefundedCents: number | null; refundedAmount: number | null; fromScan?: boolean }[]>();
+  const logged = new Map<string, { at: Date; totalRefundedCents: number | null; refundedAmount: number | null; fromScan?: boolean; ref?: string }[]>();
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   for (const part of chunks([...byId.keys()])) {
     const rows = await prisma.auditLog.findMany({
       where: { targetType: "Charge", targetId: { in: part }, action: { in: ["charge.refund", "charge.refunded.webhook", "fortis_scan.record_refund"] } },
-      select: { targetId: true, action: true, createdAt: true, metadata: true },
+      select: { id: true, targetId: true, action: true, createdAt: true, metadata: true },
     });
     for (const a of rows) {
       const ch = a.targetId ? byId.get(a.targetId) : undefined;
@@ -109,7 +212,7 @@ export async function refundTimelines(charges: { id: string; amountCents: number
       // Fortis made it, so its running total (from when it was recorded) can't be trusted.
       const fromScan = a.action === "fortis_scan.record_refund";
       const at = fromScan && typeof m.refundedAt === "string" ? new Date(m.refundedAt) : a.createdAt;
-      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount), fromScan }]);
+      logged.set(ch.id, [...(logged.get(ch.id) ?? []), { at, totalRefundedCents: total, refundedAmount: webhook ? null : num(m.refundedAmount), fromScan, ...(a.id ? { ref: a.id } : {}) }]);
     }
   }
   for (const c of byId.values()) {

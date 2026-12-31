@@ -59,6 +59,7 @@ export function earningsJson(range: DayRange, lines: PayoutLineDraft[], balance:
     implementorFeesCents: balance.implementorFeesCents,
     automationsCents: balance.automationsCents,
     adjustmentsCents: balance.adjustmentsCents,
+    chargebacksCents: balance.chargebacksCents,
     owedToRevosForClinicCollectedCents: balance.outsideOwedCents,
     payoutsCents: balance.payoutsCents,
     invoicePaymentsCents: balance.invoicePaymentsCents,

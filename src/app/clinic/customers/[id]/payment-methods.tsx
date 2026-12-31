@@ -16,6 +16,8 @@ type MethodView = {
   isDefault: boolean;
   expMonth: string | null;
   expYear: string | null;
+  /** The bank has a dispute on it: RevOS won't charge it (src/lib/disputes/billing-hold.ts). */
+  blocked?: boolean;
 };
 
 export function PaymentMethods({
@@ -167,6 +169,11 @@ export function PaymentMethods({
                   {m.isDefault && (
                     <span className="badge-indigo ml-2">Default</span>
                   )}
+                  {m.blocked && (
+                    <span className="badge-red ml-2" title="The bank has a dispute on this card, so RevOS won't charge it.">
+                      Blocked · disputed
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-500">
                   {m.nameHolder || "—"}
@@ -181,7 +188,7 @@ export function PaymentMethods({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {canSetDefault && !m.isDefault && (
+                {canSetDefault && !m.isDefault && !m.blocked && (
                   <button
                     className="btn-ghost text-xs px-2 py-1"
                     disabled={pending || settingDefaultId === m.id}

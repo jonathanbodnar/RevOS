@@ -18,6 +18,9 @@
  *             tries again. Never record it as a decline.
  */
 import { randomBytes } from "crypto";
+import { prisma } from "@/lib/prisma";
+import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
+import { logChargeRefused } from "@/lib/disputes/refused";
 import {
   APPROVED,
   CAPTURED,
@@ -317,6 +320,11 @@ export const payments = {
     series?: { number: number; total?: number };
   }): Promise<{ data: ProcessorTxn; reference: string }> {
     const reference = opts.reference ?? newReference();
+    // A card with a dispute is never charged, whoever asks (src/lib/disputes/billing-hold.ts).
+    if (await payments.vaultBlocked(opts.accountVaultId)) {
+      await payments.refusedBlocked("payments.charge", { accountVaultId: opts.accountVaultId });
+      throw new PaymentError(BLOCKED_CARD_MESSAGE, 409, "rejected", undefined, reference);
+    }
     const base = {
       transaction_amount: Math.round(opts.amount),
       token_id: opts.accountVaultId,
@@ -344,9 +352,41 @@ export const payments = {
     return { data: settle(t, opts.amount, reference), reference };
   },
 
+  /** Whether a card row with this Fortis vault is blocked (the bank has a dispute on it). */
+  async vaultBlocked(accountVaultId: string): Promise<boolean> {
+    return (await prisma.paymentMethod.count({ where: { fortisAccountVaultId: accountVaultId, blockedAt: { not: null } } })) > 0;
+  },
+
+  /**
+   * Whether the card a Fortis transaction (a hold) was made on is blocked:
+   * the charge's card row, or another row of the same card (its linked twin:
+   * same patient, last 4 and expiry).
+   */
+  async transactionCardBlocked(transactionId: string): Promise<string | null> {
+    const ch = await prisma.charge.findFirst({
+      where: { fortisTransactionId: transactionId },
+      select: { customerId: true, paymentMethod: { select: { id: true, blockedAt: true, lastDigits: true, expMonth: true, expYear: true } } },
+    });
+    const pm = ch?.paymentMethod;
+    if (!pm) return null;
+    if (pm.blockedAt) return pm.id;
+    if (!pm.lastDigits) return null;
+    const twin = await prisma.paymentMethod.findFirst({ where: { customerId: ch.customerId, lastDigits: pm.lastDigits, expMonth: pm.expMonth, expYear: pm.expYear, blockedAt: { not: null } }, select: { id: true } });
+    return twin ? pm.id : null;
+  },
+
+  /** Records a refused charge on a blocked card (`dispute.charge_refused`): by its Fortis vault, or its row. */
+  async refusedBlocked(where: string, card: { accountVaultId?: string; paymentMethodId?: string }): Promise<void> {
+    await logChargeRefused({ where, ...card });
+  },
+
   /** Hold funds on a saved card (capture or void it within ~7 days). */
   async authHold(opts: { accountVaultId: string; amount: number; description: string }): Promise<{ data: ProcessorTxn }> {
     const reference = newReference();
+    if (await payments.vaultBlocked(opts.accountVaultId)) {
+      await payments.refusedBlocked("payments.auth_hold", { accountVaultId: opts.accountVaultId });
+      throw new PaymentError(BLOCKED_CARD_MESSAGE, 409, "rejected", undefined, reference);
+    }
     let t: FortisTransaction;
     try {
       t = await fortis.authOnlyByToken({
@@ -362,8 +402,13 @@ export const payments = {
     return { data: { ...txn, status: "authorized" } };
   },
 
-  /** Settle a hold, for its full amount or less. */
+  /** Settle a hold, for its full amount or less. Never on a card the bank has a dispute on. */
   async capture(transactionId: string, amountCents?: number): Promise<{ data: ProcessorTxn }> {
+    const blockedCard = await payments.transactionCardBlocked(transactionId);
+    if (blockedCard) {
+      await payments.refusedBlocked("payments.capture", { paymentMethodId: blockedCard });
+      throw new PaymentError(BLOCKED_CARD_MESSAGE, 409, "rejected");
+    }
     let t: FortisTransaction;
     try {
       const amount = amountCents ?? (await fortis.getTransaction(transactionId)).auth_amount ?? 0;

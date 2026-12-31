@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { BLOCKED_CARD_MESSAGE } from "@/lib/disputes/blocked";
+import { logChargeRefused } from "@/lib/disputes/refused";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { upsertVaultedCard } from "@/lib/payment-method-dedupe";
@@ -71,6 +73,12 @@ export async function POST(
         expYear: vault.expYear,
       },
     });
+    // The same card as one the bank has a dispute on: kept blocked, and not put on any plan.
+    const savedRow = await prisma.paymentMethod.findUnique({ where: { id: saved.id }, select: { blockedAt: true } });
+    if (savedRow?.blockedAt) {
+      await logChargeRefused({ where: "save_card", paymentMethodId: saved.id });
+      return NextResponse.json({ error: BLOCKED_CARD_MESSAGE, code: "card_disputed" }, { status: 409 });
+    }
     await prisma.checkoutSession.update({
       where: { id: sess.id },
       data: { status: "completed", completedAt: new Date() },

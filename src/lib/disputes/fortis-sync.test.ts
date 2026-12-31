@@ -67,7 +67,7 @@ function withJoins() {
 
 beforeEach(() => {
   restorePrisma = isolatePrisma();
-  db = memoryDb(["dispute", "charge", "customer", "clinic", "implementor", "auditLog", "subscription", "paymentSchedule"], { now: () => clock });
+  db = memoryDb(["dispute", "charge", "customer", "clinic", "implementor", "auditLog", "subscription", "paymentSchedule", "paymentMethod", "billingAttempt"], { now: () => clock });
   withJoins();
   report = [];
   sales = [];
@@ -149,12 +149,81 @@ test("a new case after the first import is alerted once, with the plan still bil
   assert.match(t, /\$260\.14 charged Dec 8, 2026 · received Dec 17, 2026 · 1st case · Open/);
   assert.match(t, /Reason: Cancelled recurring payment/);
   assert.match(t, /Implementor: Imp One/);
-  assert.match(t, /Still billing: active subscription, next charge Jan 9, 2027/);
+  assert.match(t, /Still billing: subscription, next Jan 9, 2027/);
   assert.match(t, /revosportal\.test\/clinic\/customers\/cust-1\|Open the patient/);
   assert.doesNotMatch(t, /Pat|Example|4242/, "no name or card without the PII setting");
   assert.equal(audits("dispute.alert").filter((a) => JSON.parse(String(a.metadata)).accepted).length, 1);
   await syncDisputes(clock);
   assert.equal(slack.length, 1, "never twice for the same case and status");
+});
+
+test("a new case puts the plan on the disputed card on hold before its alert, which says what's held and what still bills", async () => {
+  seed({
+    charges: [
+      { id: "ch-1", customerId: "cust-1", clinicId: "clinic-a", amountCents: 26014, refundedCents: 0, status: "paid", fortisTransactionId: T(1), paymentMethodId: "pm-1", paymentLinkId: null, createdAt: new Date("2026-12-09T02:00:00Z"), customer: { clinicId: "clinic-a" } },
+    ],
+  });
+  const earlier = new Date(clock.getTime() - 2 * 24 * 60 * 60 * 1000);
+  db.tables.dispute.push({ id: "old", caseNumber: "old-1", status: "CLOSED", amountCents: 100, cycle: 1, alertedAt: earlier, statusChangedAt: earlier, firstSeenAt: earlier, matchedBy: "none", firstImport: true, billingAction: "historic" });
+  db.tables.auditLog.push({ id: "summary", action: "dispute.alert", targetType: "Dispute", targetId: "ALL", metadata: "{}", createdAt: earlier });
+  db.tables.paymentMethod.push(
+    { id: "pm-1", customerId: "cust-1", lastDigits: "4242", expMonth: "09", expYear: "28", isActive: true, blockedAt: null },
+    { id: "pm-9", customerId: "cust-1", lastDigits: "1111", expMonth: "01", expYear: "30", isActive: true, blockedAt: null },
+  );
+  db.tables.subscription.push(
+    { id: "sub-1", customerId: "cust-1", status: "active", heldAt: null, paymentMethodId: "pm-1", nextPaymentOn: new Date("2027-01-09T00:00:00Z") },
+    { id: "sub-2", customerId: "cust-1", status: "active", heldAt: null, paymentMethodId: "pm-9", nextPaymentOn: new Date("2027-01-15T00:00:00Z") },
+  );
+  // memoryDb ignores include/select: the charge on the case, the card on each plan.
+  const findDispute = prisma.dispute.findUnique.bind(prisma.dispute);
+  mock.method(prisma.dispute, "findUnique", async (a: Row) => {
+    const d = (await findDispute(a as never)) as Row | null;
+    return d ? { ...d, charge: db.tables.charge.find((c) => c.id === d.chargeId) ?? null } : null;
+  });
+  const subs = prisma.subscription.findMany.bind(prisma.subscription);
+  mock.method(prisma.subscription, "findMany", async (a: Row = {}) =>
+    ((await subs(a as never)) as Row[]).map((r) => ({ ...r, paymentMethod: db.tables.paymentMethod.find((p) => p.id === r.paymentMethodId) ?? null })),
+  );
+  report = [cb({}), cb({ sequence_case: "old-1", order_number: "1", status: "CLOSED", transaction_amount: 100 })];
+  sales = [sale(T(1), "100000000001")];
+  const r = await syncDisputes(clock);
+  assert.deepEqual([r.firstImport, r.created, r.billing.held], [false, 1, 1]);
+  assert.notEqual(db.tables.subscription.find((x) => x.id === "sub-1")!.heldAt, null);
+  assert.equal(db.tables.subscription.find((x) => x.id === "sub-2")!.heldAt, null);
+  assert.notEqual(db.tables.paymentMethod.find((x) => x.id === "pm-1")!.blockedAt, null);
+  assert.equal(slack.length, 1);
+  assert.match(slack[0].text, /Billing held for subscription \(was due Jan 9, 2027\): the disputed card is blocked/);
+  assert.match(slack[0].text, /Still billing: subscription on ••1111, next Jan 15, 2027/);
+  // The historic case never held anything.
+  assert.equal(audits("dispute.billing_held").length, 1);
+});
+
+test("the first run after the hold shipped: an old case whose card still pays an active plan is left alone and named once in Slack", async () => {
+  seed({
+    charges: [
+      { id: "ch-1", customerId: "cust-1", clinicId: "clinic-a", amountCents: 26014, refundedCents: 0, status: "paid", fortisTransactionId: T(1), paymentMethodId: "pm-1", paymentLinkId: null, createdAt: new Date("2026-12-09T02:00:00Z"), customer: { clinicId: "clinic-a" } },
+    ],
+  });
+  const earlier = new Date(clock.getTime() - 2 * 24 * 60 * 60 * 1000);
+  db.tables.dispute.push({ id: "old", caseNumber: "7600000001", orderNumber: "100000000001", chargeId: "ch-1", customerId: "cust-1", clinicId: "clinic-a", status: "OPEN", amountCents: 26014, cycle: 1, alertedAt: earlier, statusChangedAt: earlier, firstSeenAt: earlier, matchedBy: "order_number", firstImport: true, billingAction: null, last4: "4242" });
+  db.tables.auditLog.push({ id: "summary", action: "dispute.alert", targetType: "Dispute", targetId: "ALL", metadata: "{}", createdAt: earlier });
+  db.tables.paymentMethod.push({ id: "pm-1", customerId: "cust-1", lastDigits: "4242", expMonth: "09", expYear: "28", isActive: true, blockedAt: null });
+  db.tables.subscription.push({ id: "sub-1", customerId: "cust-1", status: "active", heldAt: null, paymentMethodId: "pm-1", nextPaymentOn: new Date("2027-01-09T00:00:00Z") });
+  const findDispute = prisma.dispute.findUnique.bind(prisma.dispute);
+  mock.method(prisma.dispute, "findUnique", async (a: Row) => {
+    const d = (await findDispute(a as never)) as Row | null;
+    return d ? { ...d, charge: db.tables.charge.find((c) => c.id === d.chargeId) ?? null } : null;
+  });
+  report = [cb({})];
+  sales = [sale(T(1), "100000000001")];
+  const r = await syncDisputes(clock);
+  assert.equal(r.billing.historicInUse, 1);
+  assert.equal(db.tables.paymentMethod[0].blockedAt, null, "the card is left for a person to decide");
+  assert.equal(db.tables.subscription[0].heldAt, null);
+  assert.equal(slack.length, 1);
+  assert.match(slack[0].text, /1 older dispute from before RevOS held billing is on a card that's still billing an active plan/);
+  await syncDisputes(clock);
+  assert.equal(slack.length, 1, "said once");
 });
 
 test("a status change is recorded and alerted once; a refused post is tried again on the next run", async () => {

@@ -257,7 +257,8 @@ export async function runPreChargeNotices(now: Date, outOfTime: () => boolean = 
   const texting = await loadTextingSettings();
   if (!accountTextsOn(texting)) return { ...counts, texting: "off" as const };
   const subs = await prisma.subscription.findMany({
-    where: { processor: "fortis", status: "active", nextPaymentOn: { gt: now, lte: new Date(now.getTime() + (MAX_NOTICE_DAYS + 1) * DAY_MS) } },
+    // A plan on hold for a card dispute isn't charged, so no "your card will be charged" text either.
+    where: { processor: "fortis", status: "active", heldAt: null, nextPaymentOn: { gt: now, lte: new Date(now.getTime() + (MAX_NOTICE_DAYS + 1) * DAY_MS) } },
     select: { id: true, clinicId: true, customerId: true, amountCents: true, nextPaymentOn: true, paymentMethodId: true },
     orderBy: { nextPaymentOn: "asc" },
     take: 500,

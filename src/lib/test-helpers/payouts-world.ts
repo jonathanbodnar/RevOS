@@ -27,6 +27,8 @@ export type PayoutsDb = {
   payouts: Row[];
   invoices: Row[];
   invoicePayments: Row[];
+  /** Dispute rows (chargebacks) matched to charges. */
+  disputes: Row[];
 };
 
 export function payoutsDb(): PayoutsDb {
@@ -48,6 +50,7 @@ export function payoutsDb(): PayoutsDb {
     payouts: [],
     invoices: [],
     invoicePayments: [],
+    disputes: [],
   };
 }
 
@@ -122,6 +125,7 @@ export function installPayoutsDb(db: PayoutsDb) {
   set("outsidePayment", list(() => db.outside.map((o) => ({ importBatchId: null, createdAt: o.collectedOn, note: null, method: "cash", implementorId: null, ...o })), {}, (o) => ({ implementor: imp(o.implementorId) })));
   set("clinicAutomationsPeriod", list(() => db.periods));
   set("auditLog", list(() => db.audit));
+  set("dispute", list(() => db.disputes));
   set("paymentImport", list(() => db.imports));
   set("payoutRun", list(() => db.payoutRuns));
   set("payrollRun", list(() => db.payrollRuns));

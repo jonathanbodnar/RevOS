@@ -13,6 +13,7 @@ export const PAY_FAIL_REASONS = [
   "invalid_plan", // a master-link amount or date that doesn't work
   "card_entry", // the card form reported an error
   "server", // RevOS refused or the payment was declined
+  "card_disputed", // the card has a dispute with the bank: RevOS won't charge it (src/lib/disputes)
   "incomplete", // paid, but the rest of the plan couldn't be set up
   "network",
 ] as const;

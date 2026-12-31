@@ -71,15 +71,15 @@ export async function POST(
       where: { id: pm.id },
       data: {
         customerId: target.id,
-        // Only auto-default on the target if it has none yet.
-        isDefault: targetHasDefault === 0,
+        // Only auto-default on the target if it has none yet (never a card with a dispute).
+        isDefault: targetHasDefault === 0 && !pm.blockedAt,
       },
     });
 
     // If we removed the source's default, promote its most recent remaining card.
     if (pm.isDefault) {
       const next = await tx.paymentMethod.findFirst({
-        where: { customerId: source.id, isActive: true },
+        where: { customerId: source.id, isActive: true, blockedAt: null },
         orderBy: { createdAt: "desc" },
       });
       if (next) {
